@@ -130,7 +130,9 @@ attributes:
       }
 ---
 
+import { Aside } from '@astrojs/starlight/components';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
+import Since from '@components/Since.astro';
 import StatefulTabs from '@components/StatefulTabs.astro';
 
 Before it runs OpenTofu/Terraform, Terragrunt writes the file into the unit's copy of the module in `.terragrunt-cache`:
@@ -221,6 +223,16 @@ EOF
 </FileTree>
 
 A `generate` block in a file that units include, e.g. `root.hcl`, gives every unit the same provider or backend configuration.
+
+<Since version="v1.3.0">
+
+When some of those units keep a hand-written file at `path`, set `if_exists` to `overwrite_terragrunt_or_skip`. It replaces the file only if Terragrunt generated it, like `overwrite_terragrunt`, but leaves any other file as it is instead of failing. The `generate` attribute of a [`remote_state`](/reference/hcl/blocks/remote_state#generate) block accepts it too.
+
+<Aside type="tip" title="Experimental">
+  The `overwrite_terragrunt_or_skip` value needs the [`overwrite-terragrunt-or-skip`](/reference/experiments/active#overwrite-terragrunt-or-skip) experiment. Enable it with `--experiment overwrite-terragrunt-or-skip` or `TG_EXPERIMENT=overwrite-terragrunt-or-skip`. Without the experiment, a config that uses the value fails with an error.
+</Aside>
+
+</Since>
 
 ### Setting `generate` as an attribute
 
