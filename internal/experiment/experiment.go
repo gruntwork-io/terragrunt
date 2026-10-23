@@ -172,6 +172,9 @@ const (
 	// SlashFns names the now-stable to_slash and from_slash HCL functions. They are available without enabling the
 	// experiment.
 	SlashFns = "slash-fns"
+	// LogFormatOptions gates the log format options that older Terragrunt
+	// versions reject, such as `path=minimal` on the `%prefix` placeholder.
+	LogFormatOptions = "log-format-options"
 )
 
 const (
@@ -354,6 +357,9 @@ func NewExperiments() Experiments {
 		{
 			Name:   SlashFns,
 			Status: StatusCompleted,
+		},
+		{
+			Name: LogFormatOptions,
 		},
 	}
 }
