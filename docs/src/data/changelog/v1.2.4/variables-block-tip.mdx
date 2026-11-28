@@ -7,24 +7,31 @@ category: "tips-added"
 
 A unit with very large `inputs` can stop OpenTofu/Terraform from starting, with an `argument list too long` error.
 
-With the [`variables-block`](/reference/experiments/active#variables-block) experiment enabled, Terragrunt now prints the `variables-block` tip before the run when a unit's inputs are large enough to risk this error:
+With the [`variables-block`](/reference/experiments/active#variables-block) experiment enabled, Terragrunt now prints the `variables-block` tip before the run when a unit's inputs are large enough to risk this error. It points at each input over the limit and shows the [`variables`](/reference/hcl/blocks/variables) block to move it to:
 
 ```text
-TIP (variables-block): Terragrunt passes inputs to OpenTofu/Terraform as `TF_VAR_` environment variables, and inputs this large can make OpenTofu/Terraform fail with `argument list too long`. Over the 32 KiB soft limit for one variable: `TF_VAR_policy` (41 KiB). Pass large inputs in a `variables` block with `kind = "tfvar"` or `kind = "json"`, which writes them to a variables file. See https://docs.terragrunt.com/reference/hcl/blocks/variables
-```
+TIP (variables-block): Terragrunt passes inputs to OpenTofu/Terraform as `TF_VAR_` environment variables, and inputs this large can make OpenTofu/Terraform fail with `argument list too long`.
 
-Move the large inputs to a [`variables`](/reference/hcl/blocks/variables) block, which writes them to a variables file:
-
-```hcl
-# terragrunt.hcl
+Input over the 32 KiB soft limit
+ --> ./terragrunt.hcl:6:3
+  |
+6 |   policy = local.policy
+  |   ^^^^^^ `TF_VAR_policy` takes 41 KiB.
+  |
+  = Move it to a `variables` block, which writes it to a variables file:
 
 variables {
-  kind = "tfvar"
+  kind     = "tfvar"
+  nullable = true
 
   inputs = {
     policy = local.policy
   }
 }
+
+See https://docs.terragrunt.com/reference/hcl/blocks/variables
 ```
+
+The block sets `nullable = true` so that a `null` value still sets its variable to `null`, as it does in `inputs`.
 
 Suppress the tip with `--no-tip variables-block` or `--no-tips`.

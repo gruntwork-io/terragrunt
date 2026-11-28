@@ -117,6 +117,10 @@ func (c *UnitConfig) assemble(
 			errs = append(errs, err)
 		}
 
+		if err := cfg.recordInputSources(bound); err != nil {
+			errs = append(errs, err)
+		}
+
 		autoMergedCfg, autoMergeErr := c.mergeAutoInclude(ctx, l, v, s, pc, src, cfg)
 		if autoMergeErr != nil {
 			errs = append(errs, autoMergeErr)

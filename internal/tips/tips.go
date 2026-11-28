@@ -84,7 +84,7 @@ const (
 	// at evaluation time so it can name the large variables and their sizes.
 	VariablesBlockMessage = "Terragrunt passes inputs to OpenTofu/Terraform as `TF_VAR_` environment variables, " +
 		"and inputs this large can make OpenTofu/Terraform fail with `argument list too long`. " +
-		"Pass large inputs in a `variables` block with `kind = \"tfvar\"` or `kind = \"json\"`, " +
+		"Pass large inputs in a `variables` block with `kind = \"tfvar\"`, " +
 		"which writes them to a variables file. " +
 		"See https://docs.terragrunt.com/reference/hcl/blocks/variables"
 

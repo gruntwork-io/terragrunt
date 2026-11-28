@@ -32,7 +32,7 @@ To move a unit from the `inputs` attribute, wrap its map in a `variables` block.
 
 <Since version="v1.2.4">
 
-With the experiment enabled, Terragrunt shows the `variables-block` tip before it runs OpenTofu/Terraform when the `TF_VAR_` environment variable for one input is over 32 KiB, or the variables for all inputs together are over 512 KiB. Move those inputs to a `variables` block with `kind = "tfvar"` or `kind = "json"`, or suppress the tip with `--no-tip variables-block`.
+With the experiment enabled, Terragrunt shows the `variables-block` tip before it runs OpenTofu/Terraform when the `TF_VAR_` environment variable for one input is over 32 KiB, or the variables for all inputs together are over 512 KiB. Move those inputs to a `variables` block with `kind = "tfvar"`, or suppress the tip with `--no-tip variables-block`.
 
 </Since>
 

@@ -325,7 +325,7 @@ func runTerragruntWithConfig(
 		maps.Copy(v.Env, extraEnvVars)
 	}
 
-	if err := SetTerragruntInputsAsEnvVars(l, v.FS, v.Env, opts, cfg); err != nil {
+	if err := SetTerragruntInputsAsEnvVars(l, v, opts, cfg); err != nil {
 		return err
 	}
 
@@ -552,20 +552,20 @@ func RunActionWithHooks(
 
 // SetTerragruntInputsAsEnvVars merges the inputs from Terragrunt
 // configurations into env as TF_VAR_* entries, preserving any keys
-// already present. It reads variable declarations from the module in
-// opts.CacheDir.
+// already present. It writes them into v.Env and reads variable
+// declarations from the module in opts.CacheDir.
 //
 // It shows opts.VariablesBlockTip when one entry it writes is over
 // [MaxTFVarSize], or all of them together are over [MaxTFVarsSize].
 //
-// Requires a non-nil env: it is the destination the entries are written into.
+// Requires a non-nil v.Env: it is the destination the entries are written into.
 func SetTerragruntInputsAsEnvVars(
 	l log.Logger,
-	fsys vfs.FS,
-	env map[string]string,
+	v *venv.Venv,
 	opts *Options,
 	cfg *runcfg.RunConfig,
 ) error {
+	env := v.Env
 	if env == nil {
 		panic(venv.ErrVenvEnvUnset)
 	}
@@ -576,7 +576,7 @@ func SetTerragruntInputsAsEnvVars(
 	}
 
 	if hasTemplateSequence(asEnvVars) {
-		asEnvVars, err = ToTerraformEnvVars(l, cfg.Inputs, declaredVariables(l, fsys, opts.CacheDir))
+		asEnvVars, err = ToTerraformEnvVars(l, cfg.Inputs, declaredVariables(l, v.FS, opts.CacheDir))
 		if err != nil {
 			return err
 		}
@@ -592,7 +592,7 @@ func SetTerragruntInputsAsEnvVars(
 		}
 	}
 
-	giveVariablesBlockTip(l, opts, written)
+	giveVariablesBlockTip(l, v, opts, written, cfg.InputSources)
 
 	return nil
 }

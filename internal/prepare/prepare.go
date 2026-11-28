@@ -246,7 +246,7 @@ func PrepareInputsAsEnvVars(
 		return err
 	}
 
-	return run.SetTerragruntInputsAsEnvVars(l, v.FS, v.Env, runOpts, cfg)
+	return run.SetTerragruntInputsAsEnvVars(l, v, runOpts, cfg)
 }
 
 // PrepareInit runs terraform init if needed. This is the final preparation stage.
@@ -268,7 +268,7 @@ func PrepareInit(
 		return err
 	}
 
-	if err := run.SetTerragruntInputsAsEnvVars(l, v.FS, v.Env, runOpts, cfg); err != nil {
+	if err := run.SetTerragruntInputsAsEnvVars(l, v, runOpts, cfg); err != nil {
 		return err
 	}
 
