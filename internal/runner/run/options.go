@@ -65,6 +65,7 @@ type Options struct {
 	OriginalIAMRoleOptions       iam.RoleOptions
 	IAMRoleOptions               iam.RoleOptions
 	Experiments                  experiment.Experiments
+	VariablesBlockTip            Tip
 	StrictControls               strict.Controls
 	MaxFoldersToCheck            int
 	CASCloneDepth                int

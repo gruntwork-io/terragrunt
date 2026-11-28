@@ -1,0 +1,30 @@
+---
+version: "v1.2.4"
+category: "tips-added"
+---
+
+#### `variables-block` — Points at inputs too large to pass to OpenTofu/Terraform
+
+A unit with very large `inputs` can stop OpenTofu/Terraform from starting, with an `argument list too long` error.
+
+With the [`variables-block`](/reference/experiments/active#variables-block) experiment enabled, Terragrunt now prints the `variables-block` tip before the run when a unit's inputs are large enough to risk this error:
+
+```text
+TIP (variables-block): Terragrunt passes inputs to OpenTofu/Terraform as `TF_VAR_` environment variables, and inputs this large can make OpenTofu/Terraform fail with `argument list too long`. Over the 32 KiB soft limit for one variable: `TF_VAR_policy` (41 KiB). Pass large inputs in a `variables` block with `kind = "tfvar"` or `kind = "json"`, which writes them to a variables file. See https://docs.terragrunt.com/reference/hcl/blocks/variables
+```
+
+Move the large inputs to a [`variables`](/reference/hcl/blocks/variables) block, which writes them to a variables file:
+
+```hcl
+# terragrunt.hcl
+
+variables {
+  kind = "tfvar"
+
+  inputs = {
+    policy = local.policy
+  }
+}
+```
+
+Suppress the tip with `--no-tip variables-block` or `--no-tips`.

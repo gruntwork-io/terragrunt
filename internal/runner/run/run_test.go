@@ -256,8 +256,11 @@ func TestSetTerragruntInputsAsEnvVars(t *testing.T) {
 				require.NoError(t, vfs.WriteFile(fsys, path, []byte(content), 0644))
 			}
 
+			opts := run.NewOptions()
+			opts.CacheDir = moduleDir
+
 			l := logger.CreateLogger()
-			require.NoError(t, run.SetTerragruntInputsAsEnvVars(l, fsys, env, moduleDir, cfg))
+			require.NoError(t, run.SetTerragruntInputsAsEnvVars(l, fsys, env, opts, cfg))
 
 			assert.Equal(t, tc.expected, env)
 		})

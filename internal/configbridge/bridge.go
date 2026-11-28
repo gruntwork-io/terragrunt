@@ -14,6 +14,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/shell"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
 	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -251,6 +252,7 @@ func NewRunOptions(opts *options.TerragruntOptions, impl tfimpl.Type) *run.Optio
 	runOpts.EngineOptions = opts.EngineOptions
 	runOpts.Errors = opts.Errors
 	runOpts.Experiments = opts.Experiments
+	runOpts.VariablesBlockTip = opts.Tips.Find(tips.VariablesBlock)
 	runOpts.StrictControls = opts.StrictControls
 	runOpts.FeatureFlags = opts.FeatureFlags
 	runOpts.TFPath = opts.TFPath

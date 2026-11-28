@@ -14,6 +14,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -139,6 +140,7 @@ func TestNewRunOptionsCopiesEveryOption(t *testing.T) {
 	assert.Same(t, opts.EngineOptions, runOpts.EngineOptions)
 	assert.Same(t, opts.Errors, runOpts.Errors)
 	assert.True(t, runOpts.Experiments.Evaluate(experiment.Stacks), "enabled experiments must reach the runner")
+	assert.Same(t, opts.Tips.Find(tips.VariablesBlock), runOpts.VariablesBlockTip)
 	assert.Equal(t, opts.StrictControls, runOpts.StrictControls)
 	assert.Equal(t, opts.TFPath, runOpts.TFPath)
 	assert.Equal(t, tfimpl.OpenTofu, runOpts.TofuImplementation)
