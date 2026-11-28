@@ -22,6 +22,19 @@ func inputsRead(
 ) tips.InputsRead {
 	t.Helper()
 
+	return tips.InputsRead{
+		File:     file,
+		Function: function,
+		Source:   []byte(source),
+		Range:    rangeOf(t, file, source, expr),
+		Place:    place,
+	}
+}
+
+// rangeOf returns the range of the first occurrence of expr in source, which is in file.
+func rangeOf(t *testing.T, file, source, expr string) hcl.Range {
+	t.Helper()
+
 	require.Contains(t, source, expr)
 
 	start := strings.Index(source, expr)
@@ -35,13 +48,7 @@ func inputsRead(
 		return hcl.Pos{Line: line, Column: column, Byte: offset}
 	}
 
-	return tips.InputsRead{
-		File:     file,
-		Function: function,
-		Source:   []byte(source),
-		Range:    hcl.Range{Filename: file, Start: pos(start), End: pos(end)},
-		Place:    place,
-	}
+	return hcl.Range{Filename: file, Start: pos(start), End: pos(end)}
 }
 
 func TestInputsReadMessage(t *testing.T) {

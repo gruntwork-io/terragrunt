@@ -99,9 +99,23 @@ inputs = {
 }
 ```
 <Aside type="caution">
-Due to how Terragrunt parses configurations during `run --all`, functions will only properly mark files as read if they are used outside the `inputs` attribute.
+Due to how Terragrunt parses configurations during `run --all`, functions will only properly mark files as read if they are used outside `inputs` and `generate`.
 
-Reading a file directly in the `inputs` attribute will not mark the file as read, as the `inputs` attribute is not parsed until after the queue has already been populated to support rendering of dependency outputs, which are only available after dependencies have been run.
+Reading a file directly in `inputs` or `generate` will not mark the file as read, as Terragrunt does not parse them until after the queue has already been populated to support rendering of dependency outputs, which are only available after dependencies have been run. This includes `mark_as_read` and `mark_glob_as_read`. Call them in `locals` and reference the local from `generate`:
+
+```hcl
+# terragrunt.hcl
+
+locals {
+  provider = mark_as_read("../shared/provider.tf")
+}
+
+generate "provider" {
+  path      = "provider.tf"
+  if_exists = "overwrite"
+  contents  = file(local.provider)
+}
+```
 </Aside>
 
 To mark many files at once, use [`mark_glob_as_read`](/reference/hcl/functions/mark_glob_as_read), which accepts a glob (with `**` support) and marks every matching file.

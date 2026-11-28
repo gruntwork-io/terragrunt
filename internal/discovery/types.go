@@ -3,6 +3,7 @@ package discovery
 import (
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worktrees"
 )
@@ -80,13 +81,17 @@ type Discovery struct {
 	// gitExpressions contains Git filter expressions that require worktree discovery.
 	gitExpressions filter.GitExpressions
 
+	// inputsReads collects the file reads found in inputs attributes while trackReads is on,
+	// for the tip Discover gives.
+	inputsReads readSet[tips.InputsRead]
+
+	// generateReads collects the calls that mark files as read in generate blocks and attributes
+	// while trackReads is on, for the tip Discover gives.
+	generateReads readSet[tips.GenerateRead]
+
 	// parseReasons gates parsing in the pipeline: non-empty (or classifier
 	// parse-required filters at activation) turns it on. Surfaced on telemetry.
 	parseReasons []parseReason
-
-	// inputsReads collects the file reads found in inputs attributes while trackReads is on,
-	// for the tip Discover gives.
-	inputsReads inputsReads
 
 	// maxDependencyDepth is the maximum depth of the dependency tree to discover.
 	maxDependencyDepth int

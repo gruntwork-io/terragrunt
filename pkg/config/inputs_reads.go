@@ -34,29 +34,44 @@ func FindInputsReads(body hcl.Body) ([]InputsRead, hcl.Diagnostics) {
 		return nil, nil
 	}
 
-	var reads []InputsRead
+	calls, diags := findReadCalls(attr.Expr, fileReadingFunctions)
 
-	diags := hclsyntax.VisitAll(attr.Expr, func(node hclsyntax.Node) hcl.Diagnostics {
+	reads := make([]InputsRead, 0, len(calls))
+	for _, call := range calls {
+		reads = append(reads, InputsRead{Function: call.Name, Range: fileExpression(call).Range()})
+	}
+
+	return reads, diags
+}
+
+// findReadCalls returns the calls in node to the functions in functions, in the order the walk of node visits them,
+// leaving out a call whose file name depends on a dependency output.
+func findReadCalls(
+	node hclsyntax.Node,
+	functions map[string]struct{},
+) ([]*hclsyntax.FunctionCallExpr, hcl.Diagnostics) {
+	var calls []*hclsyntax.FunctionCallExpr
+
+	diags := hclsyntax.VisitAll(node, func(node hclsyntax.Node) hcl.Diagnostics {
 		call, ok := node.(*hclsyntax.FunctionCallExpr)
 		if !ok {
 			return nil
 		}
 
-		if _, ok := fileReadingFunctions[call.Name]; !ok {
+		if _, ok := functions[call.Name]; !ok {
 			return nil
 		}
 
-		fileExpr := fileExpression(call)
-		if referencesDependency(fileExpr) {
+		if referencesDependency(fileExpression(call)) {
 			return nil
 		}
 
-		reads = append(reads, InputsRead{Function: call.Name, Range: fileExpr.Range()})
+		calls = append(calls, call)
 
 		return nil
 	})
 
-	return reads, diags
+	return calls, diags
 }
 
 // fileExpression returns the expression of call that names the file it reads, as [InputsRead.Range]

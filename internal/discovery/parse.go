@@ -328,7 +328,7 @@ func parseComponent(
 				autoIncludes := trackStackComponentReads(ctx, l, parseV, s, parsingCtx, parseOpts.TerragruntConfigPath)
 				discovery.recordAutoIncludeInputsReads(l, parseOpts.TerragruntConfigPath, autoIncludes)
 			} else {
-				discovery.recordUnitInputsReads(l, v.FS, parseOpts.TerragruntConfigPath, cfg)
+				discovery.recordUnitReads(l, v.FS, parseOpts.TerragruntConfigPath, cfg)
 			}
 
 			c.SetReading(sanitizeReadFiles(parsingCtx.FilesRead.Paths())...)

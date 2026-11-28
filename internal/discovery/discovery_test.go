@@ -1356,3 +1356,137 @@ unit "api" {
 		})
 	}
 }
+
+// TestDiscovery_ReportsGenerateReads pins the calls that mark files as read in generate blocks and
+// attributes that discovery reports for the generate-read-not-tracked tip: those of a unit and of
+// the files it includes, each once, none for a plain file read, and none when reads are not tracked.
+func TestDiscovery_ReportsGenerateReads(t *testing.T) {
+	t.Parallel()
+
+	const unitFile = `include "root" {
+  path = "../root.hcl"
+}
+
+locals {
+  tracked = mark_as_read("../tracked.txt")
+}
+
+generate "provider" {
+  path      = "provider.tf"
+  if_exists = "overwrite"
+  contents  = file(mark_as_read("../provider.tf"))
+}
+
+generate "versions" {
+  path      = "versions.tf"
+  if_exists = "overwrite"
+  contents  = file("../versions.tf")
+}
+`
+
+	const rootFile = `generate = {
+  backend = {
+    path      = "backend.tf"
+    if_exists = "overwrite"
+    contents  = join("\n", mark_glob_as_read("*.tf"))
+  }
+}
+`
+
+	tmpDir := helpers.TmpDirWOSymlinks(t)
+
+	files := map[string]string{
+		filepath.Join(tmpDir, "root.hcl"):                rootFile,
+		filepath.Join(tmpDir, "tracked.txt"):             "",
+		filepath.Join(tmpDir, "provider.tf"):             "",
+		filepath.Join(tmpDir, "versions.tf"):             "",
+		filepath.Join(tmpDir, "app", "terragrunt.hcl"):   unitFile,
+		filepath.Join(tmpDir, "other", "terragrunt.hcl"): unitFile,
+	}
+
+	for path, contents := range files {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte(contents), 0644))
+	}
+
+	type read struct {
+		file     string
+		function string
+		expr     string
+		line     int
+	}
+
+	testCases := []struct {
+		configure func(*discovery.Discovery) *discovery.Discovery
+		name      string
+		want      []read
+	}{
+		{
+			name: "reads tracked",
+			configure: func(d *discovery.Discovery) *discovery.Discovery {
+				return d.WithReadFiles()
+			},
+			want: []read{
+				{
+					file:     filepath.Join("app", "terragrunt.hcl"),
+					function: "mark_as_read",
+					expr:     `mark_as_read("../provider.tf")`,
+					line:     12,
+				},
+				{
+					file:     filepath.Join("other", "terragrunt.hcl"),
+					function: "mark_as_read",
+					expr:     `mark_as_read("../provider.tf")`,
+					line:     12,
+				},
+				{file: "root.hcl", function: "mark_glob_as_read", expr: `mark_glob_as_read("*.tf")`, line: 5},
+			},
+		},
+		{
+			name: "reads not tracked",
+			configure: func(d *discovery.Discovery) *discovery.Discovery {
+				return d.WithRequiresParse().WithRelationships()
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := &options.TerragruntOptions{
+				WorkingDir:     tmpDir,
+				RootWorkingDir: tmpDir,
+			}
+
+			d := tc.configure(discovery.NewDiscovery(tmpDir))
+
+			_, err := d.Discover(
+				config.WithCaches(t.Context()),
+				logger.CreateLogger(),
+				venvtest.NewOSWithEmptyEnv(), new(config.Store), opts,
+			)
+			require.NoError(t, err)
+
+			got := make([]read, 0, len(d.GenerateReads()))
+			for _, r := range d.GenerateReads() {
+				assert.Equal(t, r.File, r.Range.Filename)
+
+				got = append(got, read{
+					file:     r.File,
+					function: r.Function,
+					expr:     string(r.Range.SliceBytes(r.Source)),
+					line:     r.Range.Start.Line,
+				})
+			}
+
+			if len(tc.want) == 0 {
+				assert.Empty(t, got)
+
+				return
+			}
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

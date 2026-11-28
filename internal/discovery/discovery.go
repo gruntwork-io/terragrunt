@@ -35,7 +35,10 @@ func (d *Discovery) Discover(
 	d.classifier = filter.NewClassifier(d.filters)
 	d.paths = vfs.NewPathResolver(v.FS)
 
-	defer func() { tips.GiveInputsReadTip(l, v, d.InputsReads(), opts.Tips) }()
+	defer func() {
+		tips.GiveInputsReadTip(l, v, d.InputsReads(), opts.Tips)
+		tips.GiveGenerateReadTip(l, v, d.GenerateReads(), opts.Tips)
+	}()
 
 	// A working directory that cannot be walked to discovers nothing, which is
 	// reported as an empty result rather than an error, so it keeps the

@@ -56,6 +56,17 @@ const (
 		"In a stack file, read it in the stack's `locals` and reference the local from the `autoinclude` block. " +
 		"See https://docs.terragrunt.com/features/filter/attributes#reading-based-expressions"
 
+	// GenerateReadNotTracked is the tip shown when read tracking is on and a configuration calls
+	// mark_as_read or mark_glob_as_read in `generate`, where Terragrunt does not record reads.
+	GenerateReadNotTracked = "generate-read-not-tracked"
+
+	// GenerateReadNotTrackedMessage is the default message for the generate-read-not-tracked tip.
+	// The runtime message is assembled at evaluation time so it can list the calls it found.
+	GenerateReadNotTrackedMessage = "Terragrunt does not track files marked as read in `generate`, " +
+		"so reading and Git filters miss the units that mark them. " +
+		"Call `mark_as_read` or `mark_glob_as_read` in `locals` and reference the local from `generate`. " +
+		"See https://docs.terragrunt.com/features/filter/attributes#reading-based-expressions"
+
 	// OutputsBlock is the tip shown when a dependency reads a unit that declares no outputs block.
 	OutputsBlock = "outputs-block"
 
@@ -127,6 +138,10 @@ func NewTips() Tips {
 		{
 			Name:    OutputsBlock,
 			Message: OutputsBlockMessage,
+		},
+		{
+			Name:    GenerateReadNotTracked,
+			Message: GenerateReadNotTrackedMessage,
 		},
 		{
 			Name:    ValuesBlock,
