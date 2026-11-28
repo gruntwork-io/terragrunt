@@ -35,7 +35,7 @@ inputs = {
 `terragrunt run --all --queue-include-units-reading policy.json -- plan` now includes this unit.
 
 <Aside type="caution">
-Call `mark_as_read` in `locals`. During `run --all`, Terragrunt builds the queue before it evaluates `inputs` and `generate`, so a call in either doesn't affect which units run.
+Call `mark_as_read` in `locals`. During `run --all`, Terragrunt builds the queue before it evaluates `inputs`, `generate`, `remote_state`, and the hooks and `extra_arguments` of `terraform`, so a call there doesn't affect which units run.
 </Aside>
 
 To record every file that matches a glob, use [`mark_glob_as_read`](/reference/hcl/functions/mark_glob_as_read).

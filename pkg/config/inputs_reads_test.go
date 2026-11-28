@@ -64,6 +64,36 @@ inputs = merge(local.defaults, {
 			},
 		},
 		{
+			name:     "reads in variables blocks",
+			filename: "terragrunt.hcl",
+			content: `
+variables {
+  kind = "tfvar"
+
+  inputs = {
+    config = yamldecode(file("config.yml"))
+  }
+}
+
+inputs = {
+  vars = read_tfvars_file("shared.tfvars")
+}
+
+variables {
+  kind = file("kind.txt")
+
+  inputs = {
+    marked = mark_as_read("read-by-tofu.txt")
+  }
+}
+`,
+			want: []read{
+				{function: "file", expr: `file("config.yml")`, line: 6},
+				{function: "read_tfvars_file", expr: `read_tfvars_file("shared.tfvars")`, line: 11},
+				{function: "mark_as_read", expr: `mark_as_read("read-by-tofu.txt")`, line: 18},
+			},
+		},
+		{
 			name:     "templatefile points at its path",
 			filename: "terragrunt.hcl",
 			content: `

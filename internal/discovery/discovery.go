@@ -37,7 +37,7 @@ func (d *Discovery) Discover(
 
 	defer func() {
 		tips.GiveInputsReadTip(l, v, d.InputsReads(), opts.Tips)
-		tips.GiveGenerateReadTip(l, v, d.GenerateReads(), opts.Tips)
+		tips.GiveMarkReadTip(l, v, d.MarkReads(), opts.Tips)
 	}()
 
 	// A working directory that cannot be walked to discovers nothing, which is

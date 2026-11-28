@@ -99,9 +99,15 @@ inputs = {
 }
 ```
 <Aside type="caution">
-Due to how Terragrunt parses configurations during `run --all`, functions will only properly mark files as read if they are used outside `inputs` and `generate`.
+Due to how Terragrunt parses configurations during `run --all`, functions do not mark files as read in these parts of a unit:
 
-Reading a file directly in `inputs` or `generate` will not mark the file as read, as Terragrunt does not parse them until after the queue has already been populated to support rendering of dependency outputs, which are only available after dependencies have been run. This includes `mark_as_read` and `mark_glob_as_read`. Call them in `locals` and reference the local from `generate`:
+- `inputs`
+- the `inputs` of a [`variables`](/reference/hcl/blocks/variables) block
+- `generate`
+- `remote_state`
+- the `extra_arguments`, `before_hook`, `after_hook`, and `error_hook` blocks of `terraform`
+
+Terragrunt does not parse these until after the queue has already been populated to support rendering of dependency outputs, which are only available after dependencies have been run. This includes `mark_as_read` and `mark_glob_as_read`. Call them in `locals` and reference the local instead:
 
 ```hcl
 # terragrunt.hcl

@@ -14,9 +14,8 @@ import (
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 )
 
-// readSet is the set of reads a tip reports, keyed by position because every unit that includes
-// the same root file reports that file's reads again, and every element of an expanded unit
-// shares one autoinclude block.
+// readSet is the set of reads a tip reports, keyed by position because every element of an
+// expanded unit reports the reads of the autoinclude block they share.
 type readSet[R any] struct {
 	reads map[readKey]R
 	mu    sync.Mutex
@@ -61,9 +60,33 @@ func (r *readSet[R]) list() []R {
 	return reads
 }
 
-// recordUnitReads records the reads that Terragrunt does not track in the inputs attribute and in
-// the generate blocks and attribute of the unit config at cfgPath and of every file it includes.
-// A file that fails to parse is skipped with a debug log.
+// fileSet is a set of file paths that concurrent parses share.
+type fileSet struct {
+	paths map[string]struct{}
+	mu    sync.Mutex
+}
+
+// claim adds path to the set and reports whether it was absent.
+func (f *fileSet) claim(path string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.paths == nil {
+		f.paths = make(map[string]struct{})
+	}
+
+	if _, ok := f.paths[path]; ok {
+		return false
+	}
+
+	f.paths[path] = struct{}{}
+
+	return true
+}
+
+// recordUnitReads records the reads that Terragrunt does not track in the unit config at cfgPath
+// and in every file it includes, skipping each file an earlier call scanned. A file that fails to
+// parse is skipped with a debug log.
 func (d *Discovery) recordUnitReads(
 	l log.Logger,
 	fsys vfs.FS,
@@ -78,6 +101,10 @@ func (d *Discovery) recordUnitReads(
 	}
 
 	for _, path := range paths {
+		if !d.scannedFiles.claim(path) {
+			continue
+		}
+
 		file, err := hclparse.NewParser(hclparse.WithLogger(l)).ParseFromFile(fsys, path)
 		if err != nil {
 			l.Debugf("Discovery: skipping untracked read scan of %s: %v", path, err)
@@ -90,7 +117,7 @@ func (d *Discovery) recordUnitReads(
 		d.recordInputsReads(l, file.Body, file.Bytes, tips.InputsReadInUnit, func(string) string {
 			return display
 		})
-		d.recordGenerateReads(l, file, display)
+		d.recordMarkReads(l, file, display)
 	}
 }
 

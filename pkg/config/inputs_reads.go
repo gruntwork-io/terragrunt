@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/patch"
@@ -18,28 +19,51 @@ type InputsRead struct {
 	Range hcl.Range
 }
 
-// FindInputsReads returns the calls to file-reading functions in the inputs attribute of body, in source order,
-// including calls nested in other expressions. Terragrunt evaluates inputs after it builds the run queue, so these
-// reads never reach [ParsingContext.FilesRead] and reading filters cannot see them. A call whose file name depends
-// on a dependency output is left out: locals cannot reference dependency outputs, so that read cannot move. The
-// result is nil when body has no inputs attribute or is not native HCL syntax, as a JSON config is.
+// FindInputsReads returns the calls to file-reading functions in the inputs attribute of body and in the inputs
+// attribute of each of its variables blocks, in source order, including calls nested in other expressions. Terragrunt
+// evaluates both after it builds the run queue, so these reads never reach [ParsingContext.FilesRead] and reading
+// filters cannot see them. A call whose file name depends on a dependency output is left out: locals cannot reference
+// dependency outputs, so that read cannot move. The result is nil when body is not native HCL syntax, as a JSON
+// config is.
 func FindInputsReads(body hcl.Body) ([]InputsRead, hcl.Diagnostics) {
 	syntaxBody, ok := body.(*hclsyntax.Body)
 	if !ok {
 		return nil, nil
 	}
 
-	attr, ok := syntaxBody.Attributes[MetadataInputs]
-	if !ok {
-		return nil, nil
+	attrs := make([]*hclsyntax.Attribute, 0, 1)
+
+	if attr, ok := syntaxBody.Attributes[MetadataInputs]; ok {
+		attrs = append(attrs, attr)
 	}
 
-	calls, diags := findReadCalls(attr.Expr, fileReadingFunctions)
+	for _, block := range syntaxBody.Blocks {
+		if block.Type != MetadataVariables {
+			continue
+		}
 
-	reads := make([]InputsRead, 0, len(calls))
-	for _, call := range calls {
-		reads = append(reads, InputsRead{Function: call.Name, Range: fileExpression(call).Range()})
+		if attr, ok := block.Body.Attributes[MetadataInputs]; ok {
+			attrs = append(attrs, attr)
+		}
 	}
+
+	var (
+		reads []InputsRead
+		diags hcl.Diagnostics
+	)
+
+	for _, attr := range attrs {
+		calls, attrDiags := findReadCalls(attr.Expr, fileReadingFunctions)
+		diags = append(diags, attrDiags...)
+
+		for _, call := range calls {
+			reads = append(reads, InputsRead{Function: call.Name, Range: fileExpression(call).Range()})
+		}
+	}
+
+	slices.SortFunc(reads, func(a, b InputsRead) int {
+		return cmp.Compare(a.Range.Start.Byte, b.Range.Start.Byte)
+	})
 
 	return reads, diags
 }

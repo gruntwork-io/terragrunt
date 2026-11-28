@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testFixtureGenerateReadTip = "fixtures/tips/generate-read"
+const testFixtureMarkReadTip = "fixtures/tips/mark-read"
 
-// TestTipGenerateReadShownWhenTrackingReads pins that a command tracking reads prints the
-// generate-read-not-tracked tip naming each mark_as_read call in `generate`, and not a plain file
+// TestTipMarkReadShownWhenTrackingReads pins that a command tracking reads prints the
+// mark-as-read-not-tracked tip naming each mark_as_read call in `generate`, and not a plain file
 // read in `generate` or a mark_as_read call in `locals`.
-func TestTipGenerateReadShownWhenTrackingReads(t *testing.T) {
+func TestTipMarkReadShownWhenTrackingReads(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
@@ -29,9 +29,9 @@ func TestTipGenerateReadShownWhenTrackingReads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			helpers.CleanupTerraformFolder(t, testFixtureGenerateReadTip)
-			tmpEnvPath := helpers.CopyEnvironment(t, testFixtureGenerateReadTip)
-			rootPath := filepath.Join(tmpEnvPath, testFixtureGenerateReadTip)
+			helpers.CleanupTerraformFolder(t, testFixtureMarkReadTip)
+			tmpEnvPath := helpers.CopyEnvironment(t, testFixtureMarkReadTip)
+			rootPath := filepath.Join(tmpEnvPath, testFixtureMarkReadTip)
 
 			_, stderr, err := helpers.RunTerragruntCommandWithOutput(
 				t,
@@ -39,7 +39,7 @@ func TestTipGenerateReadShownWhenTrackingReads(t *testing.T) {
 			)
 			require.NoError(t, err)
 
-			assert.Contains(t, stderr, "TIP (generate-read-not-tracked)")
+			assert.Contains(t, stderr, "TIP (mark-as-read-not-tracked)")
 			assert.Contains(t, stderr, " --> "+filepath.Join("app", "terragrunt.hcl")+":8:20\n")
 			assert.Contains(t, stderr, "8 |   contents  = file(mark_as_read(\"../provider.tf\"))\n"+
 				"  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^")
@@ -50,9 +50,9 @@ func TestTipGenerateReadShownWhenTrackingReads(t *testing.T) {
 	}
 }
 
-// TestTipGenerateReadQuiet pins that the generate-read-not-tracked tip stays quiet when no command
+// TestTipMarkReadQuiet pins that the mark-as-read-not-tracked tip stays quiet when no command
 // tracks reads and when the tip is disabled.
-func TestTipGenerateReadQuiet(t *testing.T) {
+func TestTipMarkReadQuiet(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
@@ -60,7 +60,7 @@ func TestTipGenerateReadQuiet(t *testing.T) {
 		args string
 	}{
 		{name: "reads not tracked", args: ""},
-		{name: "tip disabled", args: "--reading --no-tip generate-read-not-tracked"},
+		{name: "tip disabled", args: "--reading --no-tip mark-as-read-not-tracked"},
 		{name: "tips disabled", args: "--reading --no-tips"},
 	}
 
@@ -68,9 +68,9 @@ func TestTipGenerateReadQuiet(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			helpers.CleanupTerraformFolder(t, testFixtureGenerateReadTip)
-			tmpEnvPath := helpers.CopyEnvironment(t, testFixtureGenerateReadTip)
-			rootPath := filepath.Join(tmpEnvPath, testFixtureGenerateReadTip)
+			helpers.CleanupTerraformFolder(t, testFixtureMarkReadTip)
+			tmpEnvPath := helpers.CopyEnvironment(t, testFixtureMarkReadTip)
+			rootPath := filepath.Join(tmpEnvPath, testFixtureMarkReadTip)
 
 			_, stderr, err := helpers.RunTerragruntCommandWithOutput(
 				t,
@@ -78,7 +78,7 @@ func TestTipGenerateReadQuiet(t *testing.T) {
 			)
 			require.NoError(t, err)
 
-			assert.NotContains(t, stderr, "TIP (generate-read-not-tracked)")
+			assert.NotContains(t, stderr, "TIP (mark-as-read-not-tracked)")
 		})
 	}
 }

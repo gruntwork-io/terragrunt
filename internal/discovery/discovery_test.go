@@ -1357,10 +1357,10 @@ unit "api" {
 	}
 }
 
-// TestDiscovery_ReportsGenerateReads pins the calls that mark files as read in generate blocks and
-// attributes that discovery reports for the generate-read-not-tracked tip: those of a unit and of
-// the files it includes, each once, none for a plain file read, and none when reads are not tracked.
-func TestDiscovery_ReportsGenerateReads(t *testing.T) {
+// TestDiscovery_ReportsMarkReads pins the calls that mark files as read in the run-only parts of
+// a config that discovery reports for the mark-as-read-not-tracked tip: those of a unit and of the
+// files it includes, each once, none for a plain file read, and none when reads are not tracked.
+func TestDiscovery_ReportsMarkReads(t *testing.T) {
 	t.Parallel()
 
 	const unitFile = `include "root" {
@@ -1382,6 +1382,13 @@ generate "versions" {
   if_exists = "overwrite"
   contents  = file("../versions.tf")
 }
+
+terraform {
+  before_hook "check" {
+    commands = ["plan"]
+    execute  = ["bash", mark_as_read("../check.sh")]
+  }
+}
 `
 
 	const rootFile = `generate = {
@@ -1391,27 +1398,29 @@ generate "versions" {
     contents  = join("\n", mark_glob_as_read("*.tf"))
   }
 }
+
+remote_state {
+  backend = "local"
+  config  = { path = mark_as_read("state.json") }
+}
 `
 
-	tmpDir := helpers.TmpDirWOSymlinks(t)
+	root := venvtest.Root("/repo")
 
 	files := map[string]string{
-		filepath.Join(tmpDir, "root.hcl"):                rootFile,
-		filepath.Join(tmpDir, "tracked.txt"):             "",
-		filepath.Join(tmpDir, "provider.tf"):             "",
-		filepath.Join(tmpDir, "versions.tf"):             "",
-		filepath.Join(tmpDir, "app", "terragrunt.hcl"):   unitFile,
-		filepath.Join(tmpDir, "other", "terragrunt.hcl"): unitFile,
-	}
-
-	for path, contents := range files {
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
-		require.NoError(t, os.WriteFile(path, []byte(contents), 0644))
+		"root.hcl":             rootFile,
+		"tracked.txt":          "",
+		"provider.tf":          "",
+		"versions.tf":          "",
+		"check.sh":             "",
+		"app/terragrunt.hcl":   unitFile,
+		"other/terragrunt.hcl": unitFile,
 	}
 
 	type read struct {
 		file     string
 		function string
+		block    string
 		expr     string
 		line     int
 	}
@@ -1430,16 +1439,45 @@ generate "versions" {
 				{
 					file:     filepath.Join("app", "terragrunt.hcl"),
 					function: "mark_as_read",
+					block:    "generate",
+					expr:     `mark_as_read("../provider.tf")`,
+					line:     12,
+				},
+				{
+					file:     filepath.Join("app", "terragrunt.hcl"),
+					function: "mark_as_read",
+					block:    "before_hook",
+					expr:     `mark_as_read("../check.sh")`,
+					line:     24,
+				},
+				{
+					file:     filepath.Join("other", "terragrunt.hcl"),
+					function: "mark_as_read",
+					block:    "generate",
 					expr:     `mark_as_read("../provider.tf")`,
 					line:     12,
 				},
 				{
 					file:     filepath.Join("other", "terragrunt.hcl"),
 					function: "mark_as_read",
-					expr:     `mark_as_read("../provider.tf")`,
-					line:     12,
+					block:    "before_hook",
+					expr:     `mark_as_read("../check.sh")`,
+					line:     24,
 				},
-				{file: "root.hcl", function: "mark_glob_as_read", expr: `mark_glob_as_read("*.tf")`, line: 5},
+				{
+					file:     "root.hcl",
+					function: "mark_glob_as_read",
+					block:    "generate",
+					expr:     `mark_glob_as_read("*.tf")`,
+					line:     5,
+				},
+				{
+					file:     "root.hcl",
+					function: "mark_as_read",
+					block:    "remote_state",
+					expr:     `mark_as_read("state.json")`,
+					line:     11,
+				},
 			},
 		},
 		{
@@ -1455,26 +1493,29 @@ generate "versions" {
 			t.Parallel()
 
 			opts := &options.TerragruntOptions{
-				WorkingDir:     tmpDir,
-				RootWorkingDir: tmpDir,
+				WorkingDir:     root,
+				RootWorkingDir: root,
 			}
 
-			d := tc.configure(discovery.NewDiscovery(tmpDir))
+			d := tc.configure(discovery.NewDiscovery(root))
 
 			_, err := d.Discover(
 				config.WithCaches(t.Context()),
 				logger.CreateLogger(),
-				venvtest.NewOSWithEmptyEnv(), new(config.Store), opts,
+				venv.MemVenv().WithFS(venvtest.NewFS(t, root, files)),
+				new(config.Store),
+				opts,
 			)
 			require.NoError(t, err)
 
-			got := make([]read, 0, len(d.GenerateReads()))
-			for _, r := range d.GenerateReads() {
+			got := make([]read, 0, len(d.MarkReads()))
+			for _, r := range d.MarkReads() {
 				assert.Equal(t, r.File, r.Range.Filename)
 
 				got = append(got, read{
 					file:     r.File,
 					function: r.Function,
+					block:    r.Block,
 					expr:     string(r.Range.SliceBytes(r.Source)),
 					line:     r.Range.Start.Line,
 				})
