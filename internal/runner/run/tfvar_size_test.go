@@ -151,14 +151,14 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 		manySources[name] = unitRegion
 	}
 
-	const policyRewrite = `variables {
-  kind     = "tfvar"
-  nullable = true
+	const policyRewrite = `    variables {
+      kind     = "tfvar"
+      nullable = true
 
-  inputs = {
-    policy = local.policy
-  }
-}
+      inputs = {
+        policy = local.policy
+      }
+    }
 `
 
 	testCases := []struct {
@@ -187,7 +187,7 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 				" --> app/terragrunt.hcl:2:3\n" +
 				"  |\n" +
 				"2 |   policy = local.policy\n" +
-				"  |   ^^^^^^ `TF_VAR_policy` takes 33 KiB.\n" +
+				"  |   ^^^^^^ `TF_VAR_policy` would be 33 KiB.\n" +
 				"  |\n" +
 				"  = Move it to a `variables` block, which writes it to a variables file:\n" +
 				"\n" +
@@ -209,20 +209,20 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 				" --> app/terragrunt.hcl:2:3\n" +
 				"  |\n" +
 				"2 |   policy = jsonencode({\n" +
-				"  |   ^^^^^^ `TF_VAR_policy` takes 33 KiB.\n" +
+				"  |   ^^^^^^ `TF_VAR_policy` would be 33 KiB.\n" +
 				"  |\n" +
 				"  = Move it to a `variables` block, which writes it to a variables file:\n" +
 				"\n" +
-				`variables {
-  kind     = "tfvar"
-  nullable = true
+				`    variables {
+      kind     = "tfvar"
+      nullable = true
 
-  inputs = {
-    policy = jsonencode({
-      Version = "2012-10-17"
-    })
-  }
-}
+      inputs = {
+        policy = jsonencode({
+          Version = "2012-10-17"
+        })
+      }
+    }
 ` +
 				"\n" + docs,
 		},
@@ -242,18 +242,18 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 				" --> app/terragrunt.hcl:2:3\n" +
 				"  |\n" +
 				"2 |   policy = \"" + strings.Repeat("fake-policy-", 9) + "...\n" +
-				"  |   ^^^^^^ `TF_VAR_policy` takes 33 KiB.\n" +
+				"  |   ^^^^^^ `TF_VAR_policy` would be 33 KiB.\n" +
 				"  |\n" +
 				"  = Move it to a `variables` block, which writes it to a variables file:\n" +
 				"\n" +
-				`variables {
-  kind     = "tfvar"
-  nullable = true
+				`    variables {
+      kind     = "tfvar"
+      nullable = true
 
-  inputs = {
-    policy = ...
-  }
-}
+      inputs = {
+        policy = ...
+      }
+    }
 ` +
 				"\n" + docs,
 		},
@@ -271,18 +271,18 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 				" --> app/terragrunt.hcl:1:1\n" +
 				"  |\n" +
 				"1 | inputs = merge(local.common, local.policy)\n" +
-				"  | ^^^^^^ `TF_VAR_policy` takes 33 KiB.\n" +
+				"  | ^^^^^^ `TF_VAR_policy` would be 33 KiB.\n" +
 				"  |\n" +
 				"  = Move it to a `variables` block, which writes it to a variables file:\n" +
 				"\n" +
-				`variables {
-  kind     = "tfvar"
-  nullable = true
+				`    variables {
+      kind     = "tfvar"
+      nullable = true
 
-  inputs = {
-    policy = ...
-  }
-}
+      inputs = {
+        policy = ...
+      }
+    }
 ` +
 				"\n" + docs,
 		},
@@ -300,7 +300,7 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 				" --> app/terragrunt.autoinclude.hcl:2:3\n" +
 				"  |\n" +
 				"2 |   policy = local.policy\n" +
-				"  |   ^^^^^^ `TF_VAR_policy` takes 33 KiB.\n" +
+				"  |   ^^^^^^ `TF_VAR_policy` would be 33 KiB.\n" +
 				"  |\n" +
 				"  = Move it to a `variables` block in the stack's `autoinclude` block, which writes it to a\n" +
 				"    variables file:\n" +
@@ -322,7 +322,7 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 				" --> app/terragrunt.hcl:3:5\n" +
 				"  |\n" +
 				"3 |     policy = local.policy\n" +
-				"  |     ^^^^^^ `TF_VAR_policy` takes 33 KiB.\n" +
+				"  |     ^^^^^^ `TF_VAR_policy` would be 33 KiB.\n" +
 				"  |\n" +
 				"  = Set `kind = \"tfvar\"` in this `variables` block, which writes its inputs to a variables file.\n" +
 				"\n" + docs,
@@ -331,7 +331,7 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 			name:    "inputs over the limit together",
 			envVars: manyVars,
 			sources: manySources,
-			want: lead + " Together they take 600 KiB, over the 512 KiB soft limit. " +
+			want: lead + " Together they would be 600 KiB, over the 512 KiB soft limit. " +
 				"The largest are `TF_VAR_part_00` (30 KiB), `TF_VAR_part_01` (30 KiB), `TF_VAR_part_02` (30 KiB), " +
 				"`TF_VAR_part_03` (30 KiB), `TF_VAR_part_04` (30 KiB), and 15 more.\n\n" +
 				"Wrap the `inputs` map in a `variables` block, which writes it to a variables file:\n\n" +
@@ -389,7 +389,7 @@ func TestTFVarSizeTipMessageListsFiveInputs(t *testing.T) {
 
 	assert.True(t, large)
 	assert.Equal(t, 5, strings.Count(msg, "Input over the 32 KiB soft limit\n"))
-	assert.Contains(t, msg, "`TF_VAR_part_04` takes 33 KiB.")
+	assert.Contains(t, msg, "`TF_VAR_part_04` would be 33 KiB.")
 	assert.NotContains(t, msg, "`TF_VAR_part_05`")
 	assert.True(t, strings.HasSuffix(msg, "\n... and 2 more inputs over the limit\n\n"+
 		"See https://docs.terragrunt.com/reference/hcl/blocks/variables"))
@@ -472,7 +472,7 @@ func TestSetTerragruntInputsAsEnvVarsGivesVariablesBlockTip(t *testing.T) {
 
 			require.Len(t, tip.msgs, 1)
 			assert.Contains(t, tip.msgs[0], " --> ./app/terragrunt.hcl:2:3\n")
-			assert.Contains(t, tip.msgs[0], "`TF_VAR_policy` takes 33 KiB.")
+			assert.Contains(t, tip.msgs[0], "`TF_VAR_policy` would be 33 KiB.")
 		})
 	}
 }

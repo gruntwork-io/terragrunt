@@ -108,7 +108,7 @@ func TFVarSizeTipMessage(
 		"and inputs this large can make OpenTofu/Terraform fail with `argument list too long`.")
 
 	if total > MaxTFVarsSize {
-		fmt.Fprintf(&b, " Together they take %d KiB, over the %d KiB soft limit.", kib(total), kib(MaxTFVarsSize))
+		fmt.Fprintf(&b, " Together they would be %d KiB, over the %d KiB soft limit.", kib(total), kib(MaxTFVarsSize))
 	}
 
 	if overVariable == 0 {
@@ -194,7 +194,7 @@ func renderLargeInput(render view.Render, size tfVarSize, source *runcfg.InputSo
 	diag, err := diagnostic.NewDiagnostic(&hcl.File{Bytes: clippedLine(source.Source, source.Subject)}, &hcl.Diagnostic{
 		Severity: hcl.DiagInvalid,
 		Summary:  fmt.Sprintf("Input over the %d KiB soft limit", kib(MaxTFVarSize)),
-		Detail:   fmt.Sprintf("`%s` takes %d KiB.\n%s", size.name, kib(size.size), largeInputAdvice(source)),
+		Detail:   fmt.Sprintf("`%s` would be %d KiB.\n%s", size.name, kib(size.size), largeInputAdvice(source)),
 		Subject:  &source.Subject,
 	})
 	if err != nil {
@@ -213,8 +213,9 @@ func renderLargeInput(render view.Render, size tfVarSize, source *runcfg.InputSo
 	}
 
 	name := strings.TrimPrefix(size.name, tfVarPrefix)
+	block := variablesBlock("{\n" + definition(name, source) + "\n}")
 
-	return rendered + "\n" + variablesBlock("{\n"+definition(name, source)+"\n}"), nil
+	return rendered + "\n" + indentLines(block, view.HumanNoteIndent(diag)), nil
 }
 
 // largeInputAdvice is the advice for an input over [MaxTFVarSize] that source sets.
@@ -310,6 +311,19 @@ func clippedLine(source []byte, subject hcl.Range) []byte {
 	}
 
 	return append(slices.Clip(source[:cut]), "..."...)
+}
+
+// indentLines returns text with indent before each line that is not empty.
+func indentLines(text, indent string) string {
+	lines := strings.SplitAfter(text, "\n")
+
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			lines[i] = indent + line
+		}
+	}
+
+	return strings.Join(lines, "")
 }
 
 // variablesBlock returns a formatted `variables` block that writes inputs, the source of a map, to a tfvars file and

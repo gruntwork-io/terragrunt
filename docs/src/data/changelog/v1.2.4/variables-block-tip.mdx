@@ -16,22 +16,20 @@ Input over the 32 KiB soft limit
  --> ./terragrunt.hcl:6:3
   |
 6 |   policy = local.policy
-  |   ^^^^^^ `TF_VAR_policy` takes 41 KiB.
+  |   ^^^^^^ `TF_VAR_policy` would be 41 KiB.
   |
   = Move it to a `variables` block, which writes it to a variables file:
 
-variables {
-  kind     = "tfvar"
-  nullable = true
+    variables {
+      kind     = "tfvar"
+      nullable = true
 
-  inputs = {
-    policy = local.policy
-  }
-}
+      inputs = {
+        policy = local.policy
+      }
+    }
 
 See https://docs.terragrunt.com/reference/hcl/blocks/variables
 ```
-
-The block sets `nullable = true` so that a `null` value still sets its variable to `null`, as it does in `inputs`.
 
 Suppress the tip with `--no-tip variables-block` or `--no-tips`.
