@@ -3,7 +3,6 @@ package discovery
 import (
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
-	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worktrees"
 )
@@ -81,13 +80,9 @@ type Discovery struct {
 	// gitExpressions contains Git filter expressions that require worktree discovery.
 	gitExpressions filter.GitExpressions
 
-	// inputsReads collects the file reads found in inputs attributes, including those of variables
-	// blocks, while trackReads is on, for the tip Discover gives.
-	inputsReads readSet[tips.InputsRead]
-
-	// markReads collects the calls that mark files as read in the parts of a config only a run
-	// evaluates while trackReads is on, for the tip Discover gives.
-	markReads readSet[tips.MarkRead]
+	// runReads collects the file reads found in the parts of a config only a run evaluates, while
+	// trackReads is on, for the tip Discover gives.
+	runReads readSet
 
 	// scannedFiles is the configuration files already scanned for untracked reads, so a root file
 	// that every unit includes is parsed and walked once.

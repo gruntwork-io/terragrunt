@@ -1200,10 +1200,10 @@ unit "echo" {
 	}
 }
 
-// TestDiscovery_ReportsInputsReads pins the reads in inputs attributes that discovery reports
-// for the inputs-read-not-tracked tip: those of a unit, of the files it includes, and of the
-// autoinclude blocks of a stack, each once, and none when reads are not tracked.
-func TestDiscovery_ReportsInputsReads(t *testing.T) {
+// TestDiscovery_ReportsRunReads pins the reads in the parts of a config only a run evaluates that
+// discovery reports for the read-not-tracked tip: those of a unit, of the files it includes, and of
+// the autoinclude blocks of a stack, each once, none in locals, and none when reads are not tracked.
+func TestDiscovery_ReportsRunReads(t *testing.T) {
 	t.Parallel()
 
 	const unitFile = `include "root" {
@@ -1214,14 +1214,31 @@ locals {
   tracked = yamldecode(file("../shared.yml"))
 }
 
+generate "provider" {
+  path      = "provider.tf"
+  if_exists = "overwrite"
+  contents  = file("../provider.tf")
+}
+
+terraform {
+  before_hook "check" {
+    commands = ["plan"]
+    execute  = ["bash", mark_as_read("../check.sh")]
+  }
+}
+
 inputs = {
   message = local.tracked.message
   region  = yamldecode(file("../shared.yml")).region
-  config  = read_terragrunt_config("../shared.hcl")
 }
 `
 
-	const rootFile = `inputs = {
+	const rootFile = `remote_state {
+  backend = "local"
+  config  = { path = mark_as_read("state.json") }
+}
+
+inputs = {
   account = yamldecode(file("account.yml")).name
 }
 `
@@ -1254,7 +1271,8 @@ unit "api" {
 		filepath.Join(tmpDir, "root.hcl"):                           rootFile,
 		filepath.Join(tmpDir, "account.yml"):                        "name: dev\n",
 		filepath.Join(tmpDir, "shared.yml"):                         "message: v2\nregion: us-east-1\n",
-		filepath.Join(tmpDir, "shared.hcl"):                         "",
+		filepath.Join(tmpDir, "provider.tf"):                        "",
+		filepath.Join(tmpDir, "check.sh"):                           "",
 		filepath.Join(tmpDir, "app", "terragrunt.hcl"):              unitFile,
 		filepath.Join(tmpDir, "other", "terragrunt.hcl"):            unitFile,
 		filepath.Join(tmpDir, "live", "terragrunt.stack.hcl"):       stackFile,
@@ -1269,9 +1287,20 @@ unit "api" {
 
 	type read struct {
 		file  string
+		part  string
 		expr  string
 		line  int
-		place tips.InputsReadPlace
+		place tips.ReadPlace
+	}
+
+	unitReads := func(dir string) []read {
+		file := filepath.Join(dir, "terragrunt.hcl")
+
+		return []read{
+			{file: file, part: "generate", expr: `file("../provider.tf")`, line: 12},
+			{file: file, part: "before_hook", expr: `mark_as_read("../check.sh")`, line: 18},
+			{file: file, part: "inputs", expr: `file("../shared.yml")`, line: 24},
+		}
 	}
 
 	testCases := []struct {
@@ -1284,25 +1313,30 @@ unit "api" {
 			configure: func(d *discovery.Discovery) *discovery.Discovery {
 				return d.WithReadFiles()
 			},
-			want: []read{
-				{file: filepath.Join("app", "terragrunt.hcl"), expr: `file("../shared.yml")`, line: 11},
-				{file: filepath.Join("app", "terragrunt.hcl"), expr: `read_terragrunt_config("../shared.hcl")`, line: 12},
-				{
-					file:  filepath.Join("live", "terragrunt.stack.hcl"),
-					expr:  `"policy.json.tftpl"`,
-					line:  16,
-					place: tips.InputsReadInAutoInclude,
+			want: slices.Concat(
+				unitReads("app"),
+				[]read{
+					{
+						file:  filepath.Join("live", "terragrunt.stack.hcl"),
+						part:  "inputs",
+						expr:  `"policy.json.tftpl"`,
+						line:  16,
+						place: tips.ReadInAutoInclude,
+					},
+					{
+						file:  filepath.Join("live", "terragrunt.stack.hcl"),
+						part:  "inputs",
+						expr:  `file("shared.yml")`,
+						line:  17,
+						place: tips.ReadInAutoInclude,
+					},
 				},
-				{
-					file:  filepath.Join("live", "terragrunt.stack.hcl"),
-					expr:  `file("shared.yml")`,
-					line:  17,
-					place: tips.InputsReadInAutoInclude,
+				unitReads("other"),
+				[]read{
+					{file: "root.hcl", part: "remote_state", expr: `mark_as_read("state.json")`, line: 3},
+					{file: "root.hcl", part: "inputs", expr: `file("account.yml")`, line: 7},
 				},
-				{file: filepath.Join("other", "terragrunt.hcl"), expr: `file("../shared.yml")`, line: 11},
-				{file: filepath.Join("other", "terragrunt.hcl"), expr: `read_terragrunt_config("../shared.hcl")`, line: 12},
-				{file: "root.hcl", expr: `file("account.yml")`, line: 2},
-			},
+			),
 		},
 		{
 			name: "reads not tracked",
@@ -1334,190 +1368,16 @@ unit "api" {
 			)
 			require.NoError(t, err)
 
-			got := make([]read, 0, len(d.InputsReads()))
-			for _, r := range d.InputsReads() {
+			got := make([]read, 0, len(d.RunReads()))
+			for _, r := range d.RunReads() {
 				assert.Equal(t, r.File, r.Range.Filename)
 
 				got = append(got, read{
 					file:  r.File,
+					part:  r.Part,
 					expr:  string(r.Range.SliceBytes(r.Source)),
 					line:  r.Range.Start.Line,
 					place: r.Place,
-				})
-			}
-
-			if len(tc.want) == 0 {
-				assert.Empty(t, got)
-
-				return
-			}
-
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
-// TestDiscovery_ReportsMarkReads pins the calls that mark files as read in the run-only parts of
-// a config that discovery reports for the mark-as-read-not-tracked tip: those of a unit and of the
-// files it includes, each once, none for a plain file read, and none when reads are not tracked.
-func TestDiscovery_ReportsMarkReads(t *testing.T) {
-	t.Parallel()
-
-	const unitFile = `include "root" {
-  path = "../root.hcl"
-}
-
-locals {
-  tracked = mark_as_read("../tracked.txt")
-}
-
-generate "provider" {
-  path      = "provider.tf"
-  if_exists = "overwrite"
-  contents  = file(mark_as_read("../provider.tf"))
-}
-
-generate "versions" {
-  path      = "versions.tf"
-  if_exists = "overwrite"
-  contents  = file("../versions.tf")
-}
-
-terraform {
-  before_hook "check" {
-    commands = ["plan"]
-    execute  = ["bash", mark_as_read("../check.sh")]
-  }
-}
-`
-
-	const rootFile = `generate = {
-  backend = {
-    path      = "backend.tf"
-    if_exists = "overwrite"
-    contents  = join("\n", mark_glob_as_read("*.tf"))
-  }
-}
-
-remote_state {
-  backend = "local"
-  config  = { path = mark_as_read("state.json") }
-}
-`
-
-	root := venvtest.Root("/repo")
-
-	files := map[string]string{
-		"root.hcl":             rootFile,
-		"tracked.txt":          "",
-		"provider.tf":          "",
-		"versions.tf":          "",
-		"check.sh":             "",
-		"app/terragrunt.hcl":   unitFile,
-		"other/terragrunt.hcl": unitFile,
-	}
-
-	type read struct {
-		file     string
-		function string
-		block    string
-		expr     string
-		line     int
-	}
-
-	testCases := []struct {
-		configure func(*discovery.Discovery) *discovery.Discovery
-		name      string
-		want      []read
-	}{
-		{
-			name: "reads tracked",
-			configure: func(d *discovery.Discovery) *discovery.Discovery {
-				return d.WithReadFiles()
-			},
-			want: []read{
-				{
-					file:     filepath.Join("app", "terragrunt.hcl"),
-					function: "mark_as_read",
-					block:    "generate",
-					expr:     `mark_as_read("../provider.tf")`,
-					line:     12,
-				},
-				{
-					file:     filepath.Join("app", "terragrunt.hcl"),
-					function: "mark_as_read",
-					block:    "before_hook",
-					expr:     `mark_as_read("../check.sh")`,
-					line:     24,
-				},
-				{
-					file:     filepath.Join("other", "terragrunt.hcl"),
-					function: "mark_as_read",
-					block:    "generate",
-					expr:     `mark_as_read("../provider.tf")`,
-					line:     12,
-				},
-				{
-					file:     filepath.Join("other", "terragrunt.hcl"),
-					function: "mark_as_read",
-					block:    "before_hook",
-					expr:     `mark_as_read("../check.sh")`,
-					line:     24,
-				},
-				{
-					file:     "root.hcl",
-					function: "mark_glob_as_read",
-					block:    "generate",
-					expr:     `mark_glob_as_read("*.tf")`,
-					line:     5,
-				},
-				{
-					file:     "root.hcl",
-					function: "mark_as_read",
-					block:    "remote_state",
-					expr:     `mark_as_read("state.json")`,
-					line:     11,
-				},
-			},
-		},
-		{
-			name: "reads not tracked",
-			configure: func(d *discovery.Discovery) *discovery.Discovery {
-				return d.WithRequiresParse().WithRelationships()
-			},
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			opts := &options.TerragruntOptions{
-				WorkingDir:     root,
-				RootWorkingDir: root,
-			}
-
-			d := tc.configure(discovery.NewDiscovery(root))
-
-			_, err := d.Discover(
-				config.WithCaches(t.Context()),
-				logger.CreateLogger(),
-				venv.MemVenv().WithFS(venvtest.NewFS(t, root, files)),
-				new(config.Store),
-				opts,
-			)
-			require.NoError(t, err)
-
-			got := make([]read, 0, len(d.MarkReads()))
-			for _, r := range d.MarkReads() {
-				assert.Equal(t, r.File, r.Range.Filename)
-
-				got = append(got, read{
-					file:     r.File,
-					function: r.Function,
-					block:    r.Block,
-					expr:     string(r.Range.SliceBytes(r.Source)),
-					line:     r.Range.Start.Line,
 				})
 			}
 
