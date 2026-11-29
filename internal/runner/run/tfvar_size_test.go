@@ -3,6 +3,7 @@ package run_test
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -471,7 +472,7 @@ func TestSetTerragruntInputsAsEnvVarsGivesVariablesBlockTip(t *testing.T) {
 			}
 
 			require.Len(t, tip.msgs, 1)
-			assert.Contains(t, tip.msgs[0], " --> ./app/terragrunt.hcl:2:3\n")
+			assert.Contains(t, tip.msgs[0], " --> "+filepath.FromSlash("./app/terragrunt.hcl")+":2:3\n")
 			assert.Contains(t, tip.msgs[0], "`TF_VAR_policy` would be 33 KiB.")
 		})
 	}
