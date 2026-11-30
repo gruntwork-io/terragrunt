@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       suite:
-        description: "Benchmarks to run: fast (hyperfine and BenchmarkScenario, against faketofu) or integration (the benchmarks that run a real tofu)"
+        description: "Benchmarks to run: fast (hyperfine, BenchmarkScenario, and BenchmarkStackGenerate, against faketofu) or integration (the benchmarks that run a real tofu)"
         required: false
         type: string
         default: "fast"

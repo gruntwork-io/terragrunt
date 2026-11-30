@@ -4,6 +4,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,4 +123,67 @@ func TestWriteDatesEveryFileFileAgeBack(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 7, files)
+}
+
+func TestWriteStackSetsOneUnitBlockPerUnit(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	require.NoError(t, fixture.WriteStack(dir, fixture.WithValuesBlock, 6))
+
+	assert.FileExists(t, filepath.Join(dir, fixture.CatalogUnitDir, "terragrunt.hcl"))
+	assert.FileExists(t, filepath.Join(dir, fixture.CatalogUnitDir, "main.tf"))
+
+	stack, err := os.ReadFile(filepath.Join(dir, fixture.LiveDir, "terragrunt.stack.hcl"))
+	require.NoError(t, err)
+
+	assert.Equal(t, 6, strings.Count(string(stack), "unit \""))
+
+	for index := range 6 {
+		assert.Contains(t, string(stack), `path   = "`+fixture.UnitName(index)+`"`)
+	}
+}
+
+func TestWriteStackDeclaresValuesOnlyWithValuesBlock(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		block    fixture.ValuesBlock
+		declares bool
+	}{
+		{name: "without", block: fixture.WithoutValuesBlock, declares: false},
+		{name: "with", block: fixture.WithValuesBlock, declares: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+
+			require.NoError(t, fixture.WriteStack(dir, tc.block, 1))
+
+			config, err := os.ReadFile(filepath.Join(dir, fixture.CatalogUnitDir, "terragrunt.hcl"))
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.declares, strings.Contains(string(config), "values {"))
+			assert.Contains(t, string(config), "values.tags")
+		})
+	}
+}
+
+func TestWriteStackRejectsBadUnitCount(t *testing.T) {
+	t.Parallel()
+
+	for _, units := range []int{0, fixture.MaxUnits + 1} {
+		t.Run(strconv.Itoa(units), func(t *testing.T) {
+			t.Parallel()
+
+			err := fixture.WriteStack(t.TempDir(), fixture.WithoutValuesBlock, units)
+
+			require.ErrorIs(t, err, fixture.ErrUnitCount)
+		})
+	}
 }
