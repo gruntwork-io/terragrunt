@@ -85,6 +85,18 @@ const (
 	valuesBlockFix = "Declare the value with a default in a `values` block instead. " +
 		"See https://docs.terragrunt.com/reference/hcl/blocks/values"
 
+	// VariablesBlock is the tip shown when the TF_VAR_ environment variables Terragrunt sets for inputs are large
+	// enough that OpenTofu/Terraform may fail with `argument list too long`.
+	VariablesBlock = "variables-block"
+
+	// VariablesBlockMessage is the default message for the variables block tip. The runtime message is assembled
+	// at evaluation time so it can name the large variables and their sizes.
+	VariablesBlockMessage = "Terragrunt passes inputs to OpenTofu/Terraform as `TF_VAR_` environment variables, " +
+		"and inputs this large can make OpenTofu/Terraform fail with `argument list too long`. " +
+		"Pass large inputs in a `variables` block with `kind = \"tfvar\"`, " +
+		"which writes them to a variables file. " +
+		"See https://docs.terragrunt.com/reference/hcl/blocks/variables"
+
 	// WindowsSymlinkWarningMessage is the default message for the Windows symlink warning tip.
 	WindowsSymlinkWarningMessage = "Windows users may encounter silent fallback behavior to provider copying " +
 		"instead of symlinking in OpenTofu/Terraform. " +
@@ -144,6 +156,10 @@ func NewTips() Tips {
 		{
 			Name:    ValuesBlock,
 			Message: ValuesBlockMessage,
+		},
+		{
+			Name:    VariablesBlock,
+			Message: VariablesBlockMessage,
 		},
 	}
 }

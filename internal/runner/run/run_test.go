@@ -13,6 +13,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/tf"
 	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
 	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -239,14 +240,12 @@ func TestSetTerragruntInputsAsEnvVars(t *testing.T) {
 
 			cfg := &runcfg.RunConfig{Inputs: tc.inputsInConfig}
 
-			// Clone envVarsInOpts so the assertion observes the merge result
+			// Copy envVarsInOpts so the assertion observes the merge result
 			// rather than the test-table fixture, which is shared across cases.
-			env := maps.Clone(tc.envVarsInOpts)
-			if env == nil {
-				env = map[string]string{}
-			}
+			v := venv.MemVenv()
+			maps.Copy(v.Env, tc.envVarsInOpts)
 
-			fsys := vfs.NewMemMapFS()
+			fsys := v.FS
 			moduleDir := "/module"
 
 			require.NoError(t, fsys.MkdirAll(moduleDir, 0755))
@@ -256,10 +255,13 @@ func TestSetTerragruntInputsAsEnvVars(t *testing.T) {
 				require.NoError(t, vfs.WriteFile(fsys, path, []byte(content), 0644))
 			}
 
-			l := logger.CreateLogger()
-			require.NoError(t, run.SetTerragruntInputsAsEnvVars(l, fsys, env, moduleDir, cfg))
+			opts := run.NewOptions()
+			opts.CacheDir = moduleDir
 
-			assert.Equal(t, tc.expected, env)
+			l := logger.CreateLogger()
+			require.NoError(t, run.SetTerragruntInputsAsEnvVars(l, v, opts, cfg))
+
+			assert.Equal(t, tc.expected, v.Env)
 		})
 	}
 }

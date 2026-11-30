@@ -25,6 +25,8 @@ type RunConfig struct {
 	GenerateConfigs map[string]codegen.GenerateConfig
 	// Inputs contains the input variables passed to OpenTofu/Terraform as TF_VAR_ environment variables.
 	Inputs map[string]any
+	// InputSources maps each input in Inputs to where a config file sets it.
+	InputSources map[string]InputSource
 	// TFVarsInputs contains the input variables written to the auto-loaded terragrunt.auto.tfvars file.
 	TFVarsInputs map[string]any
 	// JSONInputs contains the input variables written to the auto-loaded terragrunt.auto.tfvars.json file.

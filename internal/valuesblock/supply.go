@@ -37,7 +37,7 @@ func SuppliedByExpr(value cty.Value, expr hcl.Expression) *Supplied {
 	}
 
 	for _, pair := range pairs {
-		name, ok := literalKey(pair.Key)
+		name, ok := LiteralKey(pair.Key)
 		if !ok {
 			continue
 		}
@@ -103,12 +103,22 @@ func KeyRange(expr hcl.Expression, name string) hcl.Range {
 	}
 
 	for _, pair := range pairs {
-		if key, ok := literalKey(pair.Key); ok && key == name {
+		if key, ok := LiteralKey(pair.Key); ok && key == name {
 			return pair.Key.Range()
 		}
 	}
 
 	return expr.Range()
+}
+
+// LiteralKey returns the string a constant object key evaluates to, and false when the key is computed.
+func LiteralKey(expr hcl.Expression) (string, bool) {
+	key, diags := expr.Value(nil)
+	if diags.HasErrors() || !key.Type().Equals(cty.String) || key.IsNull() || !key.IsKnown() {
+		return "", false
+	}
+
+	return key.AsString(), true
 }
 
 // pairRange returns the range of the key and value that set name, or the range of the whole supply when no literal
@@ -129,16 +139,6 @@ func (s *Supplied) valueRange(name string) hcl.Range {
 	}
 
 	return s.rng
-}
-
-// literalKey returns the string a constant object key evaluates to, and false when the key is computed.
-func literalKey(expr hcl.Expression) (string, bool) {
-	key, diags := expr.Value(nil)
-	if diags.HasErrors() || !key.Type().Equals(cty.String) || key.IsNull() || !key.IsKnown() {
-		return "", false
-	}
-
-	return key.AsString(), true
 }
 
 // bySourcePosition orders attributes by where they start in their file.

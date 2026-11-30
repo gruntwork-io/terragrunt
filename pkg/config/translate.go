@@ -26,6 +26,7 @@ func (cfg *TerragruntConfig) ToRunConfig(l log.Logger, fsys vfs.FS) *runcfg.RunC
 		Exclude:                     translateExcludeConfig(cfg.Exclude),
 		GenerateConfigs:             translateGenerateConfigs(cfg.GenerateConfigs),
 		Inputs:                      inputs.env,
+		InputSources:                envInputSources(inputs.env, cfg.InputSources),
 		TFVarsInputs:                inputs.tfvars,
 		JSONInputs:                  inputs.json,
 		ValidatedInputs:             inputs.validated,
@@ -303,6 +304,17 @@ func translateInputs(resolved map[string]ResolvedInput) runInputs {
 	}
 
 	return inputs
+}
+
+// envInputSources returns the entries of sources for the inputs in env.
+func envInputSources(env map[string]any, sources map[string]runcfg.InputSource) map[string]runcfg.InputSource {
+	envSources := make(map[string]runcfg.InputSource, len(env))
+
+	for name := range env {
+		envSources[name] = sources[name]
+	}
+
+	return envSources
 }
 
 // translatePreventDestroy converts *bool to bool.
