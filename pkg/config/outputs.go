@@ -290,6 +290,11 @@ func typeString(ty cty.Type) string {
 		return "tuple([" + strings.Join(elements, ",") + "])"
 	case ty.IsObjectType():
 		names := slices.Sorted(maps.Keys(ty.AttributeTypes()))
+		if len(names) > 1 && names[0] == "for" {
+			// HCL reads an object that starts with for as a for expression.
+			names = append(names[1:], names[0])
+		}
+
 		attributes := make([]string, 0, len(names))
 
 		for _, name := range names {

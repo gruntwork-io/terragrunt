@@ -157,7 +157,12 @@ func replacedDependencyBlock(block *hclsyntax.Block, replaced map[string]struct{
 		return false
 	}
 
-	return !slices.ContainsFunc(block.Body.Blocks, func(inner *hclsyntax.Block) bool {
+	return !declaresExpansion(block)
+}
+
+// declaresExpansion reports whether block declares an expansion block.
+func declaresExpansion(block *hclsyntax.Block) bool {
+	return slices.ContainsFunc(block.Body.Blocks, func(inner *hclsyntax.Block) bool {
 		return inner.Type == hclparse.ExpansionBlockName
 	})
 }
@@ -168,6 +173,8 @@ type DependencyMockOutput struct {
 	Dependency string
 	Output     string
 	Range      hcl.Range
+	Block      hcl.Range
+	Expanded   bool
 }
 
 // DependencyMockOutputs returns the literal mock_outputs keys of the dependency blocks in file, in source order.
@@ -205,6 +212,8 @@ func DependencyMockOutputs(file *hclparse.File, replaced map[string]struct{}) []
 				Dependency: block.Labels[0],
 				Output:     key.AsString(),
 				Range:      item.KeyExpr.Range(),
+				Block:      block.Range(),
+				Expanded:   declaresExpansion(block),
 			})
 		}
 	}

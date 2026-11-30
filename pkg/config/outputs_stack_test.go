@@ -571,6 +571,37 @@ inputs = {
 	}
 }
 
+func TestDependencyOnStackMergeKeepsNestedSensitiveMocks(t *testing.T) {
+	t.Parallel()
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+
+  mock_outputs_merge_strategy_with_state = "shallow"
+}
+
+inputs = {
+  token_sensitive = issensitive(dependency.stack.outputs.vpc.a.token)
+}
+`
+
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files: map[string]string{
+			"stack/" + config.DefaultStackFile:           stackOfVPC,
+			"stack/.terragrunt-stack/vpc/terragrunt.hcl": nestedSensitiveOutputsConfig,
+			"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+		},
+		state: map[string]string{
+			"stack/.terragrunt-stack/vpc": `{"c": {"sensitive": false, "type": "string", "value": "c-real"}}`,
+		},
+		appConfig: appConfig,
+		command:   "plan",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, true, cfg.Inputs["token_sensitive"])
+}
+
 func TestDependencyOnUnappliedStackReadsMocksOfUnitsWithoutOutputsBlock(t *testing.T) {
 	t.Parallel()
 
@@ -759,12 +790,88 @@ inputs = {
 	assert.Equal(t, "absent", cfg.Inputs["db_id"])
 }
 
+func TestDependencyOnStackDeepMergeFillsAbsentOptionalAttributes(t *testing.T) {
+	t.Parallel()
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+}
+
+inputs = {
+  old = dependency.stack.outputs.vpc.cfg.old
+  new = dependency.stack.outputs.vpc.cfg.new
+}
+`
+
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files: map[string]string{
+			"stack/" + config.DefaultStackFile:           stackOfVPC,
+			"stack/.terragrunt-stack/vpc/terragrunt.hcl": optionalAttributeOutputsConfig,
+			"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+		},
+		state:     map[string]string{"stack/.terragrunt-stack/vpc": stateWithoutOptionalAttribute},
+		appConfig: appConfig,
+		command:   "plan",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "real", cfg.Inputs["old"])
+	assert.Equal(t, "new-mock", cfg.Inputs["new"])
+}
+
+func TestDependencyOnStackWithSkippedOutputsReadsEachUnit(t *testing.T) {
+	t.Parallel()
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+}
+
+inputs = {
+  vpc_id     = dependency.stack.outputs.vpc.vpc_id
+  db_id      = dependency.stack.outputs.db.db_id
+  vpc_id_set = dependency.stack.outputs.vpc.vpc_id == "vpc-mock"
+}
+`
+
+	testCases := []struct {
+		vpcIDSet  any
+		name      string
+		vpcConfig string
+	}{
+		{name: "a stack whose units declare no outputs"},
+		{name: "a stack with a unit that declares outputs", vpcConfig: outputsBlockConfig, vpcIDSet: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveStackDependent(t, &stackDependentRun{
+				files: map[string]string{
+					"stack/" + config.DefaultStackFile:           stackOfVPCAndDB,
+					"stack/.terragrunt-stack/vpc/terragrunt.hcl": tc.vpcConfig,
+					"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+					"stack/.terragrunt-stack/db/terragrunt.hcl":  ``,
+					"stack/.terragrunt-stack/db/main.tf":         `output "db_id" { value = "db-real" }`,
+				},
+				appConfig:  appConfig,
+				command:    "validate",
+				skipOutput: true,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.vpcIDSet, cfg.Inputs["vpc_id_set"])
+		})
+	}
+}
+
 // stackDependentRun is a unit app that reads a stack, with files and state by path from the root of the run.
 type stackDependentRun struct {
-	files     map[string]string
-	state     map[string]string
-	appConfig string
-	command   string
+	files      map[string]string
+	state      map[string]string
+	appConfig  string
+	command    string
+	skipOutput bool
 }
 
 // resolveStackDependent resolves the run config of the app unit of run with the outputs-block experiment.
@@ -791,6 +898,7 @@ func resolveStackDependent(t *testing.T, run *stackDependentRun) (*config.Terrag
 
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, run.command)
+	pctx.SkipOutput = run.skipOutput
 	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	return new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, appConfigPath)

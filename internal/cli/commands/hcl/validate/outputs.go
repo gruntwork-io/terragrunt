@@ -183,38 +183,33 @@ func referenceChecks(
 		return nil, OutputsContractError{ConfigPath: configPath, Err: err}
 	}
 
-	replaced, err := autoIncludeReplacements(autoInclude)
+	var autoIncludes config.IncludeConfigsMap
+
+	if autoInclude != nil {
+		autoIncludes, err = autoIncludeIncludes(ctx, l, v, s, pctx, autoInclude)
+		if err != nil {
+			return nil, OutputsContractError{ConfigPath: configPath, Err: err}
+		}
+	}
+
+	replaced, err := autoIncludeReplacements(ctx, l, v, s, pctx, autoInclude, autoIncludes)
 	if err != nil {
 		return nil, OutputsContractError{ConfigPath: configPath, Err: err}
 	}
 
-	includedPaths, err := includedFiles(ctx, l, v, s, pctx, cfg, autoInclude)
+	included, err := includedFiles(ctx, l, v, s, pctx, cfg, configPath, autoInclude, autoIncludes, replaced)
 	if err != nil {
 		return nil, OutputsContractError{ConfigPath: configPath, Err: err}
 	}
 
-	includeReplaced, err := shallowIncludeReplacements(ctx, l, v, s, pctx, cfg, configPath)
-	if err != nil {
-		return nil, OutputsContractError{ConfigPath: configPath, Err: err}
-	}
+	checks := make([]contractDiagnostics, len(included)+1)
+	errs := make([]error, len(included)+1)
 
-	checks := make([]contractDiagnostics, len(includedPaths)+1)
-	errs := make([]error, len(includedPaths)+1)
+	unit := includedFile{path: configPath, replaced: replaced}
+	checks[0], errs[0] = fileReferenceCheck(ctx, l, v, s, pctx, cfg, contracts, unit)
 
-	checks[0], errs[0] = fileReferenceCheck(ctx, l, v, s, pctx, cfg, contracts, configPath, replaced)
-
-	for i, includedPath := range includedPaths {
-		checks[i+1], errs[i+1] = fileReferenceCheck(
-			ctx,
-			l,
-			v,
-			s,
-			pctx,
-			cfg,
-			contracts,
-			includedPath,
-			includeReplaced[includedPath],
-		)
+	for i, file := range included {
+		checks[i+1], errs[i+1] = fileReferenceCheck(ctx, l, v, s, pctx, cfg, contracts, file)
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -224,7 +219,7 @@ func referenceChecks(
 	return checks, nil
 }
 
-// fileReferenceCheck reports each reference in the config at path to an output its dependency does not declare.
+// fileReferenceCheck reports each reference in the config of included to an output its dependency does not declare.
 func fileReferenceCheck(
 	ctx context.Context,
 	l log.Logger,
@@ -233,20 +228,21 @@ func fileReferenceCheck(
 	pctx *config.ParsingContext,
 	cfg *config.TerragruntConfig,
 	contracts dependencyContracts,
-	path string,
-	replaced map[string]struct{},
+	included includedFile,
 ) (contractDiagnostics, error) {
-	file, err := syntaxTree(ctx, l, v, s, pctx, path)
+	file, err := syntaxTree(ctx, l, v, s, pctx, included.path)
 	if err != nil {
-		return contractDiagnostics{}, OutputsContractError{ConfigPath: path, Err: err}
+		return contractDiagnostics{}, OutputsContractError{ConfigPath: included.path, Err: err}
 	}
 
-	diags, err := dependencyOutputReferenceDiagnostics(cfg, contracts, file, replaced)
+	diags, err := dependencyOutputReferenceDiagnostics(cfg, contracts, file, included.replaced)
 	if err != nil {
-		return contractDiagnostics{}, contractErrors(path, err)
+		return contractDiagnostics{}, contractErrors(included.path, err)
 	}
 
-	diags = append(diags, mockOutputDiagnostics(cfg, contracts, file, replaced)...)
+	if !included.unmerged {
+		diags = append(diags, mockOutputDiagnostics(cfg, contracts, file, included)...)
+	}
 
 	return contractDiagnostics{file: file, diags: diags}, nil
 }
@@ -302,6 +298,14 @@ func autoIncludeTree(
 	return syntaxTree(ctx, l, v, s, pctx, autoInclude)
 }
 
+// includedFile is a file of the unit config, with the labels of the dependency blocks in it that the unit drops.
+type includedFile struct {
+	replaced map[string]struct{}
+	path     string
+	unmerged bool
+	deep     bool
+}
+
 // includedFiles returns the merged or exposed include files of the unit, its autoinclude file and theirs.
 func includedFiles(
 	ctx context.Context,
@@ -310,30 +314,57 @@ func includedFiles(
 	s *config.Store,
 	pctx *config.ParsingContext,
 	cfg *config.TerragruntConfig,
+	configPath string,
 	autoInclude *hclparse.File,
-) ([]string, error) {
-	paths, err := mergedIncludePaths(cfg.ProcessedIncludes)
+	autoIncludes config.IncludeConfigsMap,
+	autoIncludeLabels map[string]struct{},
+) ([]includedFile, error) {
+	files, err := mergedIncludes(ctx, l, v, s, pctx, configPath, cfg.ProcessedIncludes, autoIncludeLabels)
+	if err != nil || autoInclude == nil {
+		return files, err
+	}
+
+	autoFiles, err := mergedIncludes(ctx, l, v, s, pctx, autoInclude.ConfigPath, autoIncludes, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	if autoInclude == nil {
-		return paths, nil
-	}
+	files = append(files, includedFile{path: autoInclude.ConfigPath})
 
-	autoIncludes, err := autoIncludeIncludes(ctx, l, v, s, pctx, autoInclude)
+	return append(files, autoFiles...), nil
+}
+
+// mergedIncludes returns the merged or exposed includes of the config at configPath in label order.
+func mergedIncludes(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	pctx *config.ParsingContext,
+	configPath string,
+	includes config.IncludeConfigsMap,
+	replacing map[string]struct{},
+) ([]includedFile, error) {
+	labels, err := mergedIncludeLabels(includes)
 	if err != nil {
 		return nil, err
 	}
 
-	autoPaths, err := mergedIncludePaths(autoIncludes)
+	merges, err := includeMerges(ctx, l, v, s, pctx, configPath, includes, replacing)
 	if err != nil {
 		return nil, err
 	}
 
-	paths = append(paths, autoInclude.ConfigPath)
+	files := make([]includedFile, 0, len(labels))
 
-	return append(paths, autoPaths...), nil
+	for _, label := range labels {
+		file := merges[label]
+		file.path = includes[label].Path
+
+		files = append(files, file)
+	}
+
+	return files, nil
 }
 
 // autoIncludeIncludes returns the includes of the autoinclude file by name.
@@ -358,7 +389,23 @@ func autoIncludeIncludes(
 
 // mergedIncludePaths returns the paths of the includes that are merged or exposed, in label order.
 func mergedIncludePaths(includes config.IncludeConfigsMap) ([]string, error) {
-	paths := make([]string, 0, len(includes))
+	labels, err := mergedIncludeLabels(includes)
+	if err != nil {
+		return nil, err
+	}
+
+	paths := make([]string, 0, len(labels))
+
+	for _, label := range labels {
+		paths = append(paths, includes[label].Path)
+	}
+
+	return paths, nil
+}
+
+// mergedIncludeLabels returns the labels of the includes that are merged or exposed, in label order.
+func mergedIncludeLabels(includes config.IncludeConfigsMap) ([]string, error) {
+	labels := make([]string, 0, len(includes))
 	errs := make([]error, 0, len(includes))
 
 	for _, name := range slices.Sorted(maps.Keys(includes)) {
@@ -375,27 +422,28 @@ func mergedIncludePaths(includes config.IncludeConfigsMap) ([]string, error) {
 			continue
 		}
 
-		paths = append(paths, include.Path)
+		labels = append(labels, name)
 	}
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 
-	return paths, nil
+	return labels, nil
 }
 
-// shallowIncludeReplacements returns the dependency labels that replace the blocks of each shallow include, by path.
-func shallowIncludeReplacements(
+// includeMerges returns how the unit merges the dependency blocks of each include of the config at configPath by label.
+func includeMerges(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
 	s *config.Store,
 	pctx *config.ParsingContext,
-	cfg *config.TerragruntConfig,
 	configPath string,
-) (map[string]map[string]struct{}, error) {
-	if len(cfg.ProcessedIncludes) == 0 {
+	includes config.IncludeConfigsMap,
+	replacing map[string]struct{},
+) (map[string]includedFile, error) {
+	if len(includes) == 0 {
 		return nil, nil
 	}
 
@@ -409,10 +457,17 @@ func shallowIncludeReplacements(
 		return nil, err
 	}
 
-	replaced := make(map[string]map[string]struct{}, len(cfg.ProcessedIncludes))
+	maps.Copy(kept, replacing)
 
-	for _, label := range slices.Backward(includeLabels(file)) {
-		include, ok := cfg.ProcessedIncludes[label]
+	merges := make(map[string]includedFile, len(includes))
+
+	labels, err := includeLabels(file)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, label := range slices.Backward(labels) {
+		include, ok := includes[label]
 		if !ok {
 			continue
 		}
@@ -423,34 +478,35 @@ func shallowIncludeReplacements(
 		}
 
 		if strategy == config.NoMerge {
+			merges[label] = includedFile{unmerged: true}
+
 			continue
 		}
 
 		if strategy == config.ShallowMerge {
-			replaced[include.Path] = maps.Clone(kept)
+			merges[label] = includedFile{replaced: maps.Clone(kept)}
 		}
 
-		includeFile, err := syntaxTree(ctx, l, v, s, pctx, include.Path)
+		if strategy == config.DeepMerge {
+			merges[label] = includedFile{deep: true}
+		}
+
+		included, err := dependencyLabels(ctx, l, v, s, pctx, include.Path)
 		if err != nil {
 			return nil, err
 		}
 
-		labels, err := includeFile.UnexpandedLabels(config.MetadataDependency, &config.Dependency{})
-		if err != nil {
-			return nil, err
-		}
-
-		maps.Copy(kept, labels)
+		maps.Copy(kept, included)
 	}
 
-	return replaced, nil
+	return merges, nil
 }
 
 // includeLabels returns the labels of the include blocks of file in source order, "" for a bare include block.
-func includeLabels(file *hclparse.File) []string {
+func includeLabels(file *hclparse.File) ([]string, error) {
 	body, ok := file.Body.(*hclsyntax.Body)
 	if !ok {
-		return nil
+		return jsonIncludeLabels(file)
 	}
 
 	var labels []string
@@ -468,16 +524,84 @@ func includeLabels(file *hclparse.File) []string {
 		labels = append(labels, label)
 	}
 
-	return labels
+	return labels, nil
 }
 
-// autoIncludeReplacements returns the unexpanded dependency labels of the autoinclude file, none when it is nil.
-func autoIncludeReplacements(autoInclude *hclparse.File) (map[string]struct{}, error) {
+// jsonIncludeLabels returns the labels of the include blocks of a file in JSON syntax, in source order.
+func jsonIncludeLabels(file *hclparse.File) ([]string, error) {
+	content, _, diags := file.Body.PartialContent(&hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: config.MetadataInclude, LabelNames: []string{"name"}}},
+	})
+	if err := file.HandleDiagnostics(diags); err != nil {
+		return nil, err
+	}
+
+	labels := make([]string, 0, len(content.Blocks))
+
+	for _, block := range content.Blocks {
+		labels = append(labels, block.Labels[0])
+	}
+
+	return labels, nil
+}
+
+// autoIncludeReplacements returns the unexpanded dependency labels of the autoinclude and its merged includes, or none.
+func autoIncludeReplacements(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	pctx *config.ParsingContext,
+	autoInclude *hclparse.File,
+	autoIncludes config.IncludeConfigsMap,
+) (map[string]struct{}, error) {
 	if autoInclude == nil {
 		return nil, nil
 	}
 
-	return autoInclude.UnexpandedLabels(config.MetadataDependency, &config.Dependency{})
+	labels, err := autoInclude.UnexpandedLabels(config.MetadataDependency, &config.Dependency{})
+	if err != nil {
+		return nil, err
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(autoIncludes)) {
+		include := autoIncludes[name]
+
+		strategy, err := include.GetMergeStrategy()
+		if err != nil {
+			return nil, err
+		}
+
+		if strategy == config.NoMerge {
+			continue
+		}
+
+		included, err := dependencyLabels(ctx, l, v, s, pctx, include.Path)
+		if err != nil {
+			return nil, err
+		}
+
+		maps.Copy(labels, included)
+	}
+
+	return labels, nil
+}
+
+// dependencyLabels returns the unexpanded dependency labels of the config at path.
+func dependencyLabels(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	pctx *config.ParsingContext,
+	path string,
+) (map[string]struct{}, error) {
+	file, err := syntaxTree(ctx, l, v, s, pctx, path)
+	if err != nil {
+		return nil, err
+	}
+
+	return file.UnexpandedLabels(config.MetadataDependency, &config.Dependency{})
 }
 
 // unitTFImpl returns the OpenTofu/Terraform implementation the unit runs, Unknown with an engine or a failed probe.
@@ -1102,20 +1226,25 @@ func mockOutputDiagnostics(
 	cfg *config.TerragruntConfig,
 	contracts dependencyContracts,
 	file *hclparse.File,
-	replaced map[string]struct{},
+	included includedFile,
 ) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
-	for _, mock := range config.DependencyMockOutputs(file, replaced) {
+	mocks := config.DependencyMockOutputs(file, included.replaced)
+
+	for m := range mocks {
+		mock := &mocks[m]
+		owned := mock.Expanded && !included.deep && sourcesTracked(cfg.TerragruntDependencies, mock.Dependency)
+
 		for i := range cfg.TerragruntDependencies {
 			dep := &cfg.TerragruntDependencies[i]
-			if dep.Name != mock.Dependency {
+			if dep.Name != mock.Dependency || owned && !expandedFrom(dep, mock.Block) {
 				continue
 			}
 
 			merged := mergedMockOutput(dep, mock.Output)
 
-			diag := mockOutputDiagnostic(dep.Address(), contracts[dep.Address()].declared, &mock, merged)
+			diag := mockOutputDiagnostic(dep.Address(), contracts[dep.Address()].declared, mock, merged)
 			if diag == nil {
 				continue
 			}
@@ -1127,6 +1256,24 @@ func mockOutputDiagnostics(
 	}
 
 	return diags
+}
+
+// sourcesTracked reports whether an instance of a dependency block named name records the block it expanded from.
+func sourcesTracked(deps config.Dependencies, name string) bool {
+	return slices.ContainsFunc(deps, func(dep config.Dependency) bool {
+		return dep.Name == name && dep.Expansion != nil && dep.Expansion.Source != nil
+	})
+}
+
+// expandedFrom reports whether dep is an instance of the expanded block at block.
+func expandedFrom(dep *config.Dependency, block hcl.Range) bool {
+	if dep.Expansion == nil || dep.Expansion.Source == nil {
+		return false
+	}
+
+	source := dep.Expansion.Source.Range
+
+	return source.Filename == block.Filename && source.Start.Byte == block.Start.Byte
 }
 
 // mockOutputDiagnostic returns the diagnostic of mock against what the dependency at address declares, nil for none.
@@ -1150,7 +1297,7 @@ func mockOutputDiagnostic(
 					"Declared outputs: %s. Remove the key or add output %q to the outputs block of the dependency.",
 				address,
 				mock.Output,
-				strings.Join(declared.Names(), ", "),
+				cmp.Or(strings.Join(declared.Names(), ", "), "none"),
 				mock.Output,
 			),
 			Subject: &mock.Range,

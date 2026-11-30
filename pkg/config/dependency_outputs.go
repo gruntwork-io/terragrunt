@@ -147,6 +147,14 @@ func (dep *Dependency) withDeclared(l log.Logger, pctx *ParsingContext, declared
 		merges[merge][key] = conformed
 	}
 
+	if pctx.SkipOutput && len(fallback) > 0 {
+		for key := range values {
+			if _, ok := fallback[key]; !ok {
+				fallback[key] = cty.DynamicVal
+			}
+		}
+	}
+
 	for _, strategy := range slices.Sorted(maps.Keys(merges)) {
 		read.merges = append(read.merges, stateMerge{strategy: strategy, mocks: cty.ObjectVal(merges[strategy])})
 	}
@@ -296,11 +304,7 @@ func (d *declaredStack) mocks(
 			d.units = append(d.units, declaredUnit{outputs: read.outputs.config, address: unitAddress})
 		}
 
-		if read.outputs == nil && !d.dep.shouldReturnMockOutputs(pctx) {
-			continue
-		}
-
-		mock, ok, err := read.stackUnitMock(pctx, d.dep, unitAddress)
+		mock, ok, err := d.unitMock(pctx, read, unitAddress)
 		if err != nil {
 			return nil, err
 		}
@@ -529,7 +533,7 @@ func UnitsWithoutOutputs(
 	return slices.Compact(targets), nil
 }
 
-// checkDeclaredOutputs converts state outputs to declared types, nulls absent nullable ones and reports the rest.
+// checkDeclaredOutputs checks state outputs against declared types, nulls absent nullable ones and reports the rest.
 func checkDeclaredOutputs(
 	pctx *ParsingContext,
 	declared *declaredOutputs,
@@ -549,14 +553,9 @@ func checkDeclaredOutputs(
 
 		switch {
 		case inState:
-			conformed, err := output.conformedState(targetConfig, value)
-			if err != nil {
+			if err := output.checkState(targetConfig, value); err != nil {
 				errs = append(errs, err)
-
-				continue
 			}
-
-			stateOutputs[output.Name] = conformed
 		case isFilled:
 		case output.Nullable != nil && *output.Nullable:
 			stateOutputs[output.Name] = cty.NullVal(cty.DynamicPseudoType)
@@ -674,11 +673,10 @@ func (c *OutputsConfig) conformedMock(name string, value cty.Value) (cty.Value, 
 	return declaration.Conform(value)
 }
 
-// conformedState returns the value of d that the state of targetConfig holds, converted to the type of d.
-func (d *OutputDeclaration) conformedState(targetConfig string, value cty.Value) (cty.Value, error) {
-	conformed, err := d.Conform(value)
-	if err != nil {
-		return cty.NilVal, DeclaredOutputTypeError{
+// checkState returns [DeclaredOutputTypeError] when value in the state of targetConfig does not convert to d's type.
+func (d *OutputDeclaration) checkState(targetConfig string, value cty.Value) error {
+	if _, err := d.Conform(value); err != nil {
+		return DeclaredOutputTypeError{
 			TargetConfig: targetConfig,
 			Output:       d.Name,
 			Type:         typeString(d.Type),
@@ -686,7 +684,7 @@ func (d *OutputDeclaration) conformedState(targetConfig string, value cty.Value)
 		}
 	}
 
-	return conformed, nil
+	return nil
 }
 
 // declaredMockValues returns the mock values declared sets, with unknown for the rest when skipped outputs read mocks.
@@ -788,7 +786,7 @@ func mergedKeepingMarks(strategy MergeStrategyType, state, mocks cty.Value) (cty
 		return cty.NilVal, err
 	}
 
-	return withDeclaredMockMarks(strategy, filled.MarkWithPaths(marks), mocks, state), nil
+	return withDeclaredMockMarks(strategy, markedAt(*filled, marks), mocks, state), nil
 }
 
 // withValueAt returns mocks with the entry at address set to mock, or removed for a nil mock, nil when none remains.
@@ -820,4 +818,56 @@ func withValueAt(mocks *cty.Value, address []string, mock *cty.Value) *cty.Value
 	}
 
 	return new(cty.ObjectVal(entries))
+}
+
+// unitMock returns the mock value of the stack unit at address, unknown for none when outputs are skipped.
+func (d *declaredStack) unitMock(
+	pctx *ParsingContext,
+	read declaredDependency,
+	address []string,
+) (cty.Value, bool, error) {
+	if read.outputs != nil || d.dep.shouldReturnMockOutputs(pctx) {
+		mock, ok, err := read.stackUnitMock(pctx, d.dep, address)
+		if err != nil || ok {
+			return mock, ok, err
+		}
+	}
+
+	if !pctx.SkipOutput {
+		return cty.NilVal, false, nil
+	}
+
+	return cty.DynamicVal, true, nil
+}
+
+// markedAt returns value with each of marks at its path, with a map key of the path read as an attribute of an object.
+func markedAt(value cty.Value, marks []cty.PathValueMarks) cty.Value {
+	placed := make([]cty.PathValueMarks, 0, len(marks))
+
+	for _, mark := range marks {
+		placed = append(placed, cty.PathValueMarks{Path: pathIn(value, mark.Path), Marks: mark.Marks})
+	}
+
+	return value.MarkWithPaths(placed)
+}
+
+// pathIn returns path with each map key step turned into an attribute step where value holds an object.
+func pathIn(value cty.Value, path cty.Path) cty.Path {
+	result := slices.Clone(path)
+
+	for i, step := range result {
+		index, ok := step.(cty.IndexStep)
+		if ok && value.Type().IsObjectType() && index.Key.Type().Equals(cty.String) {
+			result[i] = cty.GetAttrStep{Name: index.Key.AsString()}
+		}
+
+		next, err := result[i].Apply(value)
+		if err != nil {
+			return result
+		}
+
+		value = next
+	}
+
+	return result
 }

@@ -1083,7 +1083,7 @@ func getTerragruntOutputIfAppliedElseConfiguredDefault(
 	)
 
 	if dependencyConfig.shouldReturnMockOutputs(pctx) {
-		logMockOutputsFallback(l, pctx, targetConfig, declared)
+		logMockOutputsFallback(l, pctx, targetConfig, read)
 
 		return dependencyConfig.MockOutputs, nil
 	}
@@ -3012,15 +3012,25 @@ func ValidateDependencyConfigPaths(fsys vfs.FS, cfg *TerragruntConfig, configPat
 	return errors.Join(errs...)
 }
 
-// logMockOutputsFallback logs the fall back to mock outputs, at debug level for the mocks an outputs block declares.
-func logMockOutputsFallback(l log.Logger, pctx *ParsingContext, targetConfig string, declared *declaredOutputs) {
-	if declared != nil {
-		logf := l.Infof
-		if pctx.SkipOutput || isRenderCommand(pctx) || isRenderJSONCommand(pctx) {
-			logf = l.Debugf
-		}
+// logMockOutputsFallback logs the fall back to mock outputs, a warning only for mocks that no outputs block declares.
+func logMockOutputsFallback(l log.Logger, pctx *ParsingContext, targetConfig string, read declaredDependency) {
+	logf := l.Infof
+	if pctx.SkipOutput || isRenderCommand(pctx) || isRenderJSONCommand(pctx) {
+		logf = l.Debugf
+	}
 
+	if read.outputs != nil {
 		logf("%s reads the mock values the outputs block of %s declares.", pctx.TerragruntConfigPath, targetConfig)
+
+		return
+	}
+
+	if read.stack != nil {
+		logf(
+			"%s reads the mock values the outputs blocks of the units of stack %s declare.",
+			pctx.TerragruntConfigPath,
+			filepath.Dir(targetConfig),
+		)
 
 		return
 	}

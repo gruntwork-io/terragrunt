@@ -150,6 +150,51 @@ inputs = {
 }
 `
 
+const optionalAttributeOutputsConfig = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+    merge_with_state = "deep_map_only"
+  }
+
+  output "cfg" {
+    type       = object({ old = string, new = optional(string) })
+    mock_value = { old = "mock", new = "new-mock" }
+  }
+}
+`
+
+const nestedSensitiveOutputsConfig = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+  }
+
+  output "a" {
+    type       = map(string)
+    mock_value = { token = sensitive("a-secret") }
+
+    mock_strategy {
+      merge_with_state = "deep_map_only"
+    }
+  }
+
+  output "b" {
+    mock_value = "b-mock"
+
+    mock_strategy {
+      merge_with_state = "shallow"
+    }
+  }
+
+  output "c" {}
+}
+`
+
+const stateWithoutOptionalAttribute = `{
+  "cfg": {"sensitive": false, "type": ["object", {"old": "string"}], "value": {"old": "real"}}
+}`
+
 func TestParseOutputTypeConvertsMockValue(t *testing.T) {
 	t.Parallel()
 
@@ -367,6 +412,28 @@ func TestOutputTypeRenderKeepsOptionalAttributes(t *testing.T) {
 		"object({host=string,port=optional(number),tags=list(object({note=optional(string)}))})",
 		endpoint["type"],
 	)
+}
+
+func TestOutputTypeRenderKeepsAForAttributeParseable(t *testing.T) {
+	t.Parallel()
+
+	const forAttributeConfig = `
+outputs {
+  output "endpoint" {
+    type = object({ z = string, for = string })
+  }
+}
+`
+
+	cfg := parseOutputsConfig(t, forAttributeConfig, true)
+
+	var rendered bytes.Buffer
+
+	_, err := cfg.WriteTo(&rendered)
+	require.NoError(t, err)
+
+	roundTrip := parseOutputsConfig(t, rendered.String(), true)
+	assert.Equal(t, cfg.Outputs, roundTrip.Outputs)
 }
 
 func TestOutputsConfigMergeKeepsTypeAndStrategy(t *testing.T) {
@@ -780,6 +847,27 @@ inputs = {
 	assert.Equal(t, "b-mock", cfg.Inputs["b"])
 }
 
+func TestDependencyMergeGroupsKeepNestedSensitiveMocks(t *testing.T) {
+	t.Parallel()
+
+	const inputs = `
+inputs = {
+  token_sensitive = issensitive(dependency.vpc.outputs.a.token)
+  b               = dependency.vpc.outputs.b
+}
+`
+
+	cfg, err := resolveDependent(t, &dependentRun{
+		vpcConfig: nestedSensitiveOutputsConfig,
+		inputs:    inputs,
+		command:   "plan",
+		vpcState:  `{"c": {"sensitive": false, "type": "string", "value": "c-real"}}`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, true, cfg.Inputs["token_sensitive"])
+	assert.Equal(t, "b-mock", cfg.Inputs["b"])
+}
+
 func TestDependencyMergeKeepsMockOfTheDependentThatDoesNotConvert(t *testing.T) {
 	t.Parallel()
 
@@ -821,6 +909,74 @@ inputs = {
 	assert.Equal(t, "yes", cfg.Inputs["ready"])
 }
 
+func TestDependencyDeepMergeFillsAbsentOptionalAttributes(t *testing.T) {
+	t.Parallel()
+
+	const inputs = `
+inputs = {
+  old = dependency.vpc.outputs.cfg.old
+  new = dependency.vpc.outputs.cfg.new
+}
+`
+
+	cfg, err := resolveDependent(t, &dependentRun{
+		vpcConfig: optionalAttributeOutputsConfig,
+		inputs:    inputs,
+		command:   "plan",
+		vpcState:  stateWithoutOptionalAttribute,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "real", cfg.Inputs["old"])
+	assert.Equal(t, "new-mock", cfg.Inputs["new"])
+}
+
+func TestDependencyWithSkippedOutputsReadsEachDeclaredOutput(t *testing.T) {
+	t.Parallel()
+
+	const planOnly = `mock_strategy {
+      allowed_commands = ["plan"]
+    }`
+
+	const inputs = `
+inputs = {
+  vpc_id     = dependency.vpc.outputs.vpc_id
+  secret     = dependency.vpc.outputs.secret
+  vpc_id_set = dependency.vpc.outputs.vpc_id == "vpc-mock"
+}
+`
+
+	testCases := []struct {
+		vpcIDSet  any
+		name      string
+		vpcConfig string
+	}{
+		{
+			name:      "the outputs block excludes the command",
+			vpcConfig: secretOutputs(`"plan"`, "", "", ""),
+		},
+		{
+			name:      "an output excludes the command",
+			vpcConfig: secretOutputs(`"validate", "plan"`, "", "", planOnly),
+			vpcIDSet:  true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveDependent(t, &dependentRun{
+				vpcConfig:  tc.vpcConfig,
+				inputs:     inputs,
+				command:    "validate",
+				skipOutput: true,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.vpcIDSet, cfg.Inputs["vpc_id_set"])
+		})
+	}
+}
+
 // dependentRun is a unit app that reads the unit vpc through a dependency block.
 type dependentRun struct {
 	vpcConfig      string
@@ -828,6 +984,7 @@ type dependentRun struct {
 	inputs         string
 	command        string
 	vpcState       string
+	skipOutput     bool
 }
 
 // resolveDependent resolves the run config of the app unit of run, with the state of vpc answered from run.vpcState.
@@ -858,6 +1015,7 @@ func resolveDependent(t *testing.T, run *dependentRun) (*config.TerragruntConfig
 	l := createLogger()
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, run.command)
+	pctx.SkipOutput = run.skipOutput
 	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	return new(config.Store).ResolveRunConfig(ctx, l, v, pctx, appConfigPath)
