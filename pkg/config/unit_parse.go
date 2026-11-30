@@ -679,16 +679,7 @@ func (s *Store) prepare(
 	c.queueDecodeErr = c.decodeErr
 
 	if c.decodeErr == nil {
-		runAttrs := runAttributes(file.Body)
-
-		hidden := map[string]*hcl.Attribute{}
-		maps.Copy(hidden, runAttrs)
-		maps.Copy(hidden, dependencyVersionAttributes(file.Body))
-
-		diags := gohcl.DecodeBody(withoutAttributes{Body: file.Body, hidden: hidden}, evalCtx, c)
-		c.runAttrs = runAttrs
-		c.terraformRunPart = c.Terraform != nil && c.Terraform.readsDependency()
-		c.errorsRunPart = c.Errors != nil && c.Errors.readsDependency()
+		diags := c.decodeBlocks(evalCtx, file.Body)
 
 		var queueDiags hcl.Diagnostics
 
@@ -707,6 +698,24 @@ func (s *Store) prepare(
 	c.file = file.WithoutParser()
 
 	return c
+}
+
+// decodeBlocks decodes body into the tagged fields of c with evalCtx. It leaves out the run attributes and the version
+// attributes that read `dependency`, keeps the run attributes on c, and records whether the terraform and errors blocks
+// are run parts.
+func (c *UnitConfig) decodeBlocks(evalCtx *hcl.EvalContext, body hcl.Body) hcl.Diagnostics {
+	runAttrs := runAttributes(body)
+
+	hidden := map[string]*hcl.Attribute{}
+	maps.Copy(hidden, runAttrs)
+	maps.Copy(hidden, dependencyVersionAttributes(body))
+
+	diags := gohcl.DecodeBody(withoutAttributes{Body: body, hidden: hidden}, evalCtx, c)
+	c.runAttrs = runAttrs
+	c.terraformRunPart = c.Terraform != nil && c.Terraform.readsDependency()
+	c.errorsRunPart = c.Errors != nil && c.Errors.readsDependency()
+
+	return diags
 }
 
 // unsupportedContent returns the diagnostics that decoding body into c reports for the top-level arguments and blocks

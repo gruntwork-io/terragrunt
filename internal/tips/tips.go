@@ -44,17 +44,26 @@ const (
 	// missingDependencyConfigFix is the advice both missing-dependency-config messages end with.
 	missingDependencyConfigFix = "Update or remove that block. `terragrunt hcl validate` lists every such block."
 
-	// InputsReadNotTracked is the tip shown when read tracking is on and a configuration calls a
-	// file-reading function in `inputs`, where Terragrunt does not record reads.
+	// InputsReadNotTracked is the name of the tip that [ReadNotTracked] replaced. It is never
+	// shown, and disabling it disables [ReadNotTracked].
 	InputsReadNotTracked = "inputs-read-not-tracked"
 
-	// InputsReadNotTrackedMessage is the default message for the inputs-read-not-tracked tip.
+	// ReadNotTracked is the tip shown when read tracking is on and a configuration calls a
+	// file-reading function in a part that Terragrunt evaluates only when it runs the unit, such as
+	// `inputs`, `generate`, or a hook, where Terragrunt does not record reads.
+	ReadNotTracked = "read-not-tracked"
+
+	// ReadNotTrackedMessage is the default message for the read-not-tracked tip.
 	// The runtime message is assembled at evaluation time so it can list the reads it found.
-	InputsReadNotTrackedMessage = "Terragrunt does not track files read in `inputs`, " +
-		"so reading and Git filters miss the units and stacks that read them. " +
-		"Read each file in `locals` and reference the local from `inputs`. " +
+	ReadNotTrackedMessage = readNotTrackedIntro + " " +
+		"Read each file in `locals` and reference the local where the file is used. " +
 		"In a stack file, read it in the stack's `locals` and reference the local from the `autoinclude` block. " +
-		"See https://docs.terragrunt.com/features/filter/attributes#reading-based-expressions"
+		"See " + readingDocsURL
+
+	// readNotTrackedIntro is the sentence both read-not-tracked messages open with.
+	readNotTrackedIntro = "Terragrunt does not track files read in the parts of a config it evaluates only " +
+		"when it runs the unit, such as `inputs`, `generate`, and hooks, " +
+		"so reading and Git filters miss the units and stacks that read them."
 
 	// OutputsBlock is the tip shown when a dependency reads a unit that declares no outputs block.
 	OutputsBlock = "outputs-block"
@@ -121,8 +130,12 @@ func NewTips() Tips {
 			Message: MissingDependencyConfigMessage,
 		},
 		{
-			Name:    InputsReadNotTracked,
-			Message: InputsReadNotTrackedMessage,
+			Name:       InputsReadNotTracked,
+			ReplacedBy: ReadNotTracked,
+		},
+		{
+			Name:    ReadNotTracked,
+			Message: ReadNotTrackedMessage,
 		},
 		{
 			Name:    OutputsBlock,

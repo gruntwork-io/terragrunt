@@ -13,13 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// inputsRead builds an InputsRead pointing at the first occurrence of expr in source, which is in file.
-func inputsRead(
+// untrackedRead builds an UntrackedRead pointing at the first occurrence of expr in source, which
+// is in file.
+func untrackedRead(
 	t *testing.T,
-	file, function string,
-	place tips.InputsReadPlace,
+	file, function, part string,
+	place tips.ReadPlace,
 	source, expr string,
-) tips.InputsRead {
+) tips.UntrackedRead {
+	t.Helper()
+
+	return tips.UntrackedRead{
+		File:     file,
+		Function: function,
+		Part:     part,
+		Source:   []byte(source),
+		Range:    rangeOf(t, file, source, expr),
+		Place:    place,
+	}
+}
+
+// rangeOf returns the range of the first occurrence of expr in source, which is in file.
+func rangeOf(t *testing.T, file, source, expr string) hcl.Range {
 	t.Helper()
 
 	require.Contains(t, source, expr)
@@ -35,16 +50,10 @@ func inputsRead(
 		return hcl.Pos{Line: line, Column: column, Byte: offset}
 	}
 
-	return tips.InputsRead{
-		File:     file,
-		Function: function,
-		Source:   []byte(source),
-		Range:    hcl.Range{Filename: file, Start: pos(start), End: pos(end)},
-		Place:    place,
-	}
+	return hcl.Range{Filename: file, Start: pos(start), End: pos(end)}
 }
 
-func TestInputsReadMessage(t *testing.T) {
+func TestUntrackedReadsMessage(t *testing.T) {
 	t.Parallel()
 
 	const unitSource = `include "root" {
@@ -54,6 +63,11 @@ func TestInputsReadMessage(t *testing.T) {
 inputs = {
   message = yamldecode(file("../config.yml")).message
   policy  = templatefile("policy.json.tftpl", { role_arn = dependency.iam.outputs.role_arn })
+}
+
+generate "provider" {
+  path     = "provider.tf"
+  contents = file(mark_as_read("../provider.tf"))
 }
 `
 
@@ -68,26 +82,39 @@ inputs = {
 }
 `
 
-	reads := []tips.InputsRead{
-		inputsRead(t, "app/terragrunt.hcl", "file", tips.InputsReadInUnit, unitSource, `file("../config.yml")`),
-		inputsRead(t, "app/terragrunt.hcl", "templatefile", tips.InputsReadInUnit, unitSource, `"policy.json.tftpl"`),
-		inputsRead(
+	reads := []tips.UntrackedRead{
+		untrackedRead(t, "app/terragrunt.hcl", "file", "inputs", tips.ReadInUnit, unitSource, `file("../config.yml")`),
+		untrackedRead(
+			t, "app/terragrunt.hcl", "templatefile", "inputs", tips.ReadInUnit, unitSource, `"policy.json.tftpl"`,
+		),
+		untrackedRead(
+			t,
+			"app/terragrunt.hcl",
+			"mark_as_read",
+			"generate",
+			tips.ReadInUnit,
+			unitSource,
+			`mark_as_read("../provider.tf")`,
+		),
+		untrackedRead(
 			t,
 			"live/terragrunt.stack.hcl",
 			"file",
-			tips.InputsReadInAutoInclude,
+			"inputs",
+			tips.ReadInAutoInclude,
 			stackSource,
 			"file(\n        \"config.yml\",\n      )",
 		),
 	}
 
-	msg, err := tips.InputsReadMessage(view.NewHumanRender(venv.MemVenv(), true), reads)
+	msg, err := tips.UntrackedReadsMessage(view.NewHumanRender(venv.MemVenv(), true), reads)
 	require.NoError(t, err)
 
 	assert.Equal(
 		t,
-		"Terragrunt does not track files read in `inputs`, "+
-			"so reading and Git filters miss the units and stacks that read them.\n"+
+		"Terragrunt does not track files read in the parts of a config it evaluates only when it runs the "+
+			"unit, such as `inputs`, `generate`, and hooks, so reading and Git filters miss the units and stacks "+
+			"that read them.\n"+
 			"\n"+
 			"Untracked file read in `inputs`\n"+
 			" --> app/terragrunt.hcl:6:24\n"+
@@ -95,7 +122,7 @@ inputs = {
 			"6 |   message = yamldecode(file(\"../config.yml\")).message\n"+
 			"  |                        ^^^^^^^^^^^^^^^^^^^^^\n"+
 			"  |\n"+
-			"  = Read the file in `locals` and reference the local here.\n"+
+			"  = Call `file` in `locals` and reference the local here.\n"+
 			"\n"+
 			"Untracked file read in `inputs`\n"+
 			" --> app/terragrunt.hcl:7:26\n"+
@@ -106,6 +133,14 @@ inputs = {
 			"  = Mark the template as read with `mark_as_read` in `locals`, then pass the\n"+
 			"    local as the path here.\n"+
 			"\n"+
+			"Untracked file read in `generate`\n"+
+			"  --> app/terragrunt.hcl:12:19\n"+
+			"   |\n"+
+			"12 |   contents = file(mark_as_read(\"../provider.tf\"))\n"+
+			"   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"+
+			"   |\n"+
+			"   = Call `mark_as_read` in `locals` and reference the local here.\n"+
+			"\n"+
 			"Untracked file read in an `autoinclude` block's `inputs`\n"+
 			" --> live/terragrunt.stack.hcl:4:27\n"+
 			"  |\n"+
@@ -114,33 +149,32 @@ inputs = {
 			"5 |         \"config.yml\",\n"+
 			"  |         ^^^^^^^^^^^^^\n"+
 			"6 |       ))\n"+
-			"  |       ^\n"+
-			"  |\n"+
-			"  = Read the file in the stack's `locals` and reference the local here.\n"+
+			"  |       ^ Call `file` in the stack's `locals` and reference the local here.\n"+
 			"\n"+
 			"See https://docs.terragrunt.com/features/filter/attributes#reading-based-expressions",
 		msg,
 	)
 }
 
-func TestInputsReadMessageCapsListedReads(t *testing.T) {
+func TestUntrackedReadsMessageCapsListedReads(t *testing.T) {
 	t.Parallel()
 
 	const source = "inputs = {\n  message = file(\"config.yml\")\n}\n"
 
-	reads := make([]tips.InputsRead, 0, 12)
+	reads := make([]tips.UntrackedRead, 0, 12)
 	for i := range 12 {
-		reads = append(reads, inputsRead(
+		reads = append(reads, untrackedRead(
 			t,
 			fmt.Sprintf("unit-%02d/terragrunt.hcl", i),
 			"file",
-			tips.InputsReadInUnit,
+			"inputs",
+			tips.ReadInUnit,
 			source,
 			`file("config.yml")`,
 		))
 	}
 
-	msg, err := tips.InputsReadMessage(view.NewHumanRender(venv.MemVenv(), true), reads)
+	msg, err := tips.UntrackedReadsMessage(view.NewHumanRender(venv.MemVenv(), true), reads)
 	require.NoError(t, err)
 
 	assert.Contains(t, msg, " --> unit-09/terragrunt.hcl:2:13\n")

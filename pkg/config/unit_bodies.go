@@ -175,10 +175,22 @@ func declaresDependencies(body hcl.Body) bool {
 
 // decodeRun decodes the run parts of c with evalCtx.
 func (c *UnitConfig) decodeRun(evalCtx *hcl.EvalContext) (*RunBodies, hcl.Diagnostics) {
-	var (
-		r     RunBodies
-		diags hcl.Diagnostics
-	)
+	var r RunBodies
+
+	diags := c.decodeRunOnly(evalCtx, &r)
+
+	if c.Engine != nil {
+		diags = append(diags, decodeInto(evalCtx, c.Engine.Remain, &r.Engine)...)
+	}
+
+	diags = append(diags, c.decodeMockValues(evalCtx, &r.MockValues)...)
+
+	return &r, diags
+}
+
+// decodeRunOnly decodes into r with evalCtx the parts of c that the parse never decodes, which [FindRunReads] scans.
+func (c *UnitConfig) decodeRunOnly(evalCtx *hcl.EvalContext, r *RunBodies) hcl.Diagnostics {
+	var diags hcl.Diagnostics
 
 	if c.Catalog != nil && c.Catalog.readsDependency() {
 		diags = append(diags, decodeInto(evalCtx, unmarkedBody{c.Catalog.Remain}, &r.Catalog)...)
@@ -196,14 +208,10 @@ func (c *UnitConfig) decodeRun(evalCtx *hcl.EvalContext) (*RunBodies, hcl.Diagno
 		diags = append(diags, c.Errors.decode(evalCtx, &r.Errors)...)
 	}
 
-	diags = append(diags, c.decodeRunAttributes(evalCtx, &r)...)
+	diags = append(diags, c.decodeRunAttributes(evalCtx, r)...)
 	diags = append(diags, decodeAttr(evalCtx, c.Inputs, &r.Inputs)...)
 	diags = append(diags, decodeAttr(evalCtx, c.GenerateAttrs, &r.GenerateAttrs)...)
 	diags = append(diags, decodeAttr(evalCtx, c.RemoteStateAttr, &r.RemoteStateAttr)...)
-
-	if c.Engine != nil {
-		diags = append(diags, decodeInto(evalCtx, c.Engine.Remain, &r.Engine)...)
-	}
 
 	if c.RemoteState != nil {
 		diags = append(diags, decodeInto(evalCtx, c.RemoteState.Remain, &r.RemoteState)...)
@@ -218,9 +226,8 @@ func (c *UnitConfig) decodeRun(evalCtx *hcl.EvalContext) (*RunBodies, hcl.Diagno
 
 	diags = append(diags, decodeEach(evalCtx, c.GenerateBlocks, &r.Generate, (*GenerateHCL).remain)...)
 	diags = append(diags, decodeEach(evalCtx, c.VariablesBlocks, &r.Variables, (*VariablesHCL).remain)...)
-	diags = append(diags, c.decodeMockValues(evalCtx, &r.MockValues)...)
 
-	return &r, diags
+	return diags
 }
 
 // decodeInto decodes remain into a new body at *target.
