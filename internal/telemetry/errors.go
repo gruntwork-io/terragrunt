@@ -23,14 +23,15 @@ func (e *ErrorUnknownLogsExporter) Error() string {
 	)
 }
 
-// ErrorInvalidEnvVariable is the error for an environment variable that does not hold a whole number above zero.
+// ErrorInvalidEnvVariable is the error for an environment variable that does not hold a whole number from 1 to Max.
 type ErrorInvalidEnvVariable struct {
 	Name  string
 	Value string
+	Max   int
 }
 
 func (e *ErrorInvalidEnvVariable) Error() string {
-	return fmt.Sprintf("invalid value %q for %s: set a whole number greater than 0", e.Value, e.Name)
+	return fmt.Sprintf("invalid value %q for %s: set a whole number from 1 to %d", e.Value, e.Name, e.Max)
 }
 
 // ErrorLogRecordsNotConfirmed is the error for log records that the exporter did not confirm.

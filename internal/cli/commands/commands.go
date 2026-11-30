@@ -179,6 +179,12 @@ func WrapWithTelemetry(
 		cliCtx *clihelper.Context,
 		action clihelper.ActionFunc,
 	) error {
+		var tlmOpts []telemetry.TelemeterOption
+
+		if opts.Experiments.Evaluate(experiment.OtelLogs) {
+			tlmOpts = append(tlmOpts, telemetry.WithLogs(v.Env))
+		}
+
 		telemeter, err := telemetry.NewTelemeter(
 			ctx,
 			l,
@@ -186,8 +192,7 @@ func WrapWithTelemetry(
 			cliCtx.App.Version,
 			cliCtx.App.Writer,
 			opts.Telemetry,
-			v.Env,
-			opts.Experiments.Evaluate(experiment.OtelLogs),
+			tlmOpts...,
 		)
 		if err != nil {
 			return err

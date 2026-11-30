@@ -64,8 +64,6 @@ func TestNewTelemeterEnvOverrides(t *testing.T) {
 				"v0.0.0-test",
 				&buf,
 				opts.Telemetry,
-				nil,
-				false,
 			)
 			require.NoError(t, err)
 			require.NotNil(t, tlm)
@@ -143,7 +141,8 @@ func TestCollectExportsRootErrorAsLogRecord(t *testing.T) {
 			l := discardLogger()
 
 			tlm, err := telemetry.NewTelemeter(
-				t.Context(), l, "terragrunt", "v0.0.0-test", util.NewSyncWriter(&buf), opts.Telemetry, nil, true,
+				t.Context(), l, "terragrunt", "v0.0.0-test", util.NewSyncWriter(&buf), opts.Telemetry,
+				telemetry.WithLogs(map[string]string{}),
 			)
 			require.NoError(t, err)
 
@@ -183,7 +182,8 @@ func TestCollectKeepsRootSpanAfterCollectWithNoSpan(t *testing.T) {
 	l := discardLogger()
 
 	tlm, err := telemetry.NewTelemeter(
-		t.Context(), l, "terragrunt", "v0.0.0-test", util.NewSyncWriter(&buf), opts.Telemetry, nil, true,
+		t.Context(), l, "terragrunt", "v0.0.0-test", util.NewSyncWriter(&buf), opts.Telemetry,
+		telemetry.WithLogs(map[string]string{}),
 	)
 	require.NoError(t, err)
 

@@ -22,18 +22,37 @@ type Telemeter struct {
 	l log.Logger
 }
 
-// NewTelemeter initializes the telemetry collector. The logs signal is gated by
-// enableLogs (wired to the otel-logs experiment) and stays inert when disabled,
-// regardless of any configured logs exporter.
+// TelemeterOption configures [NewTelemeter].
+type TelemeterOption func(*telemeterConfig)
+
+type telemeterConfig struct {
+	logsEnv map[string]string
+	logs    bool
+}
+
+// WithLogs enables the logs signal with the batch sizes that env sets.
+func WithLogs(env map[string]string) TelemeterOption {
+	return func(cfg *telemeterConfig) {
+		cfg.logs = true
+		cfg.logsEnv = env
+	}
+}
+
+// NewTelemeter initializes the telemetry collector; the logs signal stays off without [WithLogs].
 func NewTelemeter(
 	ctx context.Context,
 	l log.Logger,
 	appName, appVersion string,
 	writer io.Writer,
 	opts *Options,
-	env map[string]string,
-	enableLogs bool,
+	tlmOpts ...TelemeterOption,
 ) (*Telemeter, error) {
+	var cfg telemeterConfig
+
+	for _, opt := range tlmOpts {
+		opt(&cfg)
+	}
+
 	tlm := &Telemeter{l: l}
 
 	tracer, err := NewTracer(ctx, l, appName, appVersion, writer, opts)
@@ -52,8 +71,8 @@ func NewTelemeter(
 
 	tlm.Meter = meter
 
-	if enableLogs {
-		logger, err := NewLogger(ctx, appName, appVersion, writer, opts, env)
+	if cfg.logs {
+		logger, err := NewLogger(ctx, appName, appVersion, writer, opts, cfg.logsEnv)
 		if err != nil {
 			return nil, errors.Join(err, tlm.Shutdown(ctx))
 		}
@@ -111,7 +130,7 @@ func (tlm *Telemeter) Shutdown(ctx context.Context) error {
 	wg.Wait()
 
 	if logsShutdown {
-		errs[len(shutdowns)] = tlm.Logger.unconfirmedRecords()
+		errs[len(shutdowns)] = tlm.Logger.unconfirmedRecords(tlm.l)
 	}
 
 	return errors.Join(errs...)
