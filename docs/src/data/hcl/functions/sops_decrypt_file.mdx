@@ -42,3 +42,5 @@ locals {
 ```
 
 Terragrunt decrypts each file once per command, and units that read the same file share the result.
+
+Different files decrypt concurrently when the units reading them have the same environment. Units that [`--auth-provider-cmd`](/reference/cli/commands/run#auth-provider-cmd) gives different credentials wait for each other, so that each file is decrypted with the credentials of its own unit. Decrypts in parallel can reach the rate limits of a key service sooner.
