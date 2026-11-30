@@ -80,6 +80,78 @@ func TestVariablesBlockInvalidInputs(t *testing.T) {
 	}
 }
 
+func TestVariablesBlockMissingInputs(t *testing.T) {
+	t.Parallel()
+
+	const noInputs = `
+variables {
+  kind = "tfvar"
+}
+`
+
+	const includeRoot = `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`
+
+	testCases := []struct {
+		files map[string]string
+		name  string
+	}{
+		{
+			name:  "the only block",
+			files: map[string]string{config.DefaultTerragruntConfigPath: noInputs},
+		},
+		{
+			name: "beside a block with inputs",
+			files: map[string]string{
+				config.DefaultTerragruntConfigPath: noInputs + `
+variables {
+  inputs = { name = "value" }
+}
+`,
+			},
+		},
+		{
+			name: "in a file that sets an input twice",
+			files: map[string]string{
+				config.DefaultTerragruntConfigPath: noInputs + `
+inputs = { name = "first" }
+
+variables {
+  inputs = { name = "second" }
+}
+`,
+			},
+		},
+		{
+			name: "in an included file",
+			files: map[string]string{
+				"root.hcl":                         noInputs,
+				config.DefaultTerragruntConfigPath: includeRoot + `inputs = { name = "value" }`,
+			},
+		},
+		{
+			name: "in the autoinclude file",
+			files: map[string]string{
+				filepath.Join("unit", config.DefaultAutoIncludeFile): noInputs,
+				config.DefaultTerragruntConfigPath:                   `inputs = { name = "value" }`,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := parseVariablesFixture(t, tc.files, variablesExperimentOn)
+
+			requireDiagnostic(t, err, "Missing required argument")
+		})
+	}
+}
+
 func TestVariablesBlockNullInputsSetNothing(t *testing.T) {
 	t.Parallel()
 
@@ -1152,13 +1224,29 @@ const (
 	variablesExperimentOn
 )
 
-// parseVariablesFixture parses the unit config files[terragrunt.hcl]. The unit sits one directory below the other
-// files, so find_in_parent_folders reaches them.
+// parseVariablesFixture parses the unit config of [newVariablesFixture] for files.
 func parseVariablesFixture(
 	t *testing.T,
 	files map[string]string,
 	exp variablesExperiment,
 ) (*config.TerragruntConfig, error) {
+	t.Helper()
+
+	v, cfgPath := newVariablesFixture(t, files)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
+
+	if exp == variablesExperimentOn {
+		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.VariablesBlock))
+	}
+
+	s := new(config.Store)
+
+	return s.ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
+}
+
+// newVariablesFixture returns a venv holding files and the path of its unit config, files[terragrunt.hcl]. The unit
+// sits one directory below the other files, so find_in_parent_folders reaches them.
+func newVariablesFixture(t *testing.T, files map[string]string) (*venv.Venv, string) {
 	t.Helper()
 
 	root := venvtest.Root("/fixture")
@@ -1174,14 +1262,5 @@ func parseVariablesFixture(
 		tree[name] = contents
 	}
 
-	v := venv.MemVenv().WithFS(venvtest.NewFS(t, root, tree))
-	ctx, pctx := newTestParsingContext(t, cfgPath)
-
-	if exp == variablesExperimentOn {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.VariablesBlock))
-	}
-
-	s := new(config.Store)
-
-	return s.ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
+	return venv.MemVenv().WithFS(venvtest.NewFS(t, root, tree)), cfgPath
 }

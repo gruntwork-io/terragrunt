@@ -1,6 +1,7 @@
 package view_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -373,6 +374,55 @@ func TestHumanRenderDiagnosticsDetailParagraphs(t *testing.T) {
 }
 
 // TestHumanRenderDiagnosticsFunctionCallNotes pins the call signature and value notes under a failed function call.
+func TestHumanNoteIndent(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name string
+		want string
+		line int
+	}{
+		{name: "one digit line number", line: 9, want: "    "},
+		{name: "two digit line number", line: 12, want: "     "},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			source := strings.Repeat("\n", tc.line-1) + "inputs = {}\n"
+			start := hcl.Pos{Line: tc.line, Column: 1, Byte: tc.line - 1}
+			subject := hcl.Range{
+				Filename: "terragrunt.hcl",
+				Start:    start,
+				End:      hcl.Pos{Line: tc.line, Column: 7, Byte: start.Byte + len("inputs")},
+			}
+
+			diag, err := diagnostic.NewDiagnostic(&hcl.File{Bytes: []byte(source)}, &hcl.Diagnostic{
+				Severity: hcl.DiagError,
+				Summary:  "Invalid inputs",
+				Detail:   "First line.\nSecond note that wraps onto a second line at this width.",
+				Subject:  &subject,
+			})
+			require.NoError(t, err)
+
+			rendered, err := view.NewHumanRender(terminalVenv(40), true).Diagnostics(diagnostic.Diagnostics{diag})
+			require.NoError(t, err)
+
+			lines := strings.Split(rendered, "\n")
+			note := slices.IndexFunc(lines, func(line string) bool {
+				return strings.Contains(line, "= Second note")
+			})
+			require.NotEqual(t, -1, note)
+
+			continued := lines[note+1]
+
+			assert.Equal(t, tc.want, view.HumanNoteIndent(diag))
+			assert.Equal(t, tc.want, continued[:len(continued)-len(strings.TrimLeft(continued, " "))])
+		})
+	}
+}
+
 func TestHumanRenderDiagnosticsFunctionCallNotes(t *testing.T) {
 	t.Parallel()
 

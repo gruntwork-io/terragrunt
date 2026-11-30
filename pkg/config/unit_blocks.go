@@ -181,6 +181,7 @@ type MockStrategyHCL struct {
 type OutputHCL struct {
 	MockValue    *hcl.Attribute   `hcl:"mock_value,optional"`
 	Type         *hcl.Attribute   `hcl:"type,optional"`
+	Nullable     *bool            `hcl:"nullable,optional"`
 	MockStrategy *MockStrategyHCL `hcl:"mock_strategy,block"`
 	Name         string           `hcl:"name,label"`
 }

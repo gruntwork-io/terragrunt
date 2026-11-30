@@ -141,7 +141,7 @@ func (d *OutputHCL) decodeMockValue(evalCtx *hcl.EvalContext, target **cty.Value
 			Detail: fmt.Sprintf(
 				"The mock_value of output %q does not match its type %s: %s. Change the mock_value or the type.",
 				d.Name,
-				typeexpr.TypeString(ty),
+				typeString(ty),
 				err,
 			),
 			Subject: d.MockValue.Expr.Range().Ptr(),
@@ -221,10 +221,22 @@ func declaresDependencies(body hcl.Body) bool {
 
 // decodeRun decodes the run parts of c with evalCtx.
 func (c *UnitConfig) decodeRun(evalCtx *hcl.EvalContext) (*RunBodies, hcl.Diagnostics) {
-	var (
-		r     RunBodies
-		diags hcl.Diagnostics
-	)
+	var r RunBodies
+
+	diags := c.decodeRunOnly(evalCtx, &r)
+
+	if c.Engine != nil {
+		diags = append(diags, decodeInto(evalCtx, c.Engine.Remain, &r.Engine)...)
+	}
+
+	diags = append(diags, c.decodeMockValues(evalCtx, &r.MockValues)...)
+
+	return &r, diags
+}
+
+// decodeRunOnly decodes into r with evalCtx the parts of c that the parse never decodes, which [FindRunReads] scans.
+func (c *UnitConfig) decodeRunOnly(evalCtx *hcl.EvalContext, r *RunBodies) hcl.Diagnostics {
+	var diags hcl.Diagnostics
 
 	if c.Catalog != nil && c.Catalog.readsDependency() {
 		diags = append(diags, decodeInto(evalCtx, unmarkedBody{c.Catalog.Remain}, &r.Catalog)...)
@@ -242,14 +254,10 @@ func (c *UnitConfig) decodeRun(evalCtx *hcl.EvalContext) (*RunBodies, hcl.Diagno
 		diags = append(diags, c.Errors.decode(evalCtx, &r.Errors)...)
 	}
 
-	diags = append(diags, c.decodeRunAttributes(evalCtx, &r)...)
+	diags = append(diags, c.decodeRunAttributes(evalCtx, r)...)
 	diags = append(diags, decodeAttr(evalCtx, c.Inputs, &r.Inputs)...)
 	diags = append(diags, decodeAttr(evalCtx, c.GenerateAttrs, &r.GenerateAttrs)...)
 	diags = append(diags, decodeAttr(evalCtx, c.RemoteStateAttr, &r.RemoteStateAttr)...)
-
-	if c.Engine != nil {
-		diags = append(diags, decodeInto(evalCtx, c.Engine.Remain, &r.Engine)...)
-	}
 
 	if c.RemoteState != nil {
 		diags = append(diags, decodeInto(evalCtx, c.RemoteState.Remain, &r.RemoteState)...)
@@ -264,9 +272,8 @@ func (c *UnitConfig) decodeRun(evalCtx *hcl.EvalContext) (*RunBodies, hcl.Diagno
 
 	diags = append(diags, decodeEach(evalCtx, c.GenerateBlocks, &r.Generate, (*GenerateHCL).remain)...)
 	diags = append(diags, decodeEach(evalCtx, c.VariablesBlocks, &r.Variables, (*VariablesHCL).remain)...)
-	diags = append(diags, c.decodeMockValues(evalCtx, &r.MockValues)...)
 
-	return &r, diags
+	return diags
 }
 
 // decodeInto decodes remain into a new body at *target.
@@ -397,15 +404,15 @@ func (e *ErrorsHCL) readsDependency() bool {
 
 // withRequestedRunParts returns a copy of c with only the run parts that a section of decodeList decodes and that
 // read no `dependency`. It keeps the engine block, which the queue
-// decodes with `dependency` unknown whatever the decode list.
+// decodes with `dependency` unknown whatever the decode list, and the terraform body for [moduleDirAttributes].
 func (c *UnitConfig) withRequestedRunParts(decodeList []PartialDecodeSectionType) *UnitConfig {
 	requested := *c
 	requested.Inputs = nil
 	requested.GenerateAttrs = nil
 	requested.GenerateBlocks = nil
 	requested.VariablesBlocks = nil
-	requested.runAttrs = nil
-	requested.terraformRunPart = false
+	requested.runAttrs = c.moduleDirRunAttrs(decodeList)
+	requested.terraformRunPart = c.terraformRunPart && slices.Contains(decodeList, moduleDirAttributes)
 	requested.errorsRunPart = false
 
 	if c.Catalog != nil && c.Catalog.readsDependency() {
@@ -560,7 +567,18 @@ func bodyTraversals(body hcl.Body) ([]hcl.Traversal, hcl.Diagnostics) {
 
 // decodesRunParts reports whether section decodes run parts, which [UnitConfig.withRequestedRunParts] keeps.
 func decodesRunParts(section PartialDecodeSectionType) bool {
-	return section == RemoteStateBlock || section == TerraformBlock || section == TerraformExtraArgs
+	return section == RemoteStateBlock || section == TerraformBlock || section == TerraformExtraArgs ||
+		section == moduleDirAttributes
+}
+
+// moduleDirRunAttrs returns the download_dir run attribute of c when decodeList names [moduleDirAttributes].
+func (c *UnitConfig) moduleDirRunAttrs(decodeList []PartialDecodeSectionType) map[string]*hcl.Attribute {
+	attr, found := c.runAttrs[attrDownloadDir]
+	if !found || !slices.Contains(decodeList, moduleDirAttributes) {
+		return nil
+	}
+
+	return map[string]*hcl.Attribute{attrDownloadDir: attr}
 }
 
 // dropDependencyReaders returns a copy of items without those whose remain body, which decodes into B, reads the

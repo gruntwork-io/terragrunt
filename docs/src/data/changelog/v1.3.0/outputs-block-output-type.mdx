@@ -1,0 +1,19 @@
+---
+version: "v1.3.0"
+category: "experiments-updated"
+---
+
+#### `outputs-block` — An `output` block sets the type of the output
+
+An `output` block of the [`outputs-block`](/reference/experiments/active#outputs-block) experiment now accepts a `type`. Terragrunt converts the `mock_value` and the value in the state of the unit to it, so dependents read the same type before and after the apply.
+
+```hcl
+outputs {
+  output "subnet_ids" {
+    type       = list(string)
+    mock_value = ["subnet-mock-1", "subnet-mock-2"]
+  }
+}
+```
+
+A `mock_value` that does not convert fails the config with an `Invalid mock value` error. A value in state that does not convert fails the dependent. See [Output types](/reference/hcl/blocks/outputs/#output-types).

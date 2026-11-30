@@ -24,6 +24,13 @@ unit "vpc" {
 }
 `
 
+const stackOfVPCAndDB = stackOfVPC + `
+unit "db" {
+  source = "../units/db"
+  path   = "db"
+}
+`
+
 const stackDependentConfig = `
 dependency "stack" {
   config_path = "../stack"
@@ -145,6 +152,46 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 			},
 		},
 		{
+			name:           "the dependent's mock for a unit follows the allowed commands of the unit",
+			unitConfig:     outputsBlockConfig,
+			dependencyBody: `mock_outputs = { vpc = { vpc_id = "app-mock" } }`,
+			command:        "apply",
+			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				var noOutputsErr config.TerragruntOutputTargetNoOutputs
+
+				require.ErrorAs(t, err, &noOutputsErr)
+			},
+		},
+		{
+			name:           "skip_outputs reads the declared mocks and not the state",
+			unitConfig:     outputsBlockConfig,
+			dependencyBody: `skip_outputs = true`,
+			command:        "plan",
+			unitState:      vpcStateWithBothOutputs,
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Equal(t, "vpc-mock", cfg.Inputs["vpc_id"])
+				assert.Equal(t, mockSubnets, cfg.Inputs["subnet_ids"])
+			},
+		},
+		{
+			name:           "a sensitive mock of the dependent does not stop a state read",
+			unitConfig:     outputsBlockConfig,
+			dependencyBody: `mock_outputs = sensitive({ vpc = { vpc_id = "app-mock" } })`,
+			command:        "plan",
+			unitState:      vpcStateWithBothOutputs,
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Equal(t, "vpc-real", cfg.Inputs["vpc_id"])
+			},
+		},
+		{
 			name:           "without the experiment the dependent reads its own mock",
 			unitConfig:     ``,
 			dependencyBody: `mock_outputs = { vpc = { vpc_id = "app-mock" } }`,
@@ -208,6 +255,60 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 
 			cfg, err := new(config.Store).ResolveRunConfig(ctx, l, v, pctx, appConfigPath)
 			tc.check(t, cfg, err)
+		})
+	}
+}
+
+func TestDependencyOnPartlyAppliedStackFollowsUnitStrategies(t *testing.T) {
+	t.Parallel()
+
+	const dbState = `{
+  "db_id": {"sensitive": false, "type": "string", "value": "db-real"}
+}`
+
+	testCases := []struct {
+		name     string
+		command  string
+		expected string
+	}{
+		{name: "a command the unit allows reads the dependent's mock", command: "plan", expected: "app-mock"},
+		{name: "a command the unit excludes does not read the dependent's mock", command: "apply", expected: "absent"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := venvtest.Root("/fixture")
+			fsys := vfs.NewMemMapFS()
+			stackDir := filepath.Join(root, "stack", ".terragrunt-stack")
+			appConfigPath := filepath.Join(root, "app", config.DefaultTerragruntConfigPath)
+			dependencyBody := `mock_outputs = { vpc = { vpc_id = "app-mock" } }
+  mock_outputs_merge_strategy_with_state = "shallow"`
+			appConfig := strings.Replace(stackDependentConfig, "%s", dependencyBody, 1)
+
+			files := map[string]string{
+				filepath.Join(root, "stack", config.DefaultStackFile):              stackOfVPCAndDB,
+				filepath.Join(stackDir, "vpc", config.DefaultTerragruntConfigPath): outputsBlockConfig,
+				filepath.Join(stackDir, "vpc", "main.tf"):                          vpcModule,
+				filepath.Join(stackDir, "db", config.DefaultTerragruntConfigPath):  ``,
+				filepath.Join(stackDir, "db", "main.tf"):                           `output "db_id" { value = "db-real" }`,
+				appConfigPath:                                                      appConfig,
+			}
+
+			for path, content := range files {
+				require.NoError(t, vfs.WriteFile(fsys, path, []byte(content), 0o644))
+			}
+
+			state := map[string]string{filepath.Join(stackDir, "db"): dbState}
+
+			v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
+			ctx, pctx := newDependentParsingContext(t, appConfigPath, tc.command)
+			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
+
+			cfg, err := new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, appConfigPath)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, cfg.Inputs["vpc_id"])
 		})
 	}
 }
@@ -289,4 +390,408 @@ remote_state {
 			assert.Empty(t, recorder.outputInvocations(), "a missing state reads no output from OpenTofu")
 		})
 	}
+}
+
+func TestDependencyOnStackReadsMocksOfExpandedUnitElements(t *testing.T) {
+	t.Parallel()
+
+	const stackOfAurora = `
+unit "aurora" {
+  expansion {
+    for_each = toset(["web", "api"])
+  }
+
+  source = "../units/aurora"
+  path   = "aurora/${each.key}"
+}
+`
+
+	const auroraOutputs = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+  }
+
+  output "role" {
+    mock_value = "%s"
+  }
+}
+`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+  %s
+}
+
+inputs = {
+  web = dependency.stack.outputs.aurora.web.role
+  api = dependency.stack.outputs.aurora.api.role
+}
+`
+
+	testCases := []struct {
+		name           string
+		dependencyBody string
+		web            string
+		api            string
+	}{
+		{name: "a dependency that reads the state of the stack", web: "web-mock", api: "api-mock"},
+		{name: "a dependency with skip_outputs", dependencyBody: `skip_outputs = true`, web: "web-mock", api: "api-mock"},
+		{
+			name:           "a mock of the dependent for one element",
+			dependencyBody: `mock_outputs = { aurora = { web = { role = "web-custom" } } }`,
+			web:            "web-custom",
+			api:            "api-mock",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveStackDependent(t, &stackDependentRun{
+				files: map[string]string{
+					"stack/" + config.DefaultStackFile:                  stackOfAurora,
+					"stack/.terragrunt-stack/aurora/web/terragrunt.hcl": strings.Replace(auroraOutputs, "%s", "web-mock", 1),
+					"stack/.terragrunt-stack/aurora/web/main.tf":        `output "role" { value = "web-real" }`,
+					"stack/.terragrunt-stack/aurora/api/terragrunt.hcl": strings.Replace(auroraOutputs, "%s", "api-mock", 1),
+					"stack/.terragrunt-stack/aurora/api/main.tf":        `output "role" { value = "api-real" }`,
+				},
+				appConfig: strings.Replace(appConfig, "%s", tc.dependencyBody, 1),
+				command:   "plan",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.web, cfg.Inputs["web"])
+			assert.Equal(t, tc.api, cfg.Inputs["api"])
+		})
+	}
+}
+
+func TestDependencyOnStackMergeKeepsDeclaredTypes(t *testing.T) {
+	t.Parallel()
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+
+  mock_outputs_merge_strategy_with_state = "%s"
+}
+
+inputs = {
+  subnets_are_a_list = dependency.stack.outputs.vpc.subnet_ids == tolist(["subnet-real"])
+  port               = dependency.stack.outputs.vpc.port
+}
+`
+
+	const stateWithoutPort = `{
+  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]}
+}`
+
+	testCases := []struct {
+		name     string
+		strategy string
+	}{
+		{name: "a shallow merge", strategy: "shallow"},
+		{name: "a deep merge of maps", strategy: "deep_map_only"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveStackDependent(t, &stackDependentRun{
+				files: map[string]string{
+					"stack/" + config.DefaultStackFile:           stackOfVPC,
+					"stack/.terragrunt-stack/vpc/terragrunt.hcl": strings.Replace(mergedTypedOutputsConfig, "%s", "no_merge", 1),
+					"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+				},
+				state:     map[string]string{"stack/.terragrunt-stack/vpc": stateWithoutPort},
+				appConfig: strings.Replace(appConfig, "%s", tc.strategy, 1),
+				command:   "plan",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, true, cfg.Inputs["subnets_are_a_list"])
+			assert.Equal(t, "8080", cfg.Inputs["port"])
+		})
+	}
+}
+
+func TestDependencyOnStackMergeKeepsSensitiveMocks(t *testing.T) {
+	t.Parallel()
+
+	const unitConfig = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+  }
+
+  output "vpc_id" {
+    mock_value = sensitive("vpc-secret")
+  }
+}
+`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+
+  mock_outputs_merge_strategy_with_state = "%s"
+}
+
+inputs = {
+  vpc_id_sensitive = issensitive(dependency.stack.outputs.vpc.vpc_id)
+}
+`
+
+	testCases := []struct {
+		name     string
+		strategy string
+	}{
+		{name: "a shallow merge", strategy: "shallow"},
+		{name: "a deep merge of maps", strategy: "deep_map_only"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveStackDependent(t, &stackDependentRun{
+				files: map[string]string{
+					"stack/" + config.DefaultStackFile:           stackOfVPC,
+					"stack/.terragrunt-stack/vpc/terragrunt.hcl": unitConfig,
+					"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+				},
+				appConfig: strings.Replace(appConfig, "%s", tc.strategy, 1),
+				command:   "plan",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, true, cfg.Inputs["vpc_id_sensitive"])
+		})
+	}
+}
+
+func TestDependencyOnUnappliedStackReadsMocksOfUnitsWithoutOutputsBlock(t *testing.T) {
+	t.Parallel()
+
+	const appliedVPCState = `{
+  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
+  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]},
+  "undocumented": {"sensitive": false, "type": "string", "value": "real"}
+}`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+
+  mock_outputs = { db = { db_id = "db-mock" } }
+}
+
+inputs = {
+  vpc_id = dependency.stack.outputs.vpc.vpc_id
+  db_id  = try(dependency.stack.outputs.db.db_id, "absent")
+}
+`
+
+	testCases := []struct {
+		state map[string]string
+		name  string
+		vpcID string
+		dbID  string
+	}{
+		{name: "a stack without state", vpcID: "vpc-mock", dbID: "db-mock"},
+		{
+			name:  "a stack with the unit that declares outputs applied",
+			state: map[string]string{"stack/.terragrunt-stack/vpc": appliedVPCState},
+			vpcID: "vpc-real",
+			dbID:  "absent",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveStackDependent(t, &stackDependentRun{
+				files: map[string]string{
+					"stack/" + config.DefaultStackFile:           stackOfVPCAndDB,
+					"stack/.terragrunt-stack/vpc/terragrunt.hcl": outputsBlockConfig,
+					"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+					"stack/.terragrunt-stack/db/terragrunt.hcl":  ``,
+					"stack/.terragrunt-stack/db/main.tf":         `output "db_id" { value = "db-real" }`,
+				},
+				state:     tc.state,
+				appConfig: appConfig,
+				command:   "plan",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.vpcID, cfg.Inputs["vpc_id"])
+			assert.Equal(t, tc.dbID, cfg.Inputs["db_id"])
+		})
+	}
+}
+
+func TestDependencyOnUnappliedStackReadsMocksOfExpandedComponents(t *testing.T) {
+	t.Parallel()
+
+	const stackConfig = `
+unit "vpc" {
+  source = "../units/vpc"
+  path   = "vpc"
+}
+
+unit "aurora" {
+  expansion {
+    for_each = toset(["web", "api"])
+  }
+
+  source = "../units/aurora"
+  path   = "aurora/${each.key}"
+}
+
+stack "subnets" {
+  expansion {
+    for_each = toset(["a", "b"])
+  }
+
+  source = "../stacks/subnets"
+  path   = "subnets/${each.key}"
+}
+`
+
+	const subnetsStack = `
+unit "public" {
+  source = "../units/subnet"
+  path   = "public"
+}
+`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+
+  mock_outputs = {
+    aurora  = { web = { role = "web-custom" }, api = { role = "api-custom" } }
+    subnets = { a = { public = { id = "a-mock" } }, b = { public = { id = "b-mock" } } }
+  }
+}
+
+inputs = {
+  vpc_id = dependency.stack.outputs.vpc.vpc_id
+  web    = dependency.stack.outputs.aurora.web.role
+  api    = dependency.stack.outputs.aurora.api.role
+  a      = dependency.stack.outputs.subnets.a.public.id
+  b      = dependency.stack.outputs.subnets.b.public.id
+}
+`
+
+	files := map[string]string{
+		"stack/" + config.DefaultStackFile:           stackConfig,
+		"stack/.terragrunt-stack/vpc/terragrunt.hcl": outputsBlockConfig,
+		"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+	}
+
+	for _, key := range []string{"web", "api"} {
+		files["stack/.terragrunt-stack/aurora/"+key+"/terragrunt.hcl"] = ``
+		files["stack/.terragrunt-stack/aurora/"+key+"/main.tf"] = `output "role" { value = "real" }`
+	}
+
+	for _, key := range []string{"a", "b"} {
+		nested := "stack/.terragrunt-stack/subnets/" + key + "/"
+		files[nested+config.DefaultStackFile] = subnetsStack
+		files[nested+".terragrunt-stack/public/terragrunt.hcl"] = ``
+		files[nested+".terragrunt-stack/public/main.tf"] = `output "id" { value = "real" }`
+	}
+
+	cfg, err := resolveStackDependent(t, &stackDependentRun{files: files, appConfig: appConfig, command: "plan"})
+	require.NoError(t, err)
+	assert.Equal(t, "vpc-mock", cfg.Inputs["vpc_id"])
+	assert.Equal(t, "web-custom", cfg.Inputs["web"])
+	assert.Equal(t, "api-custom", cfg.Inputs["api"])
+	assert.Equal(t, "a-mock", cfg.Inputs["a"])
+	assert.Equal(t, "b-mock", cfg.Inputs["b"])
+}
+
+func TestDependencyOnStackWithStateEqualToItsMockKeepsNoMerge(t *testing.T) {
+	t.Parallel()
+
+	const vpcConfig = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+  }
+
+  output "ready" {
+    mock_value = "yes"
+  }
+}
+`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+
+  mock_outputs = { db = { db_id = "db-mock" } }
+}
+
+inputs = {
+  ready = dependency.stack.outputs.vpc.ready
+  db_id = try(dependency.stack.outputs.db.db_id, "absent")
+}
+`
+
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files: map[string]string{
+			"stack/" + config.DefaultStackFile:           stackOfVPCAndDB,
+			"stack/.terragrunt-stack/vpc/terragrunt.hcl": vpcConfig,
+			"stack/.terragrunt-stack/vpc/main.tf":        `output "ready" { value = "yes" }`,
+			"stack/.terragrunt-stack/db/terragrunt.hcl":  ``,
+			"stack/.terragrunt-stack/db/main.tf":         `output "db_id" { value = "db-real" }`,
+		},
+		state: map[string]string{
+			"stack/.terragrunt-stack/vpc": `{"ready": {"sensitive": false, "type": "string", "value": "yes"}}`,
+		},
+		appConfig: appConfig,
+		command:   "plan",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "yes", cfg.Inputs["ready"])
+	assert.Equal(t, "absent", cfg.Inputs["db_id"])
+}
+
+// stackDependentRun is a unit app that reads a stack, with files and state by path from the root of the run.
+type stackDependentRun struct {
+	files     map[string]string
+	state     map[string]string
+	appConfig string
+	command   string
+}
+
+// resolveStackDependent resolves the run config of the app unit of run with the outputs-block experiment.
+func resolveStackDependent(t *testing.T, run *stackDependentRun) (*config.TerragruntConfig, error) {
+	t.Helper()
+
+	root := venvtest.Root("/fixture")
+	fsys := vfs.NewMemMapFS()
+	appConfigPath := filepath.Join(root, "app", config.DefaultTerragruntConfigPath)
+	files := map[string]string{appConfigPath: run.appConfig}
+
+	for path, content := range run.files {
+		files[filepath.Join(root, filepath.FromSlash(path))] = content
+	}
+
+	for path, content := range files {
+		require.NoError(t, vfs.WriteFile(fsys, path, []byte(content), 0o644))
+	}
+
+	state := make(map[string]string, len(run.state))
+	for dir, outputs := range run.state {
+		state[filepath.Join(root, filepath.FromSlash(dir))] = outputs
+	}
+
+	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
+	ctx, pctx := newDependentParsingContext(t, appConfigPath, run.command)
+	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
+
+	return new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, appConfigPath)
 }

@@ -83,6 +83,73 @@ const vpcStateWithOnlyVPCID = `{
   "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"}
 }`
 
+const typedVPCState = `{
+  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
+  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]},
+  "port": {"sensitive": false, "type": "number", "value": 443}
+}`
+
+const objectSubnetsVPCState = `{
+  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
+  "subnet_ids": {"sensitive": false, "type": ["object", {"a": "string"}], "value": {"a": "subnet-real"}},
+  "port": {"sensitive": false, "type": "number", "value": 443}
+}`
+
+const nullableTypedOutputsConfig = `
+outputs {
+  output "vpc_id" {
+    type = string
+  }
+
+  output "nat_id" {
+    type     = string
+    nullable = %s
+  }
+}
+`
+
+const nullableTypedInputs = `
+inputs = {
+  vpc_id      = dependency.vpc.outputs.vpc_id
+  nat_is_null = dependency.vpc.outputs.nat_id == null
+}
+`
+
+const optionalOutputsConfig = `
+outputs {
+  output "endpoint" {
+    type       = object({ host = string, port = optional(number), tags = list(object({ note = optional(string) })) })
+    mock_value = { host = "mock-host", tags = [{}] }
+  }
+}
+`
+
+const mergedTypedOutputsConfig = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+    merge_with_state = "%s"
+  }
+
+  output "subnet_ids" {
+    type       = list(string)
+    mock_value = ["subnet-mock"]
+  }
+
+  output "port" {
+    type       = string
+    mock_value = 8080
+  }
+}
+`
+
+const mergedTypedInputs = `
+inputs = {
+  subnets_are_a_list = dependency.vpc.outputs.subnet_ids == tolist(["subnet-real"])
+  port               = dependency.vpc.outputs.port
+}
+`
+
 func TestParseOutputTypeConvertsMockValue(t *testing.T) {
 	t.Parallel()
 
@@ -266,6 +333,40 @@ func TestOutputTypeAndStrategyRender(t *testing.T) {
 		"type":       "list(string)",
 		"mock_value": []any{"subnet-mock-1", "subnet-mock-2"},
 	}, declarations["subnet_ids"])
+}
+
+func TestOutputTypeRenderKeepsOptionalAttributes(t *testing.T) {
+	t.Parallel()
+
+	cfg := parseOutputsConfig(t, optionalOutputsConfig, true)
+
+	var rendered bytes.Buffer
+
+	_, err := cfg.WriteTo(&rendered)
+	require.NoError(t, err)
+
+	roundTrip := parseOutputsConfig(t, rendered.String(), true)
+	assert.Equal(t, cfg.Outputs, roundTrip.Outputs)
+
+	ctyVal, err := config.TerragruntConfigAsCty(cfg)
+	require.NoError(t, err)
+
+	asMap, err := ctyhelper.ParseCtyValueToMap(ctyVal)
+	require.NoError(t, err)
+
+	outputs, ok := asMap[config.MetadataOutputs].(map[string]any)
+	require.True(t, ok)
+
+	declarations, ok := outputs[config.MetadataOutput].(map[string]any)
+	require.True(t, ok)
+
+	endpoint, ok := declarations["endpoint"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(
+		t,
+		"object({host=string,port=optional(number),tags=list(object({note=optional(string)}))})",
+		endpoint["type"],
+	)
 }
 
 func TestOutputsConfigMergeKeepsTypeAndStrategy(t *testing.T) {
@@ -458,15 +559,55 @@ func TestDependencyReadsTypedOutputs(t *testing.T) {
 			},
 		},
 		{
+			name: "a mock of the dependent reaches the dependent converted",
+			run: dependentRun{
+				vpcConfig:      typedOutputsConfig,
+				dependencyBody: `mock_outputs = { port = 9090 }`,
+				command:        "validate",
+			},
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Equal(t, "9090", cfg.Inputs["port"])
+			},
+		},
+		{
+			name: "render reads a state output converted to its declared type",
+			run:  dependentRun{vpcConfig: typedOutputsConfig, command: "render", vpcState: typedVPCState},
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Equal(t, "443", cfg.Inputs["port"])
+			},
+		},
+		{
+			name: "render keeps a state output that does not convert to its declared type",
+			run:  dependentRun{vpcConfig: typedOutputsConfig, command: "render", vpcState: objectSubnetsVPCState},
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Equal(t, "443", cfg.Inputs["port"])
+			},
+		},
+		{
+			name: "render-json keeps a state output that does not convert to its declared type",
+			run:  dependentRun{vpcConfig: typedOutputsConfig, command: "render-json", vpcState: objectSubnetsVPCState},
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Equal(t, "443", cfg.Inputs["port"])
+			},
+		},
+		{
 			name: "a state output converts to its declared type",
 			run: dependentRun{
 				vpcConfig: typedOutputsConfig,
 				command:   "plan",
-				vpcState: `{
-  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
-  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]},
-  "port": {"sensitive": false, "type": "number", "value": 443}
-}`,
+				vpcState:  typedVPCState,
 			},
 			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
 				t.Helper()
@@ -480,11 +621,7 @@ func TestDependencyReadsTypedOutputs(t *testing.T) {
 			run: dependentRun{
 				vpcConfig: typedOutputsConfig,
 				command:   "plan",
-				vpcState: `{
-  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
-  "subnet_ids": {"sensitive": false, "type": ["object", {"a": "string"}], "value": {"a": "subnet-real"}},
-  "port": {"sensitive": false, "type": "number", "value": 443}
-}`,
+				vpcState:  objectSubnetsVPCState,
 			},
 			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
 				t.Helper()
@@ -514,6 +651,174 @@ func TestDependencyReadsTypedOutputs(t *testing.T) {
 			tc.check(t, cfg, err)
 		})
 	}
+}
+
+func TestDependencyReadsNullableTypedOutputs(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		check    func(t *testing.T, cfg *config.TerragruntConfig, err error)
+		name     string
+		nullable string
+	}{
+		{
+			name:     "a typed nullable output that state lacks reads null",
+			nullable: "true",
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				require.NoError(t, err)
+				assert.Equal(t, "vpc-real", cfg.Inputs["vpc_id"])
+				assert.Equal(t, true, cfg.Inputs["nat_is_null"])
+			},
+		},
+		{
+			name:     "a typed output that state lacks is an error when it is not nullable",
+			nullable: "false",
+			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				var missingErr config.DeclaredOutputMissingError
+
+				require.ErrorAs(t, err, &missingErr)
+				assert.Equal(t, "nat_id", missingErr.Output)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveDependent(t, &dependentRun{
+				vpcConfig: strings.Replace(nullableTypedOutputsConfig, "%s", tc.nullable, 1),
+				inputs:    nullableTypedInputs,
+				command:   "plan",
+				vpcState:  vpcStateWithOnlyVPCID,
+			})
+			tc.check(t, cfg, err)
+		})
+	}
+}
+
+func TestDependencyMergeKeepsDeclaredTypes(t *testing.T) {
+	t.Parallel()
+
+	const stateWithoutPort = `{
+  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]}
+}`
+
+	testCases := []struct {
+		name     string
+		strategy string
+	}{
+		{name: "a shallow merge", strategy: "shallow"},
+		{name: "a deep merge of maps", strategy: "deep_map_only"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := resolveDependent(t, &dependentRun{
+				vpcConfig: strings.Replace(mergedTypedOutputsConfig, "%s", tc.strategy, 1),
+				inputs:    mergedTypedInputs,
+				command:   "plan",
+				vpcState:  stateWithoutPort,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, true, cfg.Inputs["subnets_are_a_list"])
+			assert.Equal(t, "8080", cfg.Inputs["port"])
+		})
+	}
+}
+
+func TestDependencyMergeGroupsKeepSensitiveMocks(t *testing.T) {
+	t.Parallel()
+
+	const vpcConfig = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+  }
+
+  output "a" {
+    mock_value = sensitive("a-secret")
+
+    mock_strategy {
+      merge_with_state = "deep_map_only"
+    }
+  }
+
+  output "b" {
+    mock_value = "b-mock"
+
+    mock_strategy {
+      merge_with_state = "shallow"
+    }
+  }
+
+  output "c" {}
+}
+`
+
+	const inputs = `
+inputs = {
+  a_sensitive = issensitive(dependency.vpc.outputs.a)
+  b           = dependency.vpc.outputs.b
+}
+`
+
+	cfg, err := resolveDependent(t, &dependentRun{
+		vpcConfig: vpcConfig,
+		inputs:    inputs,
+		command:   "plan",
+		vpcState:  `{"c": {"sensitive": false, "type": "string", "value": "c-real"}}`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, true, cfg.Inputs["a_sensitive"])
+	assert.Equal(t, "b-mock", cfg.Inputs["b"])
+}
+
+func TestDependencyMergeKeepsMockOfTheDependentThatDoesNotConvert(t *testing.T) {
+	t.Parallel()
+
+	const vpcConfig = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+    merge_with_state = "shallow"
+  }
+
+  output "id" {
+    type       = string
+    mock_value = "id-mock"
+  }
+
+  output "ready" {
+    type       = string
+    mock_value = "ready-mock"
+  }
+}
+`
+
+	const inputs = `
+inputs = {
+  id_x  = dependency.vpc.outputs.id.x
+  ready = dependency.vpc.outputs.ready
+}
+`
+
+	cfg, err := resolveDependent(t, &dependentRun{
+		vpcConfig:      vpcConfig,
+		dependencyBody: `mock_outputs = { id = { x = "mock" } }`,
+		inputs:         inputs,
+		command:        "plan",
+		vpcState:       `{"ready": {"sensitive": false, "type": "string", "value": "yes"}}`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "mock", cfg.Inputs["id_x"])
+	assert.Equal(t, "yes", cfg.Inputs["ready"])
 }
 
 // dependentRun is a unit app that reads the unit vpc through a dependency block.

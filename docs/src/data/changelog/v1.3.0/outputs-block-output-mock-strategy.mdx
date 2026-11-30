@@ -1,0 +1,30 @@
+---
+version: "v1.3.0"
+category: "experiments-updated"
+---
+
+#### `outputs-block` — An `output` block sets its own `mock_strategy`
+
+The `mock_strategy` block of `outputs` applied to every output of the unit. An `output` block now accepts its own `mock_strategy` block. Each attribute it sets overrides the same attribute of the `outputs` block, for that output only.
+
+```hcl
+outputs {
+  mock_strategy {
+    allowed_commands = ["validate", "plan"]
+  }
+
+  output "vpc_id" {
+    mock_value = "vpc-mock-id"
+  }
+
+  output "admin_role_arn" {
+    mock_value = "arn:aws:iam::123456789012:role/mock"
+
+    mock_strategy {
+      allowed_commands = ["validate"]
+    }
+  }
+}
+```
+
+Before the unit is applied, a `plan` of a dependent reads the mock value of `vpc_id` and no value for `admin_role_arn`. The attributes of a `dependency` block still win over both blocks. See [A mock strategy for one output](/reference/hcl/blocks/outputs/#a-mock-strategy-for-one-output).

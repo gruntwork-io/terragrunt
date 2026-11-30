@@ -9,7 +9,8 @@ set -euo pipefail
 # Usage: run-go-bench.sh <suite> <work-dir> <out-dir>
 #
 # <suite> is one of:
-#   fast          BenchmarkScenario, which runs against faketofu.
+#   fast          BenchmarkScenario and BenchmarkStackGenerate, which run
+#                 against faketofu.
 #   integration   Every other benchmark. These run a real tofu, download
 #                 providers, and clone remote sources, so they need the network.
 #                 The RandomWait benchmarks are left out: each run draws its own
@@ -31,6 +32,7 @@ readonly BENCH_GO_COUNT="${BENCH_GO_COUNT:-6}"
 readonly BENCH_GO_PROFILE_DIR="${BENCH_GO_PROFILE_DIR:-}"
 readonly BENCH_PACKAGE=test/benchmarks
 readonly DIFF_NODE_COUNT=25
+readonly FAST_BENCHMARKS='^Benchmark(Scenario|StackGenerate)$'
 readonly MIN_PASSES=4
 
 function main {
@@ -45,11 +47,11 @@ function main {
 
 	case "$suite" in
 	fast)
-		filter=(-test.bench '^BenchmarkScenario$')
-		in_suite='^BenchmarkScenario$'
+		filter=(-test.bench "$FAST_BENCHMARKS")
+		in_suite="$FAST_BENCHMARKS"
 		;;
 	integration)
-		filter=(-test.bench . -test.skip '^BenchmarkScenario$|RandomWait|^BenchmarkCAS')
+		filter=(-test.bench . -test.skip "${FAST_BENCHMARKS}|RandomWait|^BenchmarkCAS")
 		in_suite='^Benchmark'
 		;;
 	*)

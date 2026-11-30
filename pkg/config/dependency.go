@@ -29,6 +29,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
+	pkgvenv "github.com/gruntwork-io/terragrunt/pkg/venv"
 
 	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
 	azurermbackend "github.com/gruntwork-io/terragrunt/internal/remotestate/backend/azurerm"
@@ -281,15 +282,7 @@ func (dep *Dependency) setRenderedOutputs(
 	}
 
 	if declared.dep.shouldGetOutputs(pctx) || declared.dep.shouldReturnMockOutputs(pctx) {
-		outputVal, err := getTerragruntOutputIfAppliedElseConfiguredDefault(
-			ctx,
-			l,
-			v,
-			s,
-			pctx,
-			declared.dep,
-			declared.outputs,
-		)
+		outputVal, err := getTerragruntOutputIfAppliedElseConfiguredDefault(ctx, l, v, s, pctx, declared)
 		if err != nil {
 			return err
 		}
@@ -1031,16 +1024,17 @@ func getTerragruntOutputIfAppliedElseConfiguredDefault(
 	v *venv.Venv,
 	s *Store,
 	pctx *ParsingContext,
-	dependencyConfig *Dependency,
-	declared *declaredOutputs,
+	read declaredDependency,
 ) (*cty.Value, error) {
+	dependencyConfig, declared := read.dep, read.outputs
+
 	if dependencyConfig.isDisabled() {
 		l.Debugf("Skipping outputs reading for disabled dependency %s", dependencyConfig.Name)
 		return dependencyConfig.MockOutputs, nil
 	}
 
 	if dependencyConfig.shouldGetOutputs(pctx) {
-		outputVal, isEmpty, err := getTerragruntOutput(ctx, l, v, s, pctx, dependencyConfig, declared)
+		outputVal, isEmpty, err := getTerragruntOutput(ctx, l, v, s, pctx, read)
 		if err != nil {
 			return nil, err
 		}
@@ -1053,7 +1047,16 @@ func getTerragruntOutputIfAppliedElseConfiguredDefault(
 			dependencyConfig.MockOutputs != nil {
 			state, mocks := *outputVal, *dependencyConfig.MockOutputs
 
-			return mergeMockOutputsWithState(dependencyConfig.getMockOutputsMergeStrategy(), state, mocks)
+			if read.stack == nil {
+				return mergeMockOutputsWithState(dependencyConfig.getMockOutputsMergeStrategy(), state, mocks)
+			}
+
+			merged, err := mergedKeepingMarks(dependencyConfig.getMockOutputsMergeStrategy(), state, mocks)
+			if err != nil {
+				return nil, err
+			}
+
+			return read.stack.conformed(merged), nil
 		}
 
 		if !isEmpty {
@@ -1134,9 +1137,15 @@ func getTerragruntOutput(
 	v *venv.Venv,
 	s *Store,
 	pctx *ParsingContext,
-	dependencyConfig *Dependency,
-	declared *declaredOutputs,
+	read declaredDependency,
 ) (*cty.Value, bool, error) {
+	dependencyConfig, declared := read.dep, read.outputs
+
+	stackDependency := dependencyConfig
+	if read.stack != nil {
+		stackDependency = read.stack.dep
+	}
+
 	// target config check: make sure the target config exists
 	targetConfigPath := getCleanedTargetConfigPath(
 		v.FS,
@@ -1146,6 +1155,8 @@ func getTerragruntOutput(
 
 	// Check if config_path points to a directory containing a stack file. If so,
 	// resolve outputs from all units in the stack as a nested map.
+	var collection stackCollection
+
 	stackOutput, handled, err := tryGetStackOutput(
 		ctx,
 		l,
@@ -1153,8 +1164,13 @@ func getTerragruntOutput(
 		s,
 		pctx,
 		targetConfigPath,
-		dependencyConfig,
+		stackDependency,
+		&collection,
 	)
+	if handled && err == nil && read.stack != nil && !collection.applied {
+		stackOutput = read.stack.withUnitMocks(stackOutput, dependencyConfig.MockOutputs)
+	}
+
 	if handled {
 		return stackOutput, stackOutput == nil, err
 	}
@@ -1244,11 +1260,18 @@ func CollectStackOutputs(
 		s,
 		pctx,
 		dependencyConfig,
+		&stackCollection{},
 		maxDepth,
+		0,
 		stackDir,
 		stackConfig,
 		nil,
 	)
+}
+
+// stackCollection is what one read of the units of a stack found.
+type stackCollection struct {
+	applied bool
 }
 
 // collectStackOutputs collects one stack level for [CollectStackOutputs] and recurses into the
@@ -1260,12 +1283,14 @@ func collectStackOutputs(
 	s *Store,
 	pctx *ParsingContext,
 	dependencyConfig *Dependency,
+	collection *stackCollection,
 	maxDepth int,
+	depth int,
 	stackDir string,
 	stackConfig *StackConfig,
 	stackAddress []string,
 ) (map[string]cty.Value, error) {
-	if len(stackAddress) > maxDepth {
+	if depth > maxDepth {
 		return nil, inthclparse.StackRecursionDepthExceededError{
 			MaxDepth: maxDepth,
 			StackDir: stackDir,
@@ -1279,7 +1304,8 @@ func collectStackOutputs(
 			continue
 		}
 
-		unitAddress := slices.Concat(stackAddress, []string{unit.Name})
+		key, expanded := unit.InstanceKey()
+		unitAddress := instanceAddress(stackAddress, unit.Name, key, expanded)
 
 		value, ok, err := collectUnitOutput(
 			ctx,
@@ -1288,6 +1314,7 @@ func collectStackOutputs(
 			s,
 			pctx,
 			dependencyConfig,
+			collection,
 			stackDir,
 			unit,
 			unitAddress,
@@ -1300,7 +1327,6 @@ func collectStackOutputs(
 			continue
 		}
 
-		key, expanded := unit.InstanceKey()
 		if err := outputs.record(unit.Name, key, expanded, value); err != nil {
 			return nil, err
 		}
@@ -1325,6 +1351,8 @@ func collectStackOutputs(
 			return nil, fmt.Errorf("failed to parse stack config %s: %w", nestedFile, err)
 		}
 
+		key, expanded := stack.InstanceKey()
+
 		nested, err := collectStackOutputs(
 			ctx,
 			l,
@@ -1332,10 +1360,12 @@ func collectStackOutputs(
 			s,
 			pctx,
 			dependencyConfig,
+			collection,
 			maxDepth,
+			depth+1,
 			nestedDir,
 			nestedConfig,
-			slices.Concat(stackAddress, []string{stack.Name}),
+			instanceAddress(stackAddress, stack.Name, key, expanded),
 		)
 		if err != nil {
 			return nil, err
@@ -1345,7 +1375,6 @@ func collectStackOutputs(
 			continue
 		}
 
-		key, expanded := stack.InstanceKey()
 		if err := outputs.record(stack.Name, key, expanded, cty.ObjectVal(nested)); err != nil {
 			return nil, err
 		}
@@ -1364,6 +1393,7 @@ func collectUnitOutput(
 	s *Store,
 	pctx *ParsingContext,
 	dependencyConfig *Dependency,
+	collection *stackCollection,
 	stackDir string,
 	unit *Unit,
 	unitAddress []string,
@@ -1422,6 +1452,8 @@ func collectUnitOutput(
 	if len(outputMap) == 0 {
 		return read.stackUnitMock(pctx, dependencyConfig, unitAddress)
 	}
+
+	collection.applied = true
 
 	if err := checkDeclaredOutputs(pctx, read.outputs, unitConfigPath, outputMap); err != nil {
 		return cty.NilVal, false, DependencyBlockError{
@@ -1527,15 +1559,16 @@ func stackMockOutput(dep *Dependency, address []string) (cty.Value, bool, error)
 			return cty.NilVal, false, nil
 		}
 
-		if mockType := mock.Type(); !mockType.IsObjectType() && !mockType.IsMapType() {
+		entries, ok := mockValueMap(&mock)
+		if !ok {
 			return cty.NilVal, false, StackMockOutputsTypeError{
 				DependencyName: dep.Name,
 				UnitName:       segment,
-				Actual:         mockType.FriendlyName(),
+				Actual:         mock.Type().FriendlyName(),
 			}
 		}
 
-		entry, ok := mock.AsValueMap()[segment]
+		entry, ok := entries[segment]
 		if !ok {
 			return cty.NilVal, false, nil
 		}
@@ -1558,6 +1591,7 @@ func tryGetStackOutput(
 	pctx *ParsingContext,
 	targetConfigPath string,
 	dependencyConfig *Dependency,
+	collection *stackCollection,
 ) (*cty.Value, bool, error) {
 	stackFilePath, isStackCandidate := resolveStackFilePath(
 		dependencyConfig.ConfigPath.AsString(),
@@ -1582,16 +1616,19 @@ func tryGetStackOutput(
 		return nil, true, fmt.Errorf("failed to parse stack config %s: %w", stackFilePath, err)
 	}
 
-	stackOutputs, err := CollectStackOutputs(
+	stackOutputs, err := collectStackOutputs(
 		ctx,
 		l,
 		v,
 		s,
 		pctx,
+		dependencyConfig,
+		collection,
+		inthclparse.DefaultMaxStackRecursionDepth,
+		0,
 		filepath.Dir(stackFilePath),
 		stackConfig,
-		dependencyConfig,
-		inthclparse.DefaultMaxStackRecursionDepth,
+		nil,
 	)
 	if err != nil {
 		return nil, true, fmt.Errorf(
@@ -1662,7 +1699,7 @@ func isRenderJSONCommand(pctx *ParsingContext) bool {
 		return false
 	}
 
-	return pctx.TerraformCliArgs.Contains(renderJSONCommand)
+	return pctx.TerraformCliArgs.Command == renderJSONCommand
 }
 
 // isRenderCommand will return true if terragrunt was invoked with render
@@ -1671,7 +1708,7 @@ func isRenderCommand(pctx *ParsingContext) bool {
 		return false
 	}
 
-	return pctx.TerraformCliArgs.Contains(renderCommand)
+	return pctx.TerraformCliArgs.Command == renderCommand
 }
 
 type dependencyNameKey struct{}
@@ -2658,6 +2695,12 @@ func runTerragruntOutputJSON(
 		VersionFiles: pctx.VersionManagerFileName,
 	})
 	if err != nil {
+		// A venv that refuses the probe refuses every tofu the run would start, so preparing the source for one
+		// only costs a copy or a download.
+		if errors.Is(err, pkgvenv.ErrExecDenied) || errors.Is(err, pkgvenv.ErrIaCNeedsFSRW) {
+			return nil, err
+		}
+
 		l.Debugf(
 			"Failed to detect the OpenTofu/Terraform implementation of %s: %v",
 			tfimpl.BinaryOrDefault(v.Exec, pctx.TFPath),

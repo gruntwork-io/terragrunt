@@ -64,6 +64,12 @@ func NewHumanRender(v *venv.Venv, disableColor bool) Render {
 	}
 }
 
+// HumanNoteIndent returns the indent [HumanRender] gives each line of a note on diag after the first. Text printed
+// after the diagnostic with this indent lines up with its notes.
+func HumanNoteIndent(diag *diagnostic.Diagnostic) string {
+	return strings.Repeat(" ", gutterWidth(diag)) + "   "
+}
+
 // styled renders text in the given style, or returns it unchanged when colors
 // are disabled.
 func (render *HumanRender) styled(style *lipgloss.Style, text string) string {
@@ -185,10 +191,9 @@ func (render *HumanRender) source(
 	}
 
 	var (
-		buf      strings.Builder
-		snippet  = diag.Snippet
-		lastLine = snippet.StartLine + strings.Count(snippet.Code, "\n")
-		gutter   = len(strconv.Itoa(lastLine))
+		buf     strings.Builder
+		snippet = diag.Snippet
+		gutter  = gutterWidth(diag)
 	)
 
 	margin := strings.Repeat(" ", gutter)
@@ -292,7 +297,7 @@ func (render *HumanRender) notes(diag *diagnostic.Diagnostic, source renderedSou
 	var (
 		buf    strings.Builder
 		margin = strings.Repeat(" ", source.gutter)
-		indent = margin + "   "
+		indent = HumanNoteIndent(diag)
 	)
 
 	if diag.Snippet != nil {
@@ -425,4 +430,16 @@ func pointerPadding(prefix string) string {
 	}
 
 	return padding.String()
+}
+
+// gutterWidth returns the width of the line number column in the render of diag, which is 1 when diag points at no
+// source.
+func gutterWidth(diag *diagnostic.Diagnostic) int {
+	if diag.Range == nil {
+		return 1
+	}
+
+	lastLine := diag.Snippet.StartLine + strings.Count(diag.Snippet.Code, "\n")
+
+	return len(strconv.Itoa(lastLine))
 }

@@ -2,8 +2,11 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"slices"
+	"strings"
 
+	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 
@@ -39,6 +42,8 @@ type OutputDeclaration struct {
 	MockValue *cty.Value `hcl:"mock_value,optional"`
 	// MockStrategy overrides the mock_strategy of the outputs block for this output, attribute by attribute.
 	MockStrategy *OutputsMockStrategy `hcl:"mock_strategy,block"`
+	// Nullable reports whether state can lack the output, or nil when the block does not set it.
+	Nullable *bool `hcl:"nullable,optional"`
 	// Type is the type constraint, or [cty.NilType] when the block sets none.
 	Type cty.Type `hcl:"type,optional"`
 	// Name is the block label.
@@ -188,6 +193,27 @@ func (c *OutputsConfig) MockValues() *cty.Value {
 	return &object
 }
 
+// mockValuesOrUnknown returns an object of every declared output, unknown for each that sets no mock value.
+func (c *OutputsConfig) mockValuesOrUnknown() *cty.Value {
+	values := make(map[string]cty.Value, len(c.Outputs))
+
+	for _, output := range c.Outputs {
+		values[output.Name] = cty.DynamicVal
+
+		if output.MockValue != nil {
+			values[output.Name] = *output.MockValue
+		}
+	}
+
+	if len(values) == 0 {
+		return nil
+	}
+
+	object := cty.ObjectVal(values)
+
+	return &object
+}
+
 // Clone returns a deep copy of s.
 func (s *OutputsMockStrategy) Clone() *OutputsMockStrategy {
 	if s == nil {
@@ -230,6 +256,10 @@ func (d *OutputDeclaration) Clone() *OutputDeclaration {
 		clone.MockValue = new(*d.MockValue)
 	}
 
+	if d.Nullable != nil {
+		clone.Nullable = new(*d.Nullable)
+	}
+
 	return clone
 }
 
@@ -240,4 +270,39 @@ func (d *OutputDeclaration) Conform(value cty.Value) (cty.Value, error) {
 	}
 
 	return convert.Convert(value, d.Type)
+}
+
+// typeString returns ty in type constraint syntax, with each optional object attribute in optional(...).
+func typeString(ty cty.Type) string {
+	switch {
+	case ty.IsListType():
+		return "list(" + typeString(ty.ElementType()) + ")"
+	case ty.IsSetType():
+		return "set(" + typeString(ty.ElementType()) + ")"
+	case ty.IsMapType():
+		return "map(" + typeString(ty.ElementType()) + ")"
+	case ty.IsTupleType():
+		elements := make([]string, 0, len(ty.TupleElementTypes()))
+		for _, element := range ty.TupleElementTypes() {
+			elements = append(elements, typeString(element))
+		}
+
+		return "tuple([" + strings.Join(elements, ",") + "])"
+	case ty.IsObjectType():
+		names := slices.Sorted(maps.Keys(ty.AttributeTypes()))
+		attributes := make([]string, 0, len(names))
+
+		for _, name := range names {
+			attribute := typeString(ty.AttributeType(name))
+			if ty.AttributeOptional(name) {
+				attribute = "optional(" + attribute + ")"
+			}
+
+			attributes = append(attributes, name+"="+attribute)
+		}
+
+		return "object({" + strings.Join(attributes, ",") + "})"
+	}
+
+	return typeexpr.TypeString(ty)
 }

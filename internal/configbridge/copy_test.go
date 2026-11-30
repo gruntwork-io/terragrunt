@@ -1,6 +1,7 @@
 package configbridge_test
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -8,19 +9,23 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/engine"
 	"github.com/gruntwork-io/terragrunt/internal/errorconfig"
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
+	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	pcoptions "github.com/gruntwork-io/terragrunt/internal/providercache/options"
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
+	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // TestNewParsingContextCopiesEveryOption pins every bridged option onto the ParsingContext so no flag is dropped.
@@ -137,6 +142,7 @@ func TestNewRunOptionsCopiesEveryOption(t *testing.T) {
 	assert.Same(t, opts.EngineOptions, runOpts.EngineOptions)
 	assert.Same(t, opts.Errors, runOpts.Errors)
 	assert.True(t, runOpts.Experiments.Evaluate(experiment.Stacks), "enabled experiments must reach the runner")
+	assert.Same(t, opts.Tips.Find(tips.VariablesBlock), runOpts.VariablesBlockTip)
 	assert.Equal(t, opts.StrictControls, runOpts.StrictControls)
 	assert.Equal(t, opts.TFPath, runOpts.TFPath)
 	assert.Equal(t, tfimpl.OpenTofu, runOpts.TofuImplementation)
@@ -262,6 +268,82 @@ func TestStackFuncFactoryScopesFunctionsToStackDir(t *testing.T) {
 			assert.Equal(t, tc.stackDir, got.AsString(), "each call is scoped to the stack dir it was given")
 		})
 	}
+}
+
+func TestStackDirArgsScopesVariablesToStackDir(t *testing.T) {
+	t.Parallel()
+
+	stackDir := venvtest.Root("/mem/root/live/stack-a")
+
+	opts, err := options.NewTerragruntOptionsForTest("/mem/root/live/terragrunt.hcl")
+	require.NoError(t, err)
+	require.NoError(t, opts.Experiments.EnableExperiment(experiment.PathVariable))
+
+	args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), venv.MemVenv(), new(config.Store), opts)
+	require.NotNil(t, args.FuncsFor)
+
+	vars, err := args.VarsFor(stackDir)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]cty.Value{
+		config.MetadataPath: cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}),
+	}, vars)
+}
+
+func TestStackDirArgsVariablesDefineCommandsOnlyWithExperiment(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		experiments []string
+		defined     bool
+	}{
+		{name: "experiment disabled"},
+		{name: "experiment enabled", experiments: []string{experiment.CommandsVariable}, defined: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts, err := options.NewTerragruntOptionsForTest("/mem/root/live/terragrunt.hcl")
+			require.NoError(t, err)
+
+			for _, name := range tc.experiments {
+				require.NoError(t, opts.Experiments.EnableExperiment(name))
+			}
+
+			args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), venv.MemVenv(), new(config.Store), opts)
+			require.NotNil(t, args.FuncsFor)
+
+			vars, err := args.VarsFor(venvtest.Root("/mem/root/live/stack-a"))
+			require.NoError(t, err)
+
+			_, defined := vars[config.MetadataCommands]
+			require.Equal(t, tc.defined, defined)
+		})
+	}
+}
+
+func TestStackDirArgsDiscoverUnitPathBuiltFromCommands(t *testing.T) {
+	t.Parallel()
+
+	fsys, root := venvtest.LoadFS(t, filepath.Join("..", "..", "test", "fixtures", "commands-variable"))
+	stackDir := filepath.Join(root, "discovery", "live")
+
+	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(stackDir, config.DefaultStackFile))
+	require.NoError(t, err)
+	require.NoError(t, opts.Experiments.EnableExperiment(experiment.CommandsVariable))
+
+	v := venv.MemVenv().WithFS(fsys)
+	args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), v, new(config.Store), opts)
+
+	unitPaths, err := inthclparse.UnitPathsFromStackDir(t.Context(), fsys, stackDir, args)
+	require.NoError(t, err)
+
+	unitName := config.TerraformCommandsNeedParallelism[0] + "-" + config.TerraformCommandsNeedInput[0]
+
+	require.Equal(t, []string{filepath.Join(stackDir, config.StackDir, unitName)}, unitPaths)
 }
 
 // optionsWithDistinctValues returns options whose every bridged field holds a recognizable non-zero value.

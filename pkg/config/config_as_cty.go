@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 
-	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/gocty"
 
@@ -839,7 +838,7 @@ func outputsConfigAsCty(config *OutputsConfig) cty.Value {
 	for _, declared := range config.Outputs {
 		values := map[string]cty.Value{}
 		if declared.Type != cty.NilType {
-			values["type"] = cty.StringVal(typeexpr.TypeString(declared.Type))
+			values["type"] = cty.StringVal(typeString(declared.Type))
 		}
 
 		if declared.MockValue != nil {
@@ -848,6 +847,10 @@ func outputsConfigAsCty(config *OutputsConfig) cty.Value {
 
 		if declared.MockStrategy != nil {
 			values[MetadataMockStrategy] = mockStrategyAsCty(declared.MockStrategy)
+		}
+
+		if declared.Nullable != nil {
+			values["nullable"] = goboolToCty(*declared.Nullable)
 		}
 
 		declarations[declared.Name] = cty.ObjectVal(values)

@@ -80,13 +80,17 @@ type Discovery struct {
 	// gitExpressions contains Git filter expressions that require worktree discovery.
 	gitExpressions filter.GitExpressions
 
+	// runReads collects the file reads found in the parts of a config only a run evaluates, while
+	// trackReads is on, for the tip Discover gives.
+	runReads readSet
+
+	// scannedFiles is the configuration files already scanned for untracked reads, so a root file
+	// that every unit includes is parsed and walked once.
+	scannedFiles fileSet
+
 	// parseReasons gates parsing in the pipeline: non-empty (or classifier
 	// parse-required filters at activation) turns it on. Surfaced on telemetry.
 	parseReasons []parseReason
-
-	// inputsReads collects the file reads found in inputs attributes while trackReads is on,
-	// for the tip Discover gives.
-	inputsReads inputsReads
 
 	// maxDependencyDepth is the maximum depth of the dependency tree to discover.
 	maxDependencyDepth int

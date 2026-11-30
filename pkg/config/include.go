@@ -213,6 +213,7 @@ func (cfg *TerragruntConfig) Merge(l log.Logger, sourceConfig *TerragruntConfig)
 	}
 
 	cfg.mergeVariables(sourceConfig.Inputs, sourceConfig.Variables)
+	cfg.InputSources = mergeInputSources(cfg.InputSources, sourceConfig.InputSources)
 
 	CopyFieldsMetadata(sourceConfig, cfg)
 
@@ -372,6 +373,7 @@ func (cfg *TerragruntConfig) DeepMerge(l log.Logger, sourceConfig *TerragruntCon
 	}
 
 	cfg.mergeVariables(inputs, variables)
+	cfg.InputSources = mergeInputSources(cfg.InputSources, sourceConfig.InputSources)
 
 	// MAINTAINER'S NOTE: The following structs cannot be deep merged due to an implementation detail (they do not
 	// support nil attributes, so we can't determine if an attribute was intentionally set, or was defaulted from

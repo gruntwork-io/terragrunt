@@ -42,11 +42,11 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate"
+	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 
 	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -140,6 +140,10 @@ const (
 	MetadataStack = "stack"
 	// MetadataUnit names the `unit` block of a stack file.
 	MetadataUnit = "unit"
+	// MetadataPath names the `path` variable.
+	MetadataPath = "path"
+	// MetadataCommands names the `commands` variable.
+	MetadataCommands = "commands"
 )
 
 var (
@@ -193,6 +197,7 @@ type TerragruntConfig struct {
 	GenerateConfigs             map[string]codegen.GenerateConfig
 	IamAssumeRoleDuration       *int64
 	Inputs                      map[string]any
+	InputSources                map[string]runcfg.InputSource
 	Variables                   []VariablesConfig
 	Engine                      *EngineConfig
 	Catalog                     *CatalogConfig
@@ -763,12 +768,16 @@ func outputsBlock(outputs *OutputsConfig) *hclwrite.Block {
 		outputBlock := hclwrite.NewBlock(MetadataOutput, []string{output.Name})
 
 		if output.Type != cty.NilType {
-			outputBlock.Body().SetAttributeRaw("type", hclwrite.TokensForIdentifier(typeexpr.TypeString(output.Type)))
+			outputBlock.Body().SetAttributeRaw("type", hclwrite.TokensForIdentifier(typeString(output.Type)))
 		}
 
 		if output.MockValue != nil {
 			mockValue, _ := output.MockValue.UnmarkDeep()
 			outputBlock.Body().SetAttributeRaw("mock_value", hclhelper.TokensForValue(mockValue))
+		}
+
+		if output.Nullable != nil {
+			outputBlock.Body().SetAttributeValue("nullable", cty.BoolVal(*output.Nullable))
 		}
 
 		if output.MockStrategy != nil {

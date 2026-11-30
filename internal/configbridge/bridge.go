@@ -5,6 +5,7 @@ package configbridge
 
 import (
 	"context"
+	"path/filepath"
 
 	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate"
@@ -13,11 +14,13 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/shell"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
 	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
+	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
 )
 
@@ -43,6 +46,38 @@ func StackFuncFactory(
 
 	return func(stackDir string) (map[string]function.Function, error) {
 		return config.EarlyStackParseFunctions(ctx, l, v, s, pctx, stackDir)
+	}
+}
+
+// StackVarFactory returns a factory for the HCL variables the stack file in a stack dir evaluates with.
+func StackVarFactory(
+	ctx context.Context,
+	l log.Logger,
+	pctx *config.ParsingContext,
+) inthclparse.StackVarFactory {
+	return func(stackDir string) (map[string]cty.Value, error) {
+		stackFile := filepath.Join(stackDir, config.DefaultStackFile)
+
+		scopedLogger, scopedPctx, err := pctx.WithStackConfigPath(l, stackFile)
+		if err != nil {
+			return nil, err
+		}
+
+		return config.TerragruntEvalVariables(ctx, scopedLogger, scopedPctx, stackFile, nil)
+	}
+}
+
+// StackDirArgs returns the dir-scoped function and variable factories for early stack discovery parsing.
+func StackDirArgs(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	opts *options.TerragruntOptions,
+) *inthclparse.StackDirArgs {
+	return &inthclparse.StackDirArgs{
+		FuncsFor: StackFuncFactory(ctx, l, v, s, opts),
+		VarsFor:  StackVarFactory(ctx, l, NewParsingContext(opts)),
 	}
 }
 
@@ -217,6 +252,7 @@ func NewRunOptions(opts *options.TerragruntOptions, impl tfimpl.Type) *run.Optio
 	runOpts.EngineOptions = opts.EngineOptions
 	runOpts.Errors = opts.Errors
 	runOpts.Experiments = opts.Experiments
+	runOpts.VariablesBlockTip = opts.Tips.Find(tips.VariablesBlock)
 	runOpts.StrictControls = opts.StrictControls
 	runOpts.FeatureFlags = opts.FeatureFlags
 	runOpts.TFPath = opts.TFPath

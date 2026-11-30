@@ -1,6 +1,8 @@
 package config
 
 import (
+	"slices"
+
 	"github.com/gruntwork-io/terragrunt/internal/codegen"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
@@ -24,9 +26,11 @@ func (cfg *TerragruntConfig) ToRunConfig(l log.Logger, fsys vfs.FS) *runcfg.RunC
 		Exclude:                     translateExcludeConfig(cfg.Exclude),
 		GenerateConfigs:             translateGenerateConfigs(cfg.GenerateConfigs),
 		Inputs:                      inputs.env,
+		InputSources:                envInputSources(inputs.env, cfg.InputSources),
 		TFVarsInputs:                inputs.tfvars,
 		JSONInputs:                  inputs.json,
 		ValidatedInputs:             inputs.validated,
+		RequiredOutputs:             translateRequiredOutputs(cfg.Outputs),
 		IAMRole:                     cfg.GetIAMRoleOptions(),
 		DownloadDir:                 cfg.DownloadDir,
 		TerraformBinary:             cfg.TerraformBinary,
@@ -302,6 +306,17 @@ func translateInputs(resolved map[string]ResolvedInput) runInputs {
 	return inputs
 }
 
+// envInputSources returns the entries of sources for the inputs in env.
+func envInputSources(env map[string]any, sources map[string]runcfg.InputSource) map[string]runcfg.InputSource {
+	envSources := make(map[string]runcfg.InputSource, len(env))
+
+	for name := range env {
+		envSources[name] = sources[name]
+	}
+
+	return envSources
+}
+
 // translatePreventDestroy converts *bool to bool.
 func translatePreventDestroy(preventDestroy *bool) bool {
 	if preventDestroy == nil {
@@ -476,4 +491,25 @@ func translateIgnoreBlocks(blocks []*IgnoreBlock) []*runcfg.IgnoreBlock {
 	}
 
 	return result
+}
+
+// translateRequiredOutputs returns the sorted names of the declared outputs that are not nullable.
+func translateRequiredOutputs(outputs *OutputsConfig) []string {
+	if outputs == nil {
+		return nil
+	}
+
+	names := make([]string, 0, len(outputs.Outputs))
+
+	for _, output := range outputs.Outputs {
+		if output.Nullable != nil && *output.Nullable {
+			continue
+		}
+
+		names = append(names, output.Name)
+	}
+
+	slices.Sort(names)
+
+	return names
 }

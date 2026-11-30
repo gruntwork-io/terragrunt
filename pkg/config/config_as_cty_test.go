@@ -418,6 +418,8 @@ func terragruntConfigStructFieldToMapKey(t *testing.T, fieldName string) (string
 		return "", false
 	case "FieldsMetadata":
 		return "", false
+	case "InputSources":
+		return "", false
 	case "Engine":
 		return "engine", true
 	case "FeatureFlags":

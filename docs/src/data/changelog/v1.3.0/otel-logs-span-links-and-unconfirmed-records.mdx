@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "experiments-updated"
+---
+
+#### `otel-logs` - Records link to the correct span
+
+Each [`otel-logs`](/reference/experiments/active#otel-logs) record of a unit, including the output of its hooks, now links to a span of that unit. Records logged outside a unit link to the root command span, and a failed command exports its final error there.
+
+The log buffer now holds 32768 records. At exit, Terragrunt prints the count of records that the exporter did not confirm, e.g. records dropped from a full buffer. See [OpenTelemetry](/troubleshooting/open-telemetry).

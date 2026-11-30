@@ -48,7 +48,9 @@ terragrunt run --all --experiment outputs-block -- plan
 
 A dependent that needs a different mock still sets `mock_outputs`, which wins key by key. `mock_outputs_allowed_terraform_commands` and `mock_outputs_merge_strategy_with_state` on the `dependency` block win over `mock_strategy` when set.
 
-`terragrunt hcl validate --outputs` checks that every declared output exists in the OpenTofu/Terraform module the unit runs, and that every `dependency.<name>.outputs.<output>` reference names an output the dependency declares. See the [`outputs` block reference](/reference/hcl/blocks/outputs/).
+An `output` block can also set a `type` and its own `mock_strategy` block. A `dependency` block that points at a stack reads the `outputs` block of each unit the stack generates.
+
+`terragrunt hcl validate --outputs` checks that every declared output exists in the OpenTofu/Terraform module the unit runs, and that every `dependency.<name>.outputs.<output>` reference and every `mock_outputs` key names an output the dependency declares. See the [`outputs` block reference](/reference/hcl/blocks/outputs/).
 
 ### `outputs-block` - How to provide feedback
 
@@ -58,7 +60,7 @@ Provide your feedback on the [`outputs-block` GitHub discussion](https://github.
 
 To transition the `outputs-block` feature to a stable release, the following must be addressed:
 
-- [ ] Decide whether a `type` attribute on `output` blocks adds value over the types the module declares.
-- [ ] Decide whether `mock_strategy` is also allowed inside individual `output` blocks.
-- [ ] Support `outputs` blocks on the units of a stack that a `dependency` block points at.
-- [ ] Decide how a `mock_outputs` key that the dependency does not declare is reported.
+- [x] An `output` block accepts an optional `type`. Terragrunt converts the mock value and the value in state to it, and reports a value that does not convert.
+- [x] An `output` block accepts its own `mock_strategy` block, which overrides the `mock_strategy` block of `outputs` for that output.
+- [x] A `dependency` block that points at a stack reads the `outputs` block of each unit the stack generates.
+- [x] `terragrunt hcl validate --outputs` reports a `mock_outputs` key that the dependency does not declare.

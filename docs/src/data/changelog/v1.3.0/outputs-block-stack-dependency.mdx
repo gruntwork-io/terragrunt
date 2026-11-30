@@ -1,0 +1,20 @@
+---
+version: "v1.3.0"
+category: "experiments-updated"
+---
+
+#### `outputs-block` — A `dependency` on a stack reads the `outputs` blocks of its units
+
+A `dependency` block that points at a stack did not read the `outputs` blocks of the units in the stack, so the dependent had to set `mock_outputs` for each unit. It now reads the `outputs` block of each unit the stack generates, with the same rules as for a dependency on one unit.
+
+```hcl
+dependency "networking" {
+  config_path = "../networking"
+}
+
+inputs = {
+  vpc_id = dependency.networking.outputs.vpc.vpc_id
+}
+```
+
+Before the stack is applied, `dependency.networking.outputs.vpc.vpc_id` resolves to the `mock_value` that the `vpc` unit declares. Generate the stack before you run the dependent. See [With a dependency on a stack](/reference/hcl/blocks/outputs/#with-a-dependency-on-a-stack).

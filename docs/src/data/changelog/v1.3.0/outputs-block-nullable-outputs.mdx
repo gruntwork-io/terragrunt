@@ -1,0 +1,22 @@
+---
+version: "v1.3.0"
+category: "experiments-updated"
+---
+
+#### `outputs-block` — `nullable` marks an output whose value can be `null`
+
+OpenTofu/Terraform leaves a `null` output out of the state, so a declared output with a `null` value failed its dependents as a missing output. Set `nullable = true` on the `output` block, and dependents read `null` for it.
+
+```hcl
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock-id"
+  }
+
+  output "nat_gateway_id" {
+    nullable = true
+  }
+}
+```
+
+After an `apply` of a unit succeeds, Terragrunt now checks that the state holds every declared output that does not set `nullable = true`. A missing output fails the run before a dependent reads it. See the [`outputs` block reference](/reference/hcl/blocks/outputs/).

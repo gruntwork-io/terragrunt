@@ -1,14 +1,17 @@
 package validate_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -60,6 +63,18 @@ inputs = {
 }
 `,
 }
+
+const includedOutputs = `
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+
+  output "nat_id" {
+    mock_value = "nat-mock"
+  }
+}
+`
 
 const generatedOutputsConfig = `
 generate "subnets" {
@@ -125,6 +140,7 @@ func TestRunValidateOutputsContracts(t *testing.T) {
 		name            string
 		expectedSummary string
 		expectedFile    string
+		otherSummaries  []string
 		expectedLine    int
 	}{
 		{
@@ -220,7 +236,68 @@ inputs = {
 			},
 			expectedSummary: "Undeclared dependency output",
 			expectedFile:    "app/terragrunt.hcl",
+			otherSummaries:  []string{"Undeclared mock output"},
 			expectedLine:    11,
+		},
+		{
+			name: "a reference to a declared output without a mock value holds",
+			overrides: map[string]string{
+				"vpc/terragrunt.hcl": `
+outputs {
+  output "vpc_id" {}
+
+  output "subnet_ids" {
+    mock_value = []
+  }
+}
+`,
+			},
+		},
+		{
+			name: "a reference guarded by try is not reported",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+}
+
+inputs = {
+  vpc_id = dependency.vpc.outputs.vpc_id
+  nat_id = try(dependency.vpc.outputs.nat_id, null)
+}
+`,
+			},
+		},
+		{
+			name: "a declared output missing from the module is reported at its declaration in an include",
+			overrides: map[string]string{
+				"root.hcl": `
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+
+  output "nat_id" {
+    mock_value = "nat-mock"
+  }
+}
+`,
+				"vpc/terragrunt.hcl": `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+outputs {
+  output "subnet_ids" {
+    mock_value = []
+  }
+}
+`,
+			},
+			expectedSummary: "Declared output not in module",
+			expectedFile:    "root.hcl",
+			expectedLine:    7,
 		},
 		{
 			name: "a dependency without an outputs block is not checked",
@@ -261,16 +338,473 @@ inputs = {
 			}
 
 			require.Error(t, result.err)
+			require.Len(t, result.diags, 1+len(tc.otherSummaries))
+
+			var others []string
+
+			for _, diag := range result.diags {
+				if diag.Summary != tc.expectedSummary {
+					others = append(others, diag.Summary)
+
+					continue
+				}
+
+				require.NotNil(t, diag.Range)
+				assert.Equal(t, filepath.Join(result.root, filepath.FromSlash(tc.expectedFile)), diag.Range.Filename)
+				assert.Equal(t, tc.expectedLine, diag.Range.Start.Line)
+			}
+
+			assert.ElementsMatch(t, tc.otherSummaries, others)
+		})
+	}
+}
+
+// TestRunValidateOutputsContractsMockOutputs checks the literal mock_outputs keys of a dependent against the contract.
+func TestRunValidateOutputsContractsMockOutputs(t *testing.T) {
+	t.Parallel()
+
+	const typedVPC = `
+outputs {
+  output "vpc_id" {
+    type       = string
+    mock_value = "vpc-mock"
+  }
+
+  output "subnet_ids" {
+    type       = list(string)
+    mock_value = []
+  }
+}
+`
+
+	testCases := []struct {
+		overrides       map[string]string
+		name            string
+		expectedSummary string
+		expectedCode    string
+		expectedLine    int
+		withoutFlag     bool
+	}{
+		{
+			name: "a mock of a declared output passes",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id = "app-mock"
+  }
+}
+`,
+			},
+		},
+		{
+			name: "a mock of an undeclared output is reported at its key",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id = "app-mock"
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    "nat_id",
+			expectedLine:    7,
+		},
+		{
+			name: "a quoted key is read too",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    "nat_id" = "nat-mock"
+  }
+}
+`,
+			},
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    `"nat_id"`,
+			expectedLine:    6,
+		},
+		{
+			name: "a mock that does not match the declared type is reported at its value",
+			overrides: map[string]string{
+				"vpc/terragrunt.hcl": typedVPC,
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id     = "app-mock"
+    subnet_ids = { a = "b" }
+  }
+}
+`,
+			},
+			expectedSummary: "Mock output type mismatch",
+			expectedCode:    `{ a = "b" }`,
+			expectedLine:    7,
+		},
+		{
+			name: "a mock that converts to the declared type passes",
+			overrides: map[string]string{
+				"vpc/terragrunt.hcl": typedVPC,
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id     = 5
+    subnet_ids = ["subnet-app"]
+  }
+}
+`,
+			},
+		},
+		{
+			name: "mock_outputs that is not a literal object is not read",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+locals {
+  mocks = { nat_id = "nat-mock" }
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = local.mocks
+}
+`,
+			},
+		},
+		{
+			name: "a dependency without an outputs block is not checked",
+			overrides: map[string]string{
+				"vpc/terragrunt.hcl": ``,
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+		},
+		{
+			name: "nothing is reported without the flag",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+			withoutFlag: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := runValidate(t, &validateRun{
+				files:       withFiles(outputsContractFiles, tc.overrides),
+				experiments: []string{experiment.OutputsBlock},
+				outputs:     !tc.withoutFlag,
+			})
+
+			if tc.expectedSummary == "" {
+				require.NoError(t, result.err)
+				assert.Empty(t, result.diags)
+
+				return
+			}
+
+			require.Error(t, result.err)
 			require.Len(t, result.diags, 1)
 
 			diag := result.diags[0]
 
 			assert.Equal(t, tc.expectedSummary, diag.Summary)
 			require.NotNil(t, diag.Range)
-			assert.Equal(t, filepath.Join(result.root, filepath.FromSlash(tc.expectedFile)), diag.Range.Filename)
+			assert.Equal(t, filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath), diag.Range.Filename)
 			assert.Equal(t, tc.expectedLine, diag.Range.Start.Line)
+
+			require.NotNil(t, diag.Snippet)
+			assert.Equal(
+				t,
+				tc.expectedCode,
+				diag.Snippet.Code[diag.Snippet.HighlightStartOffset:diag.Snippet.HighlightEndOffset],
+			)
 		})
 	}
+}
+
+// TestRunValidateOutputsContractsMockOutputsOfExpandedDependency checks a mock key against each instance it mocks.
+func TestRunValidateOutputsContractsMockOutputsOfExpandedDependency(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(expandedContractFiles, map[string]string{
+		"app/terragrunt.hcl": `
+dependency "dep" {
+  expansion {
+    for_each = toset(["a", "b"])
+  }
+
+  config_path = "../${each.key}"
+
+  mock_outputs = {
+    a_id = "mock"
+  }
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+
+	diag := result.diags[0]
+
+	assert.Equal(t, "Undeclared mock output", diag.Summary)
+	assert.Contains(t, diag.Detail, `dependency "dep[b]"`)
+	require.NotNil(t, diag.Range)
+	assert.Equal(t, 10, diag.Range.Start.Line)
+}
+
+// TestRunValidateOutputsContractsMockOutputsOfIncludes checks only the mock_outputs keys that the include merge keeps.
+func TestRunValidateOutputsContractsMockOutputsOfIncludes(t *testing.T) {
+	t.Parallel()
+
+	const rootConfig = `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    %s
+  }
+}
+`
+
+	const appConfig = `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "%s"
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    %s
+  }
+}
+
+inputs = {
+  vpc_id = dependency.vpc.outputs.vpc_id
+}
+`
+
+	const typedVPC = `
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+
+  output "subnet_ids" {
+    type       = list(string)
+    mock_value = []
+  }
+}
+`
+
+	const tupleVPC = `
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+
+  output "subnet_ids" {
+    type       = tuple([string])
+    mock_value = ["subnet-mock"]
+  }
+}
+`
+
+	testCases := []struct {
+		expectedLines map[string]int
+		vpcConfig     string
+		name          string
+		mergeStrategy string
+		rootMock      string
+		appMock       string
+	}{
+		{
+			name:          "a key of a parent block that the child block replaces is not checked",
+			mergeStrategy: "shallow",
+			rootMock:      `legacy_id = "legacy-mock"`,
+			appMock:       `vpc_id = "app-mock"`,
+		},
+		{
+			name:          "a key of a parent block that the deep merge keeps is checked",
+			mergeStrategy: "deep",
+			rootMock:      `legacy_id = "legacy-mock"`,
+			appMock:       `vpc_id = "app-mock"`,
+			expectedLines: map[string]int{"Undeclared mock output in root.hcl": 6},
+		},
+		{
+			name:          "a value of a parent block that the child block replaces is not checked",
+			vpcConfig:     typedVPC,
+			mergeStrategy: "shallow",
+			rootMock:      `subnet_ids = { a = "x" }`,
+			appMock:       `subnet_ids = ["subnet-app"]`,
+		},
+		{
+			name:          "a valid value of a parent block that the child block replaces is not reported",
+			vpcConfig:     typedVPC,
+			mergeStrategy: "shallow",
+			rootMock:      `subnet_ids = ["subnet-ok"]`,
+			appMock:       `subnet_ids = { a = "x" }`,
+			expectedLines: map[string]int{"Mock output type mismatch in terragrunt.hcl": 11},
+		},
+		{
+			name:          "a value that the deep merge combines is checked at each part",
+			vpcConfig:     typedVPC,
+			mergeStrategy: "deep",
+			rootMock:      `subnet_ids = { a = "x" }`,
+			appMock:       `subnet_ids = { b = "y" }`,
+			expectedLines: map[string]int{
+				"Mock output type mismatch in root.hcl":       6,
+				"Mock output type mismatch in terragrunt.hcl": 11,
+			},
+		},
+		{
+			name:          "a merged value is checked when each part matches the type",
+			vpcConfig:     tupleVPC,
+			mergeStrategy: "deep",
+			rootMock:      `subnet_ids = ["a"]`,
+			appMock:       `subnet_ids = ["b"]`,
+			expectedLines: map[string]int{
+				"Mock output type mismatch in root.hcl":       6,
+				"Mock output type mismatch in terragrunt.hcl": 11,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			overrides := map[string]string{
+				"root.hcl": strings.Replace(rootConfig, "%s", tc.rootMock, 1),
+				"app/terragrunt.hcl": strings.Replace(
+					strings.Replace(appConfig, "%s", tc.mergeStrategy, 1),
+					"%s",
+					tc.appMock,
+					1,
+				),
+			}
+			if tc.vpcConfig != "" {
+				overrides["vpc/terragrunt.hcl"] = tc.vpcConfig
+			}
+
+			files := withFiles(outputsContractFiles, overrides)
+
+			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+			if tc.expectedLines == nil {
+				require.NoError(t, result.err)
+				assert.Empty(t, result.diags)
+
+				return
+			}
+
+			require.Error(t, result.err)
+			require.Len(t, result.diags, len(tc.expectedLines))
+
+			lines := map[string]int{}
+
+			for _, diag := range result.diags {
+				require.NotNil(t, diag.Range)
+
+				lines[diag.Summary+" in "+filepath.Base(diag.Range.Filename)] = diag.Range.Start.Line
+			}
+
+			assert.Equal(t, tc.expectedLines, lines)
+		})
+	}
+}
+
+// TestRunValidateOutputsContractsMockOutputsOfTwoIncludes checks only the literal that the later include keeps.
+func TestRunValidateOutputsContractsMockOutputsOfTwoIncludes(t *testing.T) {
+	t.Parallel()
+
+	const includedConfig = `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    %s
+  }
+}
+`
+
+	files := withFiles(outputsContractFiles, map[string]string{
+		"vpc/terragrunt.hcl": `
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+
+  output "subnet_ids" {
+    type       = list(string)
+    mock_value = []
+  }
+}
+`,
+		"root.hcl": strings.Replace(includedConfig, "%s", `subnet_ids = ["subnet-ok"]`, 1),
+		"env.hcl":  strings.Replace(includedConfig, "%s", `subnet_ids = { a = "x" }`, 1),
+		"app/terragrunt.hcl": `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+include "env" {
+  path = find_in_parent_folders("env.hcl")
+}
+
+inputs = {
+  vpc_id = dependency.vpc.outputs.vpc_id
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+
+	diag := result.diags[0]
+
+	assert.Equal(t, "Mock output type mismatch", diag.Summary)
+	require.NotNil(t, diag.Range)
+	assert.Equal(t, filepath.Join(result.root, "env.hcl"), diag.Range.Filename)
+	assert.Equal(t, 6, diag.Range.Start.Line)
 }
 
 // TestRunValidateOutputsContractsExpandedDependency checks a reference to one instance against that instance's outputs.
@@ -778,6 +1312,7 @@ inputs = {
 		"Declared output not in module",
 		"Undeclared dependency output",
 		"Undeclared dependency output",
+		"Undeclared mock output",
 	}, summaries)
 }
 
@@ -1673,7 +2208,9 @@ terraform {
 
 	probe := versionProbe(map[string]string{"tofu": "OpenTofu v1.10.0", "terraform": "Terraform v1.9.0"})
 
-	result := runValidateIn(t, venv.MemVenv().WithHTTP(missing).WithExec(probe), venvtest.Root("/repo"), &validateRun{
+	v := venv.MemVenv().WithFS(vfs.NewOSFS()).WithHTTP(missing).WithExec(probe)
+
+	result := runValidateIn(t, v, t.TempDir(), &validateRun{
 		files:       files,
 		experiments: []string{experiment.OutputsBlock},
 		outputs:     true,
@@ -1758,14 +2295,20 @@ inputs = {
 	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
 
 	require.Error(t, result.err)
-	require.Len(t, result.diags, 1)
+	require.Len(t, result.diags, 2)
 
-	diag := result.diags[0]
+	lines := map[string]int{}
 
-	assert.Equal(t, "Undeclared dependency output", diag.Summary)
-	require.NotNil(t, diag.Range)
-	assert.Equal(t, filepath.Join(result.root, "root.hcl"), diag.Range.Filename)
-	assert.Equal(t, 3, diag.Range.Start.Line)
+	for _, diag := range result.diags {
+		require.NotNil(t, diag.Range)
+
+		lines[diag.Summary+" in "+diag.Range.Filename] = diag.Range.Start.Line
+	}
+
+	assert.Equal(t, map[string]int{
+		"Undeclared dependency output in " + filepath.Join(result.root, "root.hcl"):                          3,
+		"Undeclared mock output in " + filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath): 6,
+	}, lines)
 }
 
 // TestRunValidateOutputsContractsSkipsDependencyBlocksTheAutoincludeReplaces checks only the autoinclude block.
@@ -1918,6 +2461,393 @@ func TestRunValidateChecksOutputsContractsOnlyWithTheFlag(t *testing.T) {
 	}
 }
 
+func TestRunValidateReadsDeclaredOutputWithoutMockValue(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(outputsContractFiles, map[string]string{
+		"vpc/terragrunt.hcl": `
+outputs {
+  output "vpc_id" {}
+
+  output "subnet_ids" {
+    mock_value = []
+  }
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}})
+
+	require.NoError(t, result.err)
+	require.Empty(t, result.diags)
+}
+
+func TestRunValidateOutputsContractsNamesAnEmptyOutputsBlock(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(outputsContractFiles, map[string]string{"vpc/terragrunt.hcl": "outputs {}\n"})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+	require.Equal(t, "Undeclared dependency output", result.diags[0].Summary)
+	require.Contains(t, result.diags[0].Detail, "Declared outputs: none.")
+}
+
+func TestRunValidateOutputsContractsPointsAtTheEffectiveDeclaration(t *testing.T) {
+	t.Parallel()
+
+	const autoIncludeOutputs = `
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+}
+`
+
+	const includeBlock = `
+include "%s" {
+  path           = find_in_parent_folders("%s.hcl")
+  merge_strategy = "%s"
+  expose         = true
+}
+`
+
+	const jsonUnitWithDeepInclude = `
+{
+  "include": {
+    "z": {
+      "path": "${find_in_parent_folders(\"z.hcl\")}",
+      "merge_strategy": "deep"
+    }
+  }
+}
+`
+
+	const jsonUnitWithOutputs = `
+{
+  "outputs": {
+    "output": {
+      "vpc_id": {"mock_value": "vpc-mock"},
+      "nat_id": {"mock_value": "nat-mock"}
+    }
+  }
+}
+`
+
+	const sharedInclude = `
+include "shared" {
+  path           = find_in_parent_folders("shared/%s")
+  merge_strategy = "deep"
+}
+`
+
+	const originInclude = `
+include "origin" {
+  path           = "${get_terragrunt_dir()}/origin.hcl"
+  merge_strategy = "deep"
+}
+`
+
+	testCases := []struct {
+		files        map[string]string
+		name         string
+		unit         string
+		unitFile     string
+		autoInclude  string
+		expectedFile string
+		expectedLine int
+	}{
+		{
+			name: "the autoinclude file beside an include replaces the outputs block of the include",
+			unit: fmt.Sprintf(sharedInclude, "z.hcl"),
+			files: map[string]string{
+				"shared/z.hcl":                      includedOutputs,
+				"shared/terragrunt.autoinclude.hcl": includedOutputs,
+			},
+			expectedFile: "shared/terragrunt.autoinclude.hcl",
+		},
+		{
+			name: "the autoinclude file beside an include resolves its own include as the unit",
+			unit: fmt.Sprintf(sharedInclude, "z.hcl"),
+			files: map[string]string{
+				"shared/z.hcl":                      `inputs = {}`,
+				"shared/terragrunt.autoinclude.hcl": autoIncludeOutputs + originInclude,
+				"vpc/origin.hcl":                    includedOutputs,
+			},
+			expectedFile: "vpc/origin.hcl",
+		},
+		{
+			name: "an include with the name of a stack autoinclude file merges no autoinclude file beside it",
+			unit: fmt.Sprintf(sharedInclude, config.DefaultAutoIncludeStackFile),
+			files: map[string]string{
+				"shared/" + config.DefaultAutoIncludeStackFile: includedOutputs,
+				"shared/terragrunt.autoinclude.hcl":            includedOutputs,
+			},
+			expectedFile: "shared/" + config.DefaultAutoIncludeStackFile,
+		},
+		{
+			name:        "the include of the autoinclude file merges no autoinclude file beside it",
+			unit:        `inputs = {}`,
+			autoInclude: fmt.Sprintf(sharedInclude, "z.hcl"),
+			files: map[string]string{
+				"shared/z.hcl":                      includedOutputs,
+				"shared/terragrunt.autoinclude.hcl": includedOutputs,
+			},
+			expectedFile: "shared/z.hcl",
+		},
+		{
+			name:         "an exposed no_merge include is not the origin",
+			unit:         fmt.Sprintf(includeBlock, "a", "a", "no_merge") + fmt.Sprintf(includeBlock, "z", "z", "deep"),
+			expectedFile: "z.hcl",
+		},
+		{
+			name:         "the later of two merged includes is the origin",
+			unit:         fmt.Sprintf(includeBlock, "a", "a", "deep") + fmt.Sprintf(includeBlock, "z", "z", "deep"),
+			expectedFile: "z.hcl",
+		},
+		{
+			name:         "the later of two merged includes is the origin in the other order",
+			unit:         fmt.Sprintf(includeBlock, "z", "z", "deep") + fmt.Sprintf(includeBlock, "a", "a", "deep"),
+			expectedFile: "a.hcl",
+		},
+		{
+			name: "a shallow include that the unit block replaces is not the origin",
+			unit: fmt.Sprintf(includeBlock, "z", "z", "deep") + fmt.Sprintf(includeBlock, "a", "a", "shallow") + `
+outputs {
+  output "subnet_ids" {
+    mock_value = []
+  }
+}
+`,
+			expectedFile: "z.hcl",
+		},
+		{
+			name:         "the outputs block of the autoinclude file replaces the unit block",
+			unit:         includedOutputs,
+			autoInclude:  includedOutputs,
+			expectedFile: "vpc/terragrunt.autoinclude.hcl",
+		},
+		{
+			name:         "a deep include keeps its declarations under the outputs block of the autoinclude file",
+			unit:         fmt.Sprintf(includeBlock, "z", "z", "deep"),
+			autoInclude:  autoIncludeOutputs,
+			expectedFile: "z.hcl",
+		},
+		{
+			name:         "a shallow include that the autoinclude block replaces is not the origin",
+			unit:         fmt.Sprintf(includeBlock, "z", "z", "deep") + fmt.Sprintf(includeBlock, "a", "a", "shallow"),
+			autoInclude:  autoIncludeOutputs,
+			expectedFile: "z.hcl",
+		},
+		{
+			name:         "a JSON unit keeps the declarations of a deep include",
+			unit:         jsonUnitWithDeepInclude,
+			unitFile:     "vpc/terragrunt.hcl.json",
+			expectedFile: "z.hcl",
+		},
+		{
+			name:         "a JSON unit is the origin of its own declarations",
+			unit:         jsonUnitWithOutputs,
+			unitFile:     "vpc/terragrunt.hcl.json",
+			expectedFile: "vpc/terragrunt.hcl.json",
+			expectedLine: 6,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := withFiles(outputsContractFiles, map[string]string{"a.hcl": includedOutputs, "z.hcl": includedOutputs})
+			delete(files, "vpc/terragrunt.hcl")
+			files[cmp.Or(tc.unitFile, "vpc/terragrunt.hcl")] = tc.unit
+			maps.Copy(files, tc.files)
+
+			if tc.autoInclude != "" {
+				files["vpc/terragrunt.autoinclude.hcl"] = tc.autoInclude
+			}
+
+			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+			require.Error(t, result.err)
+			require.Len(t, result.diags, 1)
+
+			diag := result.diags[0]
+
+			require.Equal(t, "Declared output not in module", diag.Summary)
+			require.NotNil(t, diag.Range)
+			require.Equal(
+				t,
+				filepath.Join(result.root, filepath.FromSlash(tc.expectedFile)),
+				filepath.Clean(diag.Range.Filename),
+			)
+			require.Equal(t, cmp.Or(tc.expectedLine, 7), diag.Range.Start.Line)
+		})
+	}
+}
+
+func TestRunValidateOutputsContractsResolvesTheIncludesOfTheAutoincludeAsTheUnit(t *testing.T) {
+	t.Parallel()
+
+	const unitWithSource = `
+terraform {
+  source = "${get_terragrunt_dir()}/../modules/vpc"
+}
+
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+}
+`
+
+	const autoIncludeWithWorkingDir = `
+include "origin" {
+  path = "${get_working_dir()}/origin.hcl"
+}
+`
+
+	files := withFiles(outputsContractFiles, map[string]string{
+		"vpc/terragrunt.hcl":     unitWithSource,
+		"modules/vpc/main.tf":    outputsContractFiles["vpc/main.tf"],
+		"modules/vpc/origin.hcl": includedOutputs,
+	})
+	delete(files, "vpc/main.tf")
+
+	v := venv.MemVenv()
+	root := venvtest.Root("/repo")
+	run := &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true}
+
+	require.NoError(t, runValidateIn(t, v, root, run).err)
+
+	run.files = map[string]string{"vpc/terragrunt.autoinclude.hcl": autoIncludeWithWorkingDir}
+	result := runValidateIn(t, v, root, run)
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+
+	diag := result.diags[0]
+
+	require.Equal(t, "Declared output not in module", diag.Summary)
+	require.NotNil(t, diag.Range)
+
+	cached := filepath.Join(root, "vpc", ".terragrunt-cache", "*", "*", "origin.hcl")
+	matched, err := filepath.Match(cached, filepath.Clean(diag.Range.Filename))
+
+	require.NoError(t, err)
+	require.True(t, matched, diag.Range.Filename)
+	require.Equal(t, 7, diag.Range.Start.Line)
+}
+
+func TestRunValidateOutputsContractsIgnoresAnAutoincludeFileThatFailsItsStat(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+	fsys := deniedFS{FS: vfs.NewMemMapFS(), denied: filepath.Join(root, "vpc", config.DefaultAutoIncludeFile)}
+	files := withFiles(outputsContractFiles, map[string]string{"vpc/terragrunt.hcl": includedOutputs})
+
+	result := runValidateIn(t, venv.MemVenv().WithFS(fsys), root, &validateRun{
+		files:       files,
+		experiments: []string{experiment.OutputsBlock},
+		outputs:     true,
+	})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+
+	diag := result.diags[0]
+
+	require.Equal(t, "Declared output not in module", diag.Summary)
+	require.NotNil(t, diag.Range)
+	require.Equal(t, filepath.Join(root, "vpc", config.DefaultTerragruntConfigPath), diag.Range.Filename)
+	require.Equal(t, 7, diag.Range.Start.Line)
+}
+
+func TestRunValidateInputsAndOutputsPointsAtTheDeclarationOfABareInclude(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		unitFile string
+		unit     string
+	}{
+		{
+			name:     "HCL unit",
+			unitFile: "vpc/terragrunt.hcl",
+			unit: `
+include {
+  path           = find_in_parent_folders("z.hcl")
+  merge_strategy = "deep"
+}
+`,
+		},
+		{
+			name:     "HCL unit with a bare include and a named include",
+			unitFile: "vpc/terragrunt.hcl",
+			unit: `
+include {
+  path           = find_in_parent_folders("a.hcl")
+  merge_strategy = "deep"
+}
+
+include "z" {
+  path           = find_in_parent_folders("z.hcl")
+  merge_strategy = "deep"
+}
+`,
+		},
+		{
+			name:     "JSON unit",
+			unitFile: "vpc/terragrunt.hcl.json",
+			unit: `
+{
+  "include": {
+    "path": "${find_in_parent_folders(\"z.hcl\")}",
+    "merge_strategy": "deep"
+  }
+}
+`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := withFiles(outputsContractFiles, map[string]string{
+				"a.hcl": "outputs {\n  output \"vpc_id\" {\n    mock_value = \"vpc-mock\"\n  }\n}\n",
+				"z.hcl": includedOutputs,
+			})
+			delete(files, "vpc/terragrunt.hcl")
+			files[tc.unitFile] = tc.unit
+
+			result := runValidate(t, &validateRun{
+				files:       files,
+				experiments: []string{experiment.OutputsBlock},
+				inputs:      true,
+				outputs:     true,
+			})
+
+			require.Error(t, result.err)
+
+			var subjects []*hcl.Range
+
+			for _, leaf := range joinedLeaves(result.err) {
+				diag, ok := errors.AsType[*hcl.Diagnostic](leaf)
+				if ok && diag.Summary == "Declared output not in module" {
+					subjects = append(subjects, diag.Subject)
+				}
+			}
+
+			require.Len(t, subjects, 1)
+			require.Equal(t, filepath.Join(result.root, "z.hcl"), subjects[0].Filename)
+			require.Equal(t, 7, subjects[0].Start.Line)
+		})
+	}
+}
+
 // TestRunOutputsFlagRequiresExperiment expects --outputs to fail while the outputs-block experiment is off.
 func TestRunOutputsFlagRequiresExperiment(t *testing.T) {
 	t.Parallel()
@@ -2050,6 +2980,20 @@ inputs = {
 
 	assert.Positive(t, without)
 	assert.Equal(t, without, with)
+}
+
+// deniedFS fails the stat of one path with a permission error.
+type deniedFS struct {
+	vfs.FS
+	denied string
+}
+
+func (fsys deniedFS) Stat(name string) (fs.FileInfo, error) {
+	if filepath.Clean(name) == fsys.denied {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrPermission}
+	}
+
+	return fsys.FS.Stat(name)
 }
 
 func newOpenCountingFS() *openCountingFS {
