@@ -44,8 +44,8 @@ const (
 	maxCopiedDefinitionLines = 10
 	maxCopiedDefinitionBytes = 1024
 
-	// maxShownLineBytes caps the line the diagnostic for an input shows, so a long literal on that line, such as a
-	// value stack generation resolved, does not fill the terminal.
+	// maxShownLineBytes caps the line the diagnostic for an input shows, so a long literal on that line does not
+	// fill the terminal.
 	maxShownLineBytes = 120
 
 	tfVarPrefix = "TF_VAR_"
@@ -191,7 +191,7 @@ func giveVariablesBlockTip(
 // renderLargeInput renders the diagnostic for size, a variable over [MaxTFVarSize] that source sets, and the
 // `variables` block that sets it when the inputs attribute sets it.
 func renderLargeInput(render view.Render, size tfVarSize, source *runcfg.InputSource) (string, error) {
-	diag, err := diagnostic.NewDiagnostic(&hcl.File{Bytes: clippedLine(source.Source, source.Subject)}, &hcl.Diagnostic{
+	diag, err := diagnostic.NewDiagnostic(&hcl.File{Bytes: shownLine(source)}, &hcl.Diagnostic{
 		Severity: hcl.DiagInvalid,
 		Summary:  fmt.Sprintf("Input over the %d KiB soft limit", kib(MaxTFVarSize)),
 		Detail:   fmt.Sprintf("`%s` would be %d KiB.\n%s", size.name, kib(size.size), largeInputAdvice(source)),
@@ -275,9 +275,9 @@ func wrapAdvice(sources map[string]runcfg.InputSource) string {
 }
 
 // definition returns the source of the key and value that source sets name with, or name set to [elidedValue] when
-// the source is computed, JSON, or too large to copy.
+// the source is computed, JSON, too large to copy, or one that [hidesValues].
 func definition(name string, source *runcfg.InputSource) string {
-	if source.Definition == (hcl.Range{}) {
+	if source.Definition == (hcl.Range{}) || hidesValues(source) {
 		return name + " = " + elidedValue
 	}
 
@@ -291,26 +291,39 @@ func definition(name string, source *runcfg.InputSource) string {
 	return string(text)
 }
 
-// clippedLine returns source with the line that subject ends on cut to [maxShownLineBytes], at a UTF-8 boundary
-// after subject, and the rest of the file dropped.
-func clippedLine(source []byte, subject hcl.Range) []byte {
-	lineStart := bytes.LastIndexByte(source[:subject.End.Byte], '\n') + 1
+// hidesValues reports whether the tip shows only the keys that source sets inputs with. Stack generation writes an
+// autoinclude file with its expressions resolved, so its values can hold secrets, such as one that get_env read.
+func hidesValues(source *runcfg.InputSource) bool {
+	return source.File == runcfg.InputInAutoInclude
+}
 
-	end := len(source)
-	if newline := bytes.IndexByte(source[subject.End.Byte:], '\n'); newline >= 0 {
+// shownLine returns the source of source up to the line that its subject ends on, with the rest of the file dropped.
+// That line stops after the subject, followed by ` = ...`, when source is one that [hidesValues]. Otherwise it is cut
+// to [maxShownLineBytes], at a UTF-8 boundary after the subject.
+func shownLine(source *runcfg.InputSource) []byte {
+	subject := source.Subject
+
+	if hidesValues(source) {
+		return append(slices.Clip(source.Source[:subject.End.Byte]), " = ..."...)
+	}
+
+	lineStart := bytes.LastIndexByte(source.Source[:subject.End.Byte], '\n') + 1
+
+	end := len(source.Source)
+	if newline := bytes.IndexByte(source.Source[subject.End.Byte:], '\n'); newline >= 0 {
 		end = subject.End.Byte + newline
 	}
 
 	cut := max(lineStart+maxShownLineBytes, subject.End.Byte)
 	if end <= cut {
-		return source[:end]
+		return source.Source[:end]
 	}
 
-	for cut > subject.End.Byte && !utf8.RuneStart(source[cut]) {
+	for cut > subject.End.Byte && !utf8.RuneStart(source.Source[cut]) {
 		cut--
 	}
 
-	return append(slices.Clip(source[:cut]), "..."...)
+	return append(slices.Clip(source.Source[:cut]), "..."...)
 }
 
 // indentLines returns text with indent before each line that is not empty.
