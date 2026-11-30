@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -111,13 +112,13 @@ func TestNewLogger(t *testing.T) {
 	opts := options.NewTerragruntOptions()
 	opts.Telemetry.LogsExporter = "console"
 
-	logger, err := telemetry.NewLogger(ctx, "terragrunt", "test", io.Discard, opts.Telemetry, nil)
+	logger, err := telemetry.NewLogger(ctx, "terragrunt", "test", io.Discard, opts.Telemetry, map[string]string{})
 	require.NoError(t, err)
 	require.NotNil(t, logger)
 
 	opts.Telemetry.LogsExporter = "none"
 
-	logger, err = telemetry.NewLogger(ctx, "terragrunt", "test", io.Discard, opts.Telemetry, nil)
+	logger, err = telemetry.NewLogger(ctx, "terragrunt", "test", io.Discard, opts.Telemetry, map[string]string{})
 	require.NoError(t, err)
 	assert.Nil(t, logger)
 }
@@ -164,6 +165,8 @@ func TestNewLoggerRejectsInvalidBatchSize(t *testing.T) {
 		{name: "queue size is zero", envName: "OTEL_BLRP_MAX_QUEUE_SIZE", value: "0"},
 		{name: "batch size is not a number", envName: "OTEL_BLRP_MAX_EXPORT_BATCH_SIZE", value: "1k"},
 		{name: "batch size is negative", envName: "OTEL_BLRP_MAX_EXPORT_BATCH_SIZE", value: "-1"},
+		{name: "queue size is above the limit", envName: "OTEL_BLRP_MAX_QUEUE_SIZE", value: "262145"},
+		{name: "batch size is above the limit", envName: "OTEL_BLRP_MAX_EXPORT_BATCH_SIZE", value: "262145"},
 	}
 
 	for _, tt := range tests {
@@ -182,9 +185,23 @@ func TestNewLoggerRejectsInvalidBatchSize(t *testing.T) {
 			require.ErrorAs(t, err, &invalid)
 			assert.Equal(t, tt.envName, invalid.Name)
 			assert.Equal(t, tt.value, invalid.Value)
+			assert.Equal(t, 262144, invalid.Max)
 			assert.Nil(t, logger)
 		})
 	}
+}
+
+func TestNewLoggerPanicsOnNilEnv(t *testing.T) {
+	t.Parallel()
+
+	opts := options.NewTerragruntOptions()
+	opts.Telemetry.LogsExporter = "console"
+
+	require.PanicsWithValue(t, venv.ErrVenvEnvUnset, func() {
+		logger, err := telemetry.NewLogger(t.Context(), "terragrunt", "test", io.Discard, opts.Telemetry, nil)
+		require.NoError(t, err)
+		require.Nil(t, logger)
+	})
 }
 
 // TestOTLPLogsExport checks what a fake collector receives from each OTLP exporter.
@@ -235,7 +252,7 @@ func TestOTLPLogsExport(t *testing.T) {
 			opts.Telemetry.LogsExporterInsecureEndpoint = strings.HasPrefix(collector.endpoint, "http://")
 
 			l := discardLogger()
-			tlm := newTestTelemeter(t, l, opts, nil)
+			tlm := newTestTelemeter(t, l, opts, map[string]string{})
 
 			var commandSpan, unitSpan trace.SpanContext
 
@@ -350,7 +367,7 @@ func TestTelemeterShutdownFlushesLogsWhenMetricExportFails(t *testing.T) {
 	opts.Telemetry.LogsExporterInsecureEndpoint = true
 
 	l := discardLogger()
-	tlm := newTestTelemeter(t, l, opts, nil)
+	tlm := newTestTelemeter(t, l, opts, map[string]string{})
 
 	tlm.Count(t.Context(), "test_metric", 1)
 	l.Infof("record before shutdown")
@@ -378,7 +395,7 @@ func TestTelemeterShutdownFlushesLogsWhenTraceExportHangs(t *testing.T) {
 	opts.Telemetry.LogsExporterInsecureEndpoint = true
 
 	l := discardLogger()
-	tlm := newTestTelemeter(t, l, opts, nil)
+	tlm := newTestTelemeter(t, l, opts, map[string]string{})
 
 	require.NoError(t, tlm.Collect(t.Context(), l, "test_span", nil, func(_ context.Context, childL log.Logger) error {
 		childL.Infof("record before shutdown")
@@ -405,7 +422,7 @@ func TestTelemeterShutdownReportsLogRecordsOfFailedExport(t *testing.T) {
 	l := discardLogger()
 
 	tlm, err := telemetry.NewTelemeter(
-		t.Context(), l, "terragrunt", "v0.0.0-test", failedWriter{}, opts.Telemetry, nil, true,
+		t.Context(), l, "terragrunt", "v0.0.0-test", failedWriter{}, opts.Telemetry, telemetry.WithLogs(map[string]string{}),
 	)
 	require.NoError(t, err)
 
@@ -432,7 +449,7 @@ func TestTelemeterShutdownReportsLogRecordsOfPartialSuccessWarning(t *testing.T)
 	opts.Telemetry.LogsExporterInsecureEndpoint = true
 
 	l := discardLogger()
-	tlm := newTestTelemeter(t, l, opts, nil)
+	tlm := newTestTelemeter(t, l, opts, map[string]string{})
 
 	const total = 3
 
@@ -464,7 +481,7 @@ func TestTelemeterShutdownReportsLogRecordsDroppedFromFullQueue(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), l, "terragrunt", "v0.0.0-test", writer, opts.Telemetry,
-		map[string]string{"OTEL_BLRP_MAX_QUEUE_SIZE": strconv.Itoa(queueSize)}, true,
+		telemetry.WithLogs(map[string]string{"OTEL_BLRP_MAX_QUEUE_SIZE": strconv.Itoa(queueSize)}),
 	)
 	require.NoError(t, err)
 
@@ -749,7 +766,7 @@ func newTestTelemeter(
 	t.Helper()
 
 	tlm, err := telemetry.NewTelemeter(
-		t.Context(), l, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry, env, true,
+		t.Context(), l, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry, telemetry.WithLogs(env),
 	)
 	require.NoError(t, err)
 

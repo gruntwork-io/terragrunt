@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+	tglog "github.com/gruntwork-io/terragrunt/pkg/log"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
@@ -28,6 +30,9 @@ const (
 
 	defaultLogsQueueSize = 32768
 	defaultLogsBatchSize = 2048
+
+	// The SDK allocates the whole queue at start, about 600 bytes per record.
+	maxLogsBufferSize = 262144
 )
 
 type logsExporterType string
@@ -39,7 +44,7 @@ type Logger struct {
 	hook     *otelLogHook
 }
 
-// NewLogger creates the logs collection with batch sizes from env; it returns nil when no logs exporter is set.
+// NewLogger returns the logs collection or nil without an exporter; panics with [venv.ErrVenvEnvUnset] on nil env.
 func NewLogger(
 	ctx context.Context,
 	appName, appVersion string,
@@ -47,6 +52,8 @@ func NewLogger(
 	opts *Options,
 	env map[string]string,
 ) (*Logger, error) {
+	venv.RequireEnvMap(env)
+
 	exporter, err := NewLogsExporter(ctx, writer, opts)
 	if err != nil {
 		return nil, err
@@ -104,11 +111,17 @@ func NewLogsExporter(ctx context.Context, writer io.Writer, opts *Options) (log.
 }
 
 // unconfirmedRecords returns [ErrorLogRecordsNotConfirmed] when the exporter confirmed fewer records than emitted.
-func (logger *Logger) unconfirmedRecords() error {
+func (logger *Logger) unconfirmedRecords(l tglog.Logger) error {
 	emitted := logger.hook.emitted.Load()
 	exported := logger.exporter.exported.Load()
 
-	if exported >= emitted {
+	if exported > emitted {
+		l.Debugf("The logs exporter confirmed %d records, more than the %d that Terragrunt emitted", exported, emitted)
+
+		return nil
+	}
+
+	if exported == emitted {
 		return nil
 	}
 
@@ -180,8 +193,8 @@ func sizeFromEnv(env map[string]string, name string, fallback int) (int, error) 
 	}
 
 	size, err := strconv.Atoi(value)
-	if err != nil || size < 1 {
-		return 0, &ErrorInvalidEnvVariable{Name: name, Value: value}
+	if err != nil || size < 1 || size > maxLogsBufferSize {
+		return 0, &ErrorInvalidEnvVariable{Name: name, Value: value, Max: maxLogsBufferSize}
 	}
 
 	return size, nil

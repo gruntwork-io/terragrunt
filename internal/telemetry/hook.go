@@ -76,11 +76,7 @@ func (hook *otelLogHook) Fire(entry *logrus.Entry) error {
 	e := *entry
 	e.Level = stdLogrusLevels[log.FromLogrusLevel(entry.Level)]
 	e.Message = recordBody(entry.Message)
-
-	rootSpan := hook.rootSpan.Load()
-	if rootSpan != nil && rootSpan.IsValid() && !trace.SpanContextFromContext(e.Context).IsValid() {
-		e.Context = trace.ContextWithSpanContext(context.Background(), *rootSpan)
-	}
+	e.Context = hook.recordContext(entry.Context)
 
 	hook.emitted.Add(1)
 
@@ -113,4 +109,18 @@ func (hook *otelLogHook) unbindRootSpan() {
 // recordBody returns msg without ANSI color codes and with invalid UTF-8 replaced.
 func recordBody(msg string) string {
 	return strings.ToValidUTF8(log.RemoveAllASCISeq(msg), "\uFFFD")
+}
+
+// recordContext returns ctx, or a context with the root command span when ctx has no valid span.
+func (hook *otelLogHook) recordContext(ctx context.Context) context.Context {
+	if trace.SpanContextFromContext(ctx).IsValid() {
+		return ctx
+	}
+
+	rootSpan := hook.rootSpan.Load()
+	if rootSpan == nil || !rootSpan.IsValid() {
+		return ctx
+	}
+
+	return trace.ContextWithSpanContext(context.Background(), *rootSpan)
 }
