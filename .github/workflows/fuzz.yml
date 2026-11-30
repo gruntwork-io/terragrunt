@@ -42,6 +42,8 @@ jobs:
             ${{ runner.os }}-fuzz-corpus-
 
       - name: Run Fuzz Tests
+        env:
+          FUZZ_FAILED_FILE: ${{ runner.temp }}/fuzz-failed.txt
         run: make fuzz
 
       - name: Archive Fuzz Failures
@@ -51,3 +53,10 @@ jobs:
           name: fuzz-failures
           path: |
             **/testdata/fuzz/**
+
+      - name: Notify Slack
+        if: failure() && github.event_name == 'schedule' && env.COVERAGE_SLACK_WEBHOOK_URL != ''
+        env:
+          COVERAGE_SLACK_WEBHOOK_URL: ${{ secrets.COVERAGE_SLACK_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+        run: ./.github/scripts/ci/notify-fuzz-failure.sh "$RUNNER_TEMP/fuzz-failed.txt"
