@@ -125,6 +125,10 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 `
 		computedSource = `inputs = merge(local.common, local.policy)
 `
+		autoIncludeSource = `inputs = {
+  policy = merge(dependency.iam.outputs.policy, { token = "fake-secret" })
+}
+`
 	)
 
 	literalSource := "inputs = {\n  policy = \"" + strings.Repeat("fake-policy-", 100) + "\"\n}\n"
@@ -292,7 +296,8 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 			envVars: largePolicy,
 			sources: map[string]runcfg.InputSource{
 				"policy": inputSource(
-					t, "app/terragrunt.autoinclude.hcl", unitSource, "policy", "policy = local.policy",
+					t, "app/terragrunt.autoinclude.hcl", autoIncludeSource, "policy",
+					`policy = merge(dependency.iam.outputs.policy, { token = "fake-secret" })`,
 					runcfg.SetByInputsAttribute, runcfg.InputInAutoInclude,
 				),
 			},
@@ -300,13 +305,21 @@ func TestTFVarSizeTipMessage(t *testing.T) {
 				"Input over the 32 KiB soft limit\n" +
 				" --> app/terragrunt.autoinclude.hcl:2:3\n" +
 				"  |\n" +
-				"2 |   policy = local.policy\n" +
+				"2 |   policy = ...\n" +
 				"  |   ^^^^^^ `TF_VAR_policy` would be 33 KiB.\n" +
 				"  |\n" +
 				"  = Move it to a `variables` block in the stack's `autoinclude` block, which writes it to a\n" +
 				"    variables file:\n" +
 				"\n" +
-				policyRewrite +
+				`    variables {
+      kind     = "tfvar"
+      nullable = true
+
+      inputs = {
+        policy = ...
+      }
+    }
+` +
 				"\n" + docs,
 		},
 		{
