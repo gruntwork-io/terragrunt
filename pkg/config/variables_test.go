@@ -80,6 +80,20 @@ func TestVariablesBlockInvalidInputs(t *testing.T) {
 	}
 }
 
+func TestVariablesBlockMissingInputs(t *testing.T) {
+	t.Parallel()
+
+	_, err := parseVariablesFixture(t, map[string]string{
+		config.DefaultTerragruntConfigPath: `
+variables {
+  kind = "tfvar"
+}
+`,
+	}, variablesExperimentOn)
+
+	require.ErrorContains(t, err, `The argument "inputs" is required`)
+}
+
 func TestVariablesBlockNullInputsSetNothing(t *testing.T) {
 	t.Parallel()
 

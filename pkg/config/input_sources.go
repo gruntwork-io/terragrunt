@@ -44,6 +44,10 @@ func (cfg *TerragruntConfig) recordInputSources(file *hclparse.File) error {
 		}
 
 		for _, block := range cfg.Variables {
+			if len(block.Inputs) == 0 {
+				continue
+			}
+
 			attr, err := inputsAttr(blocks[block.BlockIndex].Body)
 			if err != nil {
 				return err
@@ -115,8 +119,8 @@ func literalPairs(expr hcl.Expression) map[string]hcl.KeyValuePair {
 	return literal
 }
 
-// inputsAttr returns the inputs attribute of body. Callers pass a body whose decoded config sets inputs, so the
-// attribute is there.
+// inputsAttr returns the inputs attribute of body. Callers pass a body whose decoded config has at least one input, so
+// the attribute is there.
 func inputsAttr(body hcl.Body) (*hcl.Attribute, error) {
 	schema := &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: MetadataInputs}}}
 
