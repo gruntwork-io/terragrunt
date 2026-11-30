@@ -60,7 +60,7 @@ Provide your feedback on the [`outputs-block` GitHub discussion](https://github.
 
 To transition the `outputs-block` feature to a stable release, the following must be addressed:
 
-- [x] An `output` block accepts an optional `type`. Terragrunt converts the mock value and the value in state to it, and reports a value that does not convert.
-- [x] An `output` block accepts its own `mock_strategy` block, which overrides the `mock_strategy` block of `outputs` for that output.
-- [x] A `dependency` block that points at a stack reads the `outputs` block of each unit the stack generates.
-- [x] `terragrunt hcl validate --outputs` reports a `mock_outputs` key that the dependency does not declare.
+- [x] Decide whether a `type` attribute on `output` blocks adds value over the types the module declares.
+- [x] Decide whether `mock_strategy` is also allowed inside individual `output` blocks.
+- [x] Support `outputs` blocks on the units of a stack that a `dependency` block points at.
+- [x] Decide how a `mock_outputs` key that the dependency does not declare is reported.
