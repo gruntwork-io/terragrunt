@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -845,6 +846,108 @@ inputs = {
 	assert.Equal(t, "absent", cfg.Inputs["vpc_id"])
 }
 
+func TestDependencyReadsStateOfAnOutputsBlockWithAMergeStrategyAndNoMockValues(t *testing.T) {
+	t.Parallel()
+
+	const vpcConfig = `
+outputs {
+  mock_strategy {
+    merge_with_state = "shallow"
+  }
+
+  output "vpc_id" {}
+}
+`
+
+	cfg, err := resolveDependent(t, &dependentRun{
+		vpcConfig: vpcConfig,
+		vpcState:  vpcStateWithOnlyVPCID,
+		command:   "plan",
+		inputs: `
+inputs = {
+  vpc_id = dependency.vpc.outputs.vpc_id
+}
+`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "vpc-real", cfg.Inputs["vpc_id"])
+}
+
+func TestDependencyMergeStrategyMatrix(t *testing.T) {
+	t.Parallel()
+
+	const outputsBlock = `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+    %s
+  }
+
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+
+  output "cfg" {
+    mock_value = { old = "mock-old", new = "mock-new" }
+    %s
+  }
+}
+`
+
+	const state = `{"cfg": {"sensitive": false, "type": ["object", {"old": "string"}], "value": {"old": "real"}}}`
+
+	const inputs = `
+inputs = {
+  vpc_id  = dependency.%[1]s.vpc_id
+  cfg_old = dependency.%[1]s.cfg.old
+  cfg_new = try(dependency.%[1]s.cfg.new, "absent")
+}
+`
+
+	strategies := []string{"", "no_merge", "shallow", "deep_map_only"}
+	targets := []string{"unit", "shallow include", "deep include", "stack unit"}
+
+	for _, target := range targets {
+		for _, dependent := range strategies {
+			for _, level := range strategies {
+				for _, output := range strategies {
+					name := fmt.Sprintf("%s/dependent=%s/outputs=%s/output=%s", target, dependent, level, output)
+
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+
+						block := fmt.Sprintf(outputsBlock, mergeAttribute(level), outputMergeStrategy(output))
+						cfg, err := resolveMergeStrategyTarget(t, target, block, state, mergeAttributeOf(
+							"mock_outputs_merge_strategy_with_state",
+							dependent,
+						), inputs)
+
+						idStrategy := cmp.Or(dependent, level, "no_merge")
+						if idStrategy == "no_merge" {
+							var missingErr config.DeclaredOutputMissingError
+
+							require.ErrorAs(t, err, &missingErr)
+							assert.Equal(t, "vpc_id", missingErr.Output)
+
+							return
+						}
+
+						expectedNew := "absent"
+						if cmp.Or(dependent, output, level, "no_merge") == "deep_map_only" {
+							expectedNew = "mock-new"
+						}
+
+						require.NoError(t, err)
+						assert.Equal(t, "vpc-mock", cfg.Inputs["vpc_id"])
+						assert.Equal(t, "real", cfg.Inputs["cfg_old"])
+						assert.Equal(t, expectedNew, cfg.Inputs["cfg_new"])
+					})
+				}
+			}
+		}
+	}
+}
+
 // dependentRun is a unit app that reads the unit vpc through a dependency block.
 type dependentRun struct {
 	files          map[string]string
@@ -912,5 +1015,84 @@ func expectSecretInputs(vpcID, secret string) func(t *testing.T, cfg *config.Ter
 		require.NoError(t, err)
 		assert.Equal(t, vpcID, cfg.Inputs["vpc_id"])
 		assert.Equal(t, secret, cfg.Inputs["secret"])
+	}
+}
+
+// mergeAttribute returns the merge_with_state attribute for strategy, empty when strategy is empty.
+func mergeAttribute(strategy string) string {
+	return mergeAttributeOf("merge_with_state", strategy)
+}
+
+// mergeAttributeOf returns the attribute named name set to strategy, empty when strategy is empty.
+func mergeAttributeOf(name, strategy string) string {
+	if strategy == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("%s = %q", name, strategy)
+}
+
+// outputMergeStrategy returns a mock_strategy block with merge_with_state set to strategy, empty when it is empty.
+func outputMergeStrategy(strategy string) string {
+	if strategy == "" {
+		return ""
+	}
+
+	return "mock_strategy {\n      " + mergeAttribute(strategy) + "\n    }"
+}
+
+// resolveMergeStrategyTarget resolves a dependent of the outputs block in block, placed as target says, with state.
+func resolveMergeStrategyTarget(
+	t *testing.T,
+	target, block, state, dependencyBody, inputs string,
+) (*config.TerragruntConfig, error) {
+	t.Helper()
+
+	const rootInclude = `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "%s"
+}
+`
+
+	switch target {
+	case "stack unit":
+		return resolveStackDependent(t, &stackDependentRun{
+			files: map[string]string{
+				"stack/" + config.DefaultStackFile:           stackOfVPC,
+				"stack/.terragrunt-stack/vpc/terragrunt.hcl": block,
+				"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+			},
+			state: map[string]string{"stack/.terragrunt-stack/vpc": state},
+			appConfig: "dependency \"stack\" {\n  config_path = \"../stack\"\n  " + dependencyBody + "\n}\n" +
+				fmt.Sprintf(inputs, "stack.outputs.vpc"),
+			command: "plan",
+		})
+	case "shallow include":
+		return resolveDependent(t, &dependentRun{
+			files:          map[string]string{"root.hcl": block},
+			vpcConfig:      fmt.Sprintf(rootInclude, "shallow"),
+			vpcState:       state,
+			dependencyBody: dependencyBody,
+			inputs:         fmt.Sprintf(inputs, "vpc.outputs"),
+			command:        "plan",
+		})
+	case "deep include":
+		return resolveDependent(t, &dependentRun{
+			files:          map[string]string{"root.hcl": block},
+			vpcConfig:      fmt.Sprintf(rootInclude, "deep") + "\noutputs {}\n",
+			vpcState:       state,
+			dependencyBody: dependencyBody,
+			inputs:         fmt.Sprintf(inputs, "vpc.outputs"),
+			command:        "plan",
+		})
+	default:
+		return resolveDependent(t, &dependentRun{
+			vpcConfig:      block,
+			vpcState:       state,
+			dependencyBody: dependencyBody,
+			inputs:         fmt.Sprintf(inputs, "vpc.outputs"),
+			command:        "plan",
+		})
 	}
 }

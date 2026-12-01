@@ -1796,6 +1796,95 @@ inputs = {
 	assert.Equal(t, "found", cfg.Inputs["id"])
 }
 
+func TestDependencyOnStackIgnoresDisabledComponents(t *testing.T) {
+	t.Parallel()
+
+	const subnetOutputs = `
+outputs {
+  output "id" {
+    mock_value = "subnet-mock"
+  }
+}
+`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+  %s
+
+  mock_outputs = {
+    db     = { db_id = "db-mock" }
+    legacy = { id = "legacy-mock" }
+  }
+}
+
+inputs = {
+  legacy = try(dependency.stack.outputs.legacy.id, "absent")
+}
+`
+
+	db := "unit \"db\" {\n  source = \"../units/db\"\n  path   = \"db\"\n}\n"
+
+	testCases := []struct {
+		files          map[string]string
+		name           string
+		dependencyBody string
+		legacy         string
+	}{
+		{
+			name: "a disabled unit with an outputs block",
+			files: map[string]string{
+				"stack/" + config.DefaultStackFile: db +
+					"unit \"vpc\" {\n  source  = \"../units/vpc\"\n  path    = \"vpc\"\n  enabled = false\n}\n",
+				"stack/.terragrunt-stack/vpc/terragrunt.hcl": outputsBlockConfig,
+				"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+			},
+			legacy: "legacy-mock",
+		},
+		{
+			name: "a disabled nested stack with a unit with an outputs block",
+			files: map[string]string{
+				"stack/" + config.DefaultStackFile: db +
+					"stack \"net\" {\n  source  = \"../stacks/net\"\n  path    = \"net\"\n  enabled = false\n}\n",
+				"stack/.terragrunt-stack/net/" + config.DefaultStackFile:              "unit \"subnet\" {\n  source = \"../units/subnet\"\n  path   = \"subnet\"\n}\n",
+				"stack/.terragrunt-stack/net/.terragrunt-stack/subnet/terragrunt.hcl": subnetOutputs,
+				"stack/.terragrunt-stack/net/.terragrunt-stack/subnet/main.tf":        `output "id" { value = "real" }`,
+			},
+			legacy: "legacy-mock",
+		},
+		{
+			name: "a disabled dependency on a stack with an outputs block",
+			files: map[string]string{
+				"stack/" + config.DefaultStackFile:           db + stackOfVPC,
+				"stack/.terragrunt-stack/vpc/terragrunt.hcl": outputsBlockConfig,
+				"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
+			},
+			dependencyBody: "enabled = false",
+			legacy:         "legacy-mock",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]string{
+				"stack/.terragrunt-stack/db/terragrunt.hcl": ``,
+				"stack/.terragrunt-stack/db/main.tf":        `output "db_id" { value = "db-real" }`,
+			}
+			maps.Copy(files, tc.files)
+
+			cfg, err := resolveStackDependent(t, &stackDependentRun{
+				files:     files,
+				appConfig: strings.Replace(appConfig, "%s", tc.dependencyBody, 1),
+				command:   "plan",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.legacy, cfg.Inputs["legacy"])
+		})
+	}
+}
+
 func TestDependencyOnStackGivesNoMockToAUnitWithoutOutputsBlockForACommandItsMocksExclude(t *testing.T) {
 	t.Parallel()
 
