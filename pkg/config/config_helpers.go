@@ -145,6 +145,12 @@ const (
 	// FuncNameBase64GzipCompat names the `base64gzip_compat` function, which reproduces the `base64gzip` output of
 	// Terragrunt v1.1.3 and earlier.
 	FuncNameBase64GzipCompat = "base64gzip_compat"
+	// FuncNameToSlash names the `to_slash` function, which replaces each path separator of the operating system with
+	// a forward slash.
+	FuncNameToSlash = "to_slash"
+	// FuncNameFromSlash names the `from_slash` function, which replaces each forward slash with the path separator of
+	// the operating system.
+	FuncNameFromSlash = "from_slash"
 )
 
 // TerraformCommandsNeedLocking is a list of terraform commands that accept -lock-timeout
@@ -330,6 +336,8 @@ var sharedFunctions = sync.OnceValue(func() *hcl.EvalContext {
 		),
 		FuncNameGetDefaultRetryableErrors: wrapStaticValueToStringSliceAsFuncImpl(retry.DefaultRetryableErrors),
 		FuncNameConstraintCheck:           wrapStringSliceToBoolAsFuncImpl(ConstraintCheck),
+		FuncNameToSlash:                   slashFunc(filepath.ToSlash),
+		FuncNameFromSlash:                 slashFunc(filepath.FromSlash),
 	}
 
 	return evalCtx
@@ -582,6 +590,9 @@ func terragruntFunctions(
 		})
 	}
 
+	b.requireSlashFns(FuncNameToSlash)
+	b.requireSlashFns(FuncNameFromSlash)
+
 	if _, ok := b.functions[FuncNameGetWorkingDir]; ok && pctx.stubWorkingDirFunc {
 		b.functions[FuncNameGetWorkingDir] = wrapVoidToEmptyStringAsFuncImpl()
 	}
@@ -633,6 +644,38 @@ func (b *functionBinder) voidToStrings(
 	if b.calls.Calls(name) {
 		b.functions[name] = wrapVoidToStringSliceAsFuncImpl(b.ctx, b.l, b.v, b.pctx, toWrap)
 	}
+}
+
+// requireSlashFns binds name, a function of [sharedFunctions], to one whose calls return
+// [SlashFnsRequiresExperimentError] while the experiment of the function is disabled.
+func (b *functionBinder) requireSlashFns(name string) {
+	if !b.calls.Calls(name) || b.pctx.Experiments.Evaluate(experiment.SlashFns) {
+		return
+	}
+
+	err := SlashFnsRequiresExperimentError{Func: name, ConfigPath: b.pctx.TerragruntConfigPath}
+
+	b.functions[name] = function.New(&function.Spec{
+		Params: slashParams,
+		Type:   function.StaticReturnType(cty.String),
+		Impl: func(_ []cty.Value, _ cty.Type) (cty.Value, error) {
+			return cty.UnknownVal(cty.String), err
+		},
+	})
+}
+
+// slashParams are the parameters of the functions [slashFunc] returns.
+var slashParams = []function.Parameter{{Name: "path", Type: cty.String}}
+
+// slashFunc returns a function that takes a path and returns convert(path).
+func slashFunc(convert func(path string) string) function.Function {
+	return function.New(&function.Spec{
+		Params: slashParams,
+		Type:   function.StaticReturnType(cty.String),
+		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			return cty.StringVal(convert(args[0].AsString())), nil
+		},
+	})
 }
 
 // Return the OS platform
