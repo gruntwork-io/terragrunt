@@ -301,7 +301,7 @@ func TestDecodeValidationJSON(t *testing.T) {
 	_, diags = decls.Resolve(valuesblock.SuppliedByAttributes(supplied, nil, hcl.Range{}), reading)
 	assertDiags(t, []wantDiag{{
 		summary: `Invalid value "name"`,
-		detail:  "Too long.\n\nThis was checked by the validation rule at ./test.hcl.json:6,23-24.",
+		detail:  "Too long." + checkedBy("./test.hcl.json:6,23-24"),
 	}}, diags)
 }
 
@@ -332,9 +332,8 @@ func TestResolveValidation(t *testing.T) {
 }`,
 			diags: []wantDiag{{
 				summary: `Invalid value "port" for unit "app"`,
-				detail: "The port must be between 1 and 65535.\n\n" +
-					"This was checked by the validation rule at ./test.hcl:20,5-15.",
-				line: 3,
+				detail:  "The port must be between 1 and 65535." + checkedBy("./test.hcl:20,5-15"),
+				line:    3,
 			}},
 			want: cty.ObjectVal(map[string]cty.Value{
 				"name":  cty.StringVal("api"),
@@ -348,15 +347,13 @@ func TestResolveValidation(t *testing.T) {
 			diags: []wantDiag{
 				{
 					summary: `Invalid value "name" for unit "app"`,
-					detail: "The name must be at most 8 characters, not 12.\n\n" +
-						"This was checked by the validation rule at ./test.hcl:5,5-15.",
-					line: 1,
+					detail:  "The name must be at most 8 characters, not 12." + checkedBy("./test.hcl:5,5-15"),
+					line:    1,
 				},
 				{
 					summary: `Invalid value "name" for unit "app"`,
-					detail: "The name must be lowercase letters and dashes.\n\n" +
-						"This was checked by the validation rule at ./test.hcl:10,5-15.",
-					line: 1,
+					detail:  "The name must be lowercase letters and dashes." + checkedBy("./test.hcl:10,5-15"),
+					line:    1,
 				},
 			},
 			want: cty.ObjectVal(map[string]cty.Value{
@@ -409,8 +406,8 @@ func TestResolveValidation(t *testing.T) {
 			diags: []wantDiag{{
 				summary: `Invalid value "owner" for unit "app"`,
 				detail: "The condition failed to evaluate: Invalid function argument: Invalid value for \"value\" " +
-					"parameter: argument must not be null.\n\n" +
-					"This was checked by the validation rule at ./test.hcl:30,5-15.",
+					"parameter: argument must not be null." +
+					checkedBy("./test.hcl:30,5-15"),
 				line: 1,
 			}},
 			want: cty.ObjectVal(map[string]cty.Value{
@@ -449,8 +446,8 @@ func TestResolveValidationSanitizesErrorMessage(t *testing.T) {
 	_, diags := decls.Resolve(supplyExpr(t, `{ name = "web\u001b[2J" }`), generating)
 	assertDiags(t, []wantDiag{{
 		summary: `Invalid value "name" for unit "app"`,
-		detail: "Use \"api\",�]0;title� not web�[2J.\n\n" +
-			"This was checked by the validation rule at ./test.hcl:3,5-15.",
+		detail: "Use \"api\",�]0;title� not web�[2J." +
+			checkedBy("./test.hcl:3,5-15"),
 		line: 1,
 	}}, diags)
 }
@@ -472,7 +469,7 @@ func TestResolveValidationReadsMarkedValues(t *testing.T) {
 	_, diags := decls.Resolve(valuesblock.SuppliedByAttributes(supplied, nil, hcl.Range{}), reading)
 	assertDiags(t, []wantDiag{{
 		summary: `Invalid value "name"`,
-		detail:  "Not web.\n\nThis was checked by the validation rule at ./test.hcl:3,5-15.",
+		detail:  "Not web." + checkedBy("./test.hcl:3,5-15"),
 	}}, diags)
 }
 
@@ -500,12 +497,12 @@ func TestResolveValidationShowsRulePath(t *testing.T) {
 		{
 			name:      "inside the base directory",
 			component: valuesblock.Component{Kind: valuesblock.KindUnit, BaseDir: "/repo"},
-			want:      "./units/app/terragrunt.hcl:3,5-15",
+			want:      filepath.FromSlash("./units/app/terragrunt.hcl") + ":3,5-15",
 		},
 		{
 			name:      "outside the base directory",
 			component: valuesblock.Component{Kind: valuesblock.KindUnit, BaseDir: "/repo/live"},
-			want:      "../units/app/terragrunt.hcl:3,5-15",
+			want:      filepath.FromSlash("../units/app/terragrunt.hcl") + ":3,5-15",
 		},
 		{
 			name:      "absolute paths shown",
@@ -551,7 +548,7 @@ func TestResolveValidationCallsBase64Decode(t *testing.T) {
 			supply: `{ token = "bm8=" }`,
 			want: []wantDiag{{
 				summary: `Invalid value "token" for unit "app"`,
-				detail:  "The token must encode ok.\n\nThis was checked by the validation rule at ./test.hcl:3,5-15.",
+				detail:  "The token must encode ok." + checkedBy("./test.hcl:3,5-15"),
 				line:    1,
 			}},
 		},
@@ -561,8 +558,8 @@ func TestResolveValidationCallsBase64Decode(t *testing.T) {
 			want: []wantDiag{{
 				summary: `Invalid value "token" for unit "app"`,
 				detail: "The condition failed to evaluate: Error in function call: Call to function \"base64decode\" " +
-					"failed: the result of decoding the provided string is not valid UTF-8.\n\n" +
-					"This was checked by the validation rule at ./test.hcl:3,5-15.",
+					"failed: the result of decoding the provided string is not valid UTF-8." +
+					checkedBy("./test.hcl:3,5-15"),
 				line: 1,
 			}},
 		},
@@ -627,4 +624,10 @@ func unknownInValidation(t *testing.T, name string) bool {
 	return slices.ContainsFunc(diags, func(diag *hcl.Diagnostic) bool {
 		return diag.Summary == "Call to unknown function"
 	})
+}
+
+// checkedBy returns the sentence that ends the detail of a failed validation, naming the rule at pos. The path in
+// pos is relative and slash-separated, as in ./test.hcl:3,5-15.
+func checkedBy(pos string) string {
+	return "\n\nThis was checked by the validation rule at " + filepath.FromSlash(pos) + "."
 }

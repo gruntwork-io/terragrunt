@@ -75,7 +75,7 @@ func (d *Declaration) decodeValidation(block *hcl.Block) (Validation, hcl.Diagno
 	diags = append(diags, d.foreignReferences(rule.Condition)...)
 	diags = append(diags, d.foreignReferences(rule.ErrorMessage)...)
 
-	if !slices.ContainsFunc(rule.Condition.Variables(), d.readBy) {
+	if !slices.ContainsFunc(rule.Condition.Variables(), d.isReadBy) {
 		diags = append(diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError,
 			Summary:  "Invalid validation condition",
@@ -100,7 +100,7 @@ func (d *Declaration) foreignReferences(expr hcl.Expression) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	for _, traversal := range expr.Variables() {
-		if d.readBy(traversal) {
+		if d.isReadBy(traversal) {
 			continue
 		}
 
@@ -119,8 +119,8 @@ func (d *Declaration) foreignReferences(expr hcl.Expression) hcl.Diagnostics {
 	return diags
 }
 
-// readBy reports whether traversal reads the value of d, as values.<name> or values["<name>"].
-func (d *Declaration) readBy(traversal hcl.Traversal) bool {
+// isReadBy reports whether traversal reads the value of d, as values.<name> or values["<name>"].
+func (d *Declaration) isReadBy(traversal hcl.Traversal) bool {
 	if traversal.RootName() != valuesVariable || len(traversal) < 2 {
 		return false
 	}

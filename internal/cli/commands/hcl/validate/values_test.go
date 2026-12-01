@@ -554,7 +554,7 @@ func TestRunValidateReportsFailedValidationAtValuesFile(t *testing.T) {
 
 	diag := requireOnlyDiagnosticAt(t, result, `Invalid value "region"`, "app/terragrunt.values.hcl", 1)
 	assert.Equal(t, "The region must be in the EU.\n\n"+
-		"This was checked by the validation rule at ./app/terragrunt.hcl:3,5-15.", diag.Detail)
+		"This was checked by the validation rule at "+filepath.FromSlash("./app/terragrunt.hcl")+":3,5-15.", diag.Detail)
 }
 
 // requireOnlyDiagnosticAt requires that result has one diagnostic, with summary, starting at line of file.

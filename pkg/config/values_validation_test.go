@@ -68,7 +68,8 @@ func TestGenerateStackFileReportsFailedValidationAtValue(t *testing.T) {
 	diag := singleDiagnostic(t, err)
 	assert.Equal(t, `Invalid value "name" for unit "validated"`, diag.Summary)
 	assert.Equal(t, "The name must be lowercase letters and dashes, not Payments.\n\n"+
-		"This was checked by the validation rule at ./.terragrunt-stack/validated/terragrunt.hcl:5,5-15.", diag.Detail)
+		"This was checked by the validation rule at "+filepath.FromSlash("./.terragrunt-stack/validated/terragrunt.hcl")+
+		":5,5-15.", diag.Detail)
 	assert.Equal(t, valuesStackPath, diag.Subject.Filename)
 	assert.Equal(t, 6, diag.Subject.Start.Line)
 
@@ -114,7 +115,7 @@ func TestParseConfigReportsFailedValidationAtValuesFile(t *testing.T) {
 	require.Len(t, diags, 1)
 	assert.Equal(t, `Invalid value "instance_count"`, diags[0].Summary)
 	assert.Equal(t, "The instance count must be positive.\n\n"+
-		"This was checked by the validation rule at ./terragrunt.hcl:15,5-15.", diags[0].Detail)
+		"This was checked by the validation rule at "+filepath.FromSlash("./terragrunt.hcl")+":15,5-15.", diags[0].Detail)
 	assert.Equal(t, valuesPath, diags[0].Subject.Filename)
 	assert.Equal(t, 2, diags[0].Subject.Start.Line)
 }
