@@ -61,6 +61,16 @@ func TestDependencyFetchOutputFromStateIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "dependency-fetch-output-from-state must be enabled by default")
 }
 
+func TestSlowTaskReportingIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.SlowTaskReporting)
+	require.NotNil(t, got, "slow-task-reporting must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "slow-task-reporting must be completed")
+	assert.True(t, got.Evaluate(), "slow-task-reporting must be enabled by default")
+}
+
 func TestAzureBackendIsCompleted(t *testing.T) {
 	t.Parallel()
 

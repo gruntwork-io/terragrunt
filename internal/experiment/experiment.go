@@ -43,7 +43,9 @@ const (
 	// It is enabled by default and is opted out of with
 	// --no-dependency-fetch-output-from-state.
 	DependencyFetchOutputFromState = "dependency-fetch-output-from-state"
-	// SlowTaskReporting enables progress spinners and completion logs for long-running operations.
+	// SlowTaskReporting names the now-stable progress reporting for slow
+	// operations: a progress line on terminals and log lines elsewhere. It is
+	// enabled by default and the flag is retained only for backwards compatibility.
 	SlowTaskReporting = "slow-task-reporting"
 	// DAGQueueDisplay is the experiment that shows the run queue as a DAG tree
 	// with dependency hierarchy instead of a flat list.
@@ -216,7 +218,8 @@ func NewExperiments() Experiments {
 			Status: StatusCompleted,
 		},
 		{
-			Name: SlowTaskReporting,
+			Name:   SlowTaskReporting,
+			Status: StatusCompleted,
 		},
 		{
 			Name:   DAGQueueDisplay,

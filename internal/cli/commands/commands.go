@@ -267,8 +267,8 @@ func WrapWithTelemetry(
 	}
 }
 
-// RunAction wires up cancellation and run-scoped caches, then invokes action
-// with the resulting context.
+// RunAction wires up cancellation, run-scoped caches, and the reporter for slow
+// operations, then invokes action with the resulting context.
 func RunAction(
 	ctx context.Context,
 	cliCtx *clihelper.Context,
@@ -289,13 +289,11 @@ func RunAction(
 	// output fetches, and the run.
 	actionCtx := externalcmd.ContextWithResponseCache(cache.ContextWithCache(ctx))
 
-	if opts.Experiments.Evaluate(experiment.SlowTaskReporting) {
-		reporter := newProgressReporter(l, opts, v)
-		actionCtx = spinner.ContextWithReporter(actionCtx, reporter)
+	reporter := newProgressReporter(l, opts, v)
+	actionCtx = spinner.ContextWithReporter(actionCtx, reporter)
 
-		if reporter.Animated() {
-			defer guardTerminal(l, v, reporter)()
-		}
+	if reporter.Animated() {
+		defer guardTerminal(l, v, reporter)()
 	}
 
 	// Run command action
