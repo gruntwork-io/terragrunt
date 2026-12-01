@@ -321,6 +321,16 @@ func TestValidateExperiments(t *testing.T) {
 	}
 }
 
+func TestVariablesBlockIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.VariablesBlock)
+	require.NotNil(t, got, "variables-block experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "variables-block must be completed")
+	assert.True(t, got.Evaluate(), "variables-block must be enabled by default")
+}
+
 func TestOutputsBlockIsOngoing(t *testing.T) {
 	t.Parallel()
 

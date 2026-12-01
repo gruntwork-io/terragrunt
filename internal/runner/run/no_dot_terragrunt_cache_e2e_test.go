@@ -397,7 +397,6 @@ func TestRunNoDotTerragruntCacheInitKeepsFileOfUnusedKindWhenConfigIsElsewhere(t
 	}
 
 	opts := newAutoInitConfigElsewhereOpts(t, s)
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	require.NoError(t, run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()))
 

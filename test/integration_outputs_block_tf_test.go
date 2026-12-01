@@ -77,7 +77,7 @@ func TestTFOutputsBlockDeclaredMocksReachVariablesBlock(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --experiment outputs-block --experiment variables-block --non-interactive --working-dir "+
+		"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+
 			filepath.Join(rootPath, "app"),
 	)
 	require.NoError(t, err)
