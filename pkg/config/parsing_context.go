@@ -257,8 +257,8 @@ type RunSettings struct {
 	// NoCAS stops sources resolving through the content addressable store.
 	NoCAS bool
 
-	// CASOffline stops CAS contacting a Git remote. Git sources are answered from the local store and the
-	// persisted probe cache or fail.
+	// CASOffline stops CAS contacting a remote. Every source is answered from the local store and the
+	// persisted probe cache or fails.
 	CASOffline bool
 
 	// CASRefresh makes CAS ignore its persisted probe cache.

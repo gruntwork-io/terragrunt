@@ -262,9 +262,8 @@ type TerragruntOptions struct {
 	NoStackValidate bool
 	// NoCAS disables the CAS feature even when the experiment is enabled.
 	NoCAS bool
-	// CASOffline forbids CAS from contacting a Git remote; Git sources are
-	// answered from the local store and the persisted probe cache or fail.
-	// Other sources CAS handles, such as HTTP or S3, still reach their remote.
+	// CASOffline forbids CAS from contacting a remote; every source is
+	// answered from the local store and the persisted probe cache or fails.
 	CASOffline bool
 	// CASRefresh makes CAS ignore its persisted probe cache for this run.
 	CASRefresh bool
