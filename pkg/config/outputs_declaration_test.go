@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -948,6 +949,93 @@ inputs = {
 	}
 }
 
+func TestDependencyReadsOutputStrategiesLayeredThroughIncludes(t *testing.T) {
+	t.Parallel()
+
+	validateOnly := &matrixStrategy{allowed: []string{"validate"}}
+	planOnly := &matrixStrategy{allowed: []string{"plan"}}
+	deepMerge := &matrixStrategy{merge: "deep_map_only"}
+
+	rootOutputs := []*matrixStrategy{
+		nil,
+		validateOnly,
+		deepMerge,
+		{allowed: []string{"validate", "plan"}, merge: "deep_map_only"},
+	}
+	rootLevels := []*matrixStrategy{
+		nil,
+		validateOnly,
+		{allowed: []string{"validate", "plan"}},
+		{merge: "shallow"},
+	}
+	unitBlocks := map[string]*matrixBlock{
+		"no outputs block":                    nil,
+		"an empty outputs block":              {},
+		"an outputs-level strategy":           {level: deepMerge},
+		"cfg again without a strategy":        {outputs: []matrixOutput{unitCfg(nil)}},
+		"cfg again with allowed_commands":     {outputs: []matrixOutput{unitCfg(planOnly)}},
+		"cfg again with merge_with_state":     {outputs: []matrixOutput{unitCfg(&matrixStrategy{merge: "no_merge"})}},
+		"vpc_id again with the outputs level": {level: deepMerge, outputs: []matrixOutput{{name: "vpc_id", old: "unit-vpc"}}},
+	}
+	modes := []string{"shallow", "deep", "no_merge", "autoinclude"}
+
+	for _, mode := range modes {
+		for unitName, unit := range unitBlocks {
+			for l, rootLevel := range rootLevels {
+				for o, rootOutput := range rootOutputs {
+					root := &matrixBlock{
+						level: rootLevel,
+						outputs: []matrixOutput{
+							{name: "vpc_id", old: "vpc-mock"},
+							{name: "cfg", old: "root-old", new: "root-new", strategy: rootOutput},
+						},
+					}
+					effective := mergeMatrixBlocks(mode, root, unit)
+
+					for _, applied := range []bool{false, true} {
+						name := fmt.Sprintf("%s/unit with %s/root level %d/root cfg %d/applied=%t", mode, unitName, l, o, applied)
+
+						t.Run(name, func(t *testing.T) {
+							t.Parallel()
+
+							run := dependentRun{
+								files:   map[string]string{},
+								command: "plan",
+								inputs: `
+inputs = {
+  vpc_id  = try(dependency.vpc.outputs.vpc_id, "absent")
+  cfg_old = try(dependency.vpc.outputs.cfg.old, "absent")
+  cfg_new = try(dependency.vpc.outputs.cfg.new, "absent")
+}
+`,
+							}
+
+							if applied {
+								run.vpcState = `{"cfg": {"sensitive": false, "type": ["object", {"old": "string"}], "value": {"old": "real"}}}`
+							}
+
+							switch mode {
+							case "autoinclude":
+								run.vpcConfig = unit.hcl()
+								run.files["vpc/"+config.DefaultAutoIncludeFile] = root.hcl()
+							default:
+								run.files["root.hcl"] = root.hcl()
+								run.vpcConfig = fmt.Sprintf(
+									"include \"root\" {\n  path           = find_in_parent_folders(\"root.hcl\")\n  merge_strategy = %q\n}\n",
+									mode,
+								) + unit.hcl()
+							}
+
+							cfg, err := resolveDependent(t, &run)
+							effective.expect(t, applied, cfg, err)
+						})
+					}
+				}
+			}
+		}
+	}
+}
+
 // dependentRun is a unit app that reads the unit vpc through a dependency block.
 type dependentRun struct {
 	files          map[string]string
@@ -1095,4 +1183,195 @@ include "root" {
 			command:        "plan",
 		})
 	}
+}
+
+// matrixStrategy is a mock_strategy block of the layering matrix, with nil commands and an empty merge for unset.
+type matrixStrategy struct {
+	merge   string
+	allowed []string
+}
+
+// matrixOutput is an output block of the layering matrix.
+type matrixOutput struct {
+	strategy *matrixStrategy
+	name     string
+	old      string
+	new      string
+}
+
+// matrixBlock is an outputs block of the layering matrix.
+type matrixBlock struct {
+	level   *matrixStrategy
+	outputs []matrixOutput
+}
+
+// unitCfg returns the cfg output that a unit declares again, with strategy.
+func unitCfg(strategy *matrixStrategy) matrixOutput {
+	return matrixOutput{name: "cfg", old: "unit-old", new: "unit-new", strategy: strategy}
+}
+
+// hcl returns b as an outputs block, empty for a nil block.
+func (b *matrixBlock) hcl() string {
+	if b == nil {
+		return ""
+	}
+
+	var out strings.Builder
+
+	out.WriteString("\noutputs {\n" + b.level.hcl("  "))
+
+	for _, output := range b.outputs {
+		mock := fmt.Sprintf("%q", output.old)
+		if output.new != "" {
+			mock = fmt.Sprintf("{ old = %q, new = %q }", output.old, output.new)
+		}
+
+		fmt.Fprintf(&out, "  output %q {\n    mock_value = %s\n%s  }\n", output.name, mock, output.strategy.hcl("    "))
+	}
+
+	out.WriteString("}\n")
+
+	return out.String()
+}
+
+// hcl returns s as a mock_strategy block indented by indent, empty for a nil strategy.
+func (s *matrixStrategy) hcl(indent string) string {
+	if s == nil {
+		return ""
+	}
+
+	var out strings.Builder
+
+	out.WriteString(indent + "mock_strategy {\n")
+
+	if s.allowed != nil {
+		quoted := make([]string, 0, len(s.allowed))
+		for _, command := range s.allowed {
+			quoted = append(quoted, fmt.Sprintf("%q", command))
+		}
+
+		out.WriteString(indent + "  allowed_commands = [" + strings.Join(quoted, ", ") + "]\n")
+	}
+
+	if s.merge != "" {
+		fmt.Fprintf(&out, "%s  merge_with_state = %q\n", indent, s.merge)
+	}
+
+	out.WriteString(indent + "}\n")
+
+	return out.String()
+}
+
+// mergeMatrixBlocks returns the outputs block the unit gets from root and unit, as the docs give the include rules.
+func mergeMatrixBlocks(mode string, root, unit *matrixBlock) *matrixBlock {
+	switch mode {
+	case "no_merge":
+		return unit
+	case "autoinclude":
+		return root
+	case "shallow":
+		return cmp.Or(unit, root)
+	}
+
+	if unit == nil {
+		return root
+	}
+
+	merged := &matrixBlock{level: mergeMatrixStrategies(root.level, unit.level), outputs: slices.Clone(root.outputs)}
+
+	for _, output := range unit.outputs {
+		i := slices.IndexFunc(merged.outputs, func(declared matrixOutput) bool { return declared.name == output.name })
+		if i >= 0 {
+			merged.outputs[i] = output
+
+			continue
+		}
+
+		merged.outputs = append(merged.outputs, output)
+	}
+
+	return merged
+}
+
+// mergeMatrixStrategies returns the attributes of over, and of base where over leaves them unset.
+func mergeMatrixStrategies(base, over *matrixStrategy) *matrixStrategy {
+	if base == nil || over == nil {
+		return cmp.Or(over, base)
+	}
+
+	allowed := over.allowed
+	if allowed == nil {
+		allowed = base.allowed
+	}
+
+	return &matrixStrategy{allowed: allowed, merge: cmp.Or(over.merge, base.merge)}
+}
+
+// expect checks what a plan of a dependent of b reads, with only cfg in state when applied.
+func (b *matrixBlock) expect(t *testing.T, applied bool, cfg *config.TerragruntConfig, err error) {
+	t.Helper()
+
+	expected := map[string]string{"vpc_id": "absent", "cfg_old": "absent", "cfg_new": "absent"}
+	mocked := false
+
+	if applied {
+		expected["cfg_old"] = "real"
+	}
+
+	for _, output := range b.declared() {
+		strategy := mergeMatrixStrategies(b.level, output.strategy)
+		allowed := strategy == nil || strategy.allowed == nil || slices.Contains(strategy.allowed, "plan")
+		merge := "no_merge"
+
+		if strategy != nil {
+			merge = cmp.Or(strategy.merge, "no_merge")
+		}
+
+		mocked = mocked || allowed
+
+		switch {
+		case !applied && allowed && output.name == "cfg":
+			expected["cfg_old"], expected["cfg_new"] = output.old, output.new
+		case !applied && allowed:
+			expected[output.name] = output.old
+		case applied && output.name == "vpc_id" && (!allowed || merge == "no_merge"):
+			var missingErr config.DeclaredOutputMissingError
+
+			require.ErrorAs(t, err, &missingErr)
+
+			return
+		case applied && output.name == "vpc_id":
+			expected["vpc_id"] = output.old
+		case applied && allowed && merge == "deep_map_only":
+			expected["cfg_new"] = output.new
+		}
+	}
+
+	if !applied && !mocked {
+		var noOutputsErr config.TerragruntOutputTargetNoOutputs
+
+		require.ErrorAs(t, err, &noOutputsErr)
+
+		return
+	}
+
+	require.NoError(t, err)
+
+	for input, value := range expected {
+		assert.Equal(t, value, cfg.Inputs[input], input)
+	}
+}
+
+// declared returns the output blocks of b, vpc_id first, none for a nil block.
+func (b *matrixBlock) declared() []matrixOutput {
+	if b == nil {
+		return nil
+	}
+
+	outputs := slices.Clone(b.outputs)
+	slices.SortStableFunc(outputs, func(a, c matrixOutput) int {
+		return cmp.Compare(strings.TrimPrefix(c.name, "vpc_"), strings.TrimPrefix(a.name, "vpc_"))
+	})
+
+	return outputs
 }
