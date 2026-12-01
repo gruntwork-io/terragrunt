@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"hash/crc32"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -206,6 +207,192 @@ func TestUnzipFileSizeLimitExactlyReached(t *testing.T) {
 	got, err := vfs.ReadFile(fsys, "/dst/file.txt")
 	require.NoError(t, err)
 	assert.Equal(t, content, got)
+}
+
+func TestUnzipSymlinkTraversal(t *testing.T) {
+	t.Parallel()
+
+	file := func(name, content string) rawZipEntry {
+		return rawZipEntry{name: name, method: zip.Store, data: []byte(content), mode: 0o644}
+	}
+	link := func(name, target string) rawZipEntry {
+		return rawZipEntry{name: name, method: zip.Store, data: []byte(target), mode: os.ModeSymlink | 0o777}
+	}
+
+	testCases := []struct {
+		wantErr  error
+		name     string
+		wantGone string
+		entries  []rawZipEntry
+	}{
+		{
+			name:    "file under a chain of symlinks",
+			entries: []rawZipEntry{link("a", "."), link("a/x", "../outside"), file("x/file.txt", "new")},
+			wantErr: vfs.ErrZipCrossesSymlink,
+		},
+		{
+			name:    "directory under a symlink",
+			entries: []rawZipEntry{link("a", "."), {name: "a/dir/", method: zip.Store, mode: os.ModeDir | 0o755}},
+			wantErr: vfs.ErrZipCrossesSymlink,
+		},
+		{
+			name: "file replacing a symlink",
+			entries: []rawZipEntry{
+				file("sub/deep/keep.txt", "keep"),
+				link("sub/deep/up", "../.."),
+				link("x", "sub/deep/up/../outside/file.txt"),
+				file("x", "new"),
+			},
+			wantErr: vfs.ErrZipCrossesSymlink,
+		},
+		{
+			name: "target through an earlier symlink",
+			entries: []rawZipEntry{
+				file("sub/deep/keep.txt", "keep"),
+				link("sub/deep/up", "../.."),
+				link("x", "sub/deep/up/../outside"),
+			},
+			wantErr:  vfs.ErrZipCrossesSymlink,
+			wantGone: "x",
+		},
+		{
+			name: "target through a later symlink",
+			entries: []rawZipEntry{
+				file("sub/deep/keep.txt", "keep"),
+				link("x", "sub/deep/up/../outside"),
+				link("sub/deep/up", "../.."),
+			},
+			wantErr:  vfs.ErrZipCrossesSymlink,
+			wantGone: "x",
+		},
+		{
+			name: "target that is a symlink through another symlink",
+			entries: []rawZipEntry{
+				file("sub/deep/keep.txt", "keep"),
+				link("first", "second"),
+				link("second", "sub/deep/up/../outside"),
+				link("sub/deep/up", "../.."),
+			},
+			wantErr:  vfs.ErrSymlinkEscapes,
+			wantGone: "first",
+		},
+		{
+			name:     "target through a missing directory and then a symlink",
+			entries:  []rawZipEntry{link("up", "."), link("x", "missing/../up/../file.txt")},
+			wantErr:  vfs.ErrZipCrossesSymlink,
+			wantGone: "x",
+		},
+		{
+			name:     "target that leaves the destination and returns",
+			entries:  []rawZipEntry{file("file.txt", "old"), link("x", "../dst/file.txt")},
+			wantErr:  vfs.ErrSymlinkEscapes,
+			wantGone: "x",
+		},
+		{
+			name: "target that is a symlink",
+			entries: []rawZipEntry{
+				file("file.txt", "old"), link("first", "./second"), link("second", "file.txt"),
+			},
+		},
+		{
+			name:    "target that does not exist",
+			entries: []rawZipEntry{link("x", "missing/file.txt")},
+		},
+		{
+			name:    "target that is the destination",
+			entries: []rawZipEntry{file("sub/file.txt", "old"), link("sub/up", "..")},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := vfs.NewOSFS()
+			tempDir := t.TempDir()
+			zipPath := filepath.Join(tempDir, "archive.zip")
+			dstPath := filepath.Join(tempDir, "dst")
+			outside := filepath.Join(tempDir, "outside")
+
+			require.NoError(t, fsys.MkdirAll(outside, 0o755))
+			require.NoError(t, vfs.WriteFile(fsys, filepath.Join(outside, "file.txt"), []byte("old"), 0o644))
+			require.NoError(t, vfs.WriteFile(fsys, zipPath, createRawZipArchive(t, tc.entries...), 0o644))
+
+			err := vfs.NewZipDecompressor().Unzip(logger.CreateLogger(), fsys, dstPath, zipPath, 0)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			}
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+
+			outsideEntries, readErr := os.ReadDir(outside)
+			require.NoError(t, readErr)
+			require.Len(t, outsideEntries, 1)
+
+			got, readErr := vfs.ReadFile(fsys, filepath.Join(outside, "file.txt"))
+			require.NoError(t, readErr)
+			assert.Equal(t, []byte("old"), got)
+
+			if tc.wantGone != "" {
+				_, statErr := vfs.Lstat(fsys, filepath.Join(dstPath, tc.wantGone))
+				require.ErrorIs(t, statErr, os.ErrNotExist)
+			}
+		})
+	}
+}
+
+func TestUnzipRejectsAbsoluteSymlinkTargetInsideDestination(t *testing.T) {
+	t.Parallel()
+
+	fsys := vfs.NewOSFS()
+	tempDir := t.TempDir()
+	zipPath := filepath.Join(tempDir, "archive.zip")
+	dstPath := filepath.Join(tempDir, "dst")
+
+	zipData := createRawZipArchive(
+		t,
+		rawZipEntry{name: "file.txt", method: zip.Store, data: []byte("old"), mode: 0o644},
+		rawZipEntry{
+			name:   "x",
+			method: zip.Store,
+			data:   []byte(filepath.Join(dstPath, "file.txt")),
+			mode:   os.ModeSymlink | 0o777,
+		},
+	)
+	require.NoError(t, vfs.WriteFile(fsys, zipPath, zipData, 0o644))
+
+	err := vfs.NewZipDecompressor().Unzip(logger.CreateLogger(), fsys, dstPath, zipPath, 0)
+	require.ErrorIs(t, err, vfs.ErrSymlinkEscapes)
+
+	_, statErr := vfs.Lstat(fsys, filepath.Join(dstPath, "x"))
+	require.ErrorIs(t, statErr, os.ErrNotExist)
+}
+
+func TestUnzipRejectsSymlinkToEscapingSymlinkAlreadyInDestination(t *testing.T) {
+	t.Parallel()
+
+	fsys := vfs.NewOSFS()
+	tempDir := t.TempDir()
+	zipPath := filepath.Join(tempDir, "archive.zip")
+	dstPath := filepath.Join(tempDir, "dst")
+
+	require.NoError(t, fsys.MkdirAll(filepath.Join(tempDir, "outside"), 0o755))
+	require.NoError(t, fsys.MkdirAll(dstPath, 0o755))
+	require.NoError(t, vfs.Symlink(fsys, filepath.Join("..", "outside"), filepath.Join(dstPath, "old")))
+
+	zipData := createRawZipArchive(
+		t,
+		rawZipEntry{name: "x", method: zip.Store, data: []byte("old"), mode: os.ModeSymlink | 0o777},
+	)
+	require.NoError(t, vfs.WriteFile(fsys, zipPath, zipData, 0o644))
+
+	err := vfs.NewZipDecompressor().Unzip(logger.CreateLogger(), fsys, dstPath, zipPath, 0)
+	require.ErrorIs(t, err, vfs.ErrSymlinkEscapes)
+
+	_, statErr := vfs.Lstat(fsys, filepath.Join(dstPath, "x"))
+	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
 // rawZipEntry is stored as given, so a test can set any compression method or invalid data.
