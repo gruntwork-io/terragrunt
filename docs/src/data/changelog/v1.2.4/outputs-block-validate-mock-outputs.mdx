@@ -5,6 +5,6 @@ category: "experiments-updated"
 
 #### `outputs-block` — `hcl validate --outputs` checks `mock_outputs` keys
 
-A `mock_outputs` key for an output that the dependency does not declare passed `terragrunt hcl validate --outputs`, e.g. a key with a typo or a key for a removed output. The flag now reports each such key with an `Undeclared mock output` error. It reports a value that does not convert to the declared `type` with a `Mock output type mismatch` error.
+A `mock_outputs` key for an output that the dependency does not declare passed `terragrunt hcl validate --outputs`, e.g. a key with a typo or a key for a removed output. The flag now reports each such key that a `dependency` block writes as a literal, with an `Undeclared mock output` error.
 
 Runs do not change. A dependent still reads a `mock_outputs` key that the dependency does not declare. See [`--outputs`](/reference/cli/commands/hcl/validate#outputs).

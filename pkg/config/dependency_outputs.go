@@ -23,17 +23,17 @@ type declaredDependency struct {
 	stack   *declaredStack
 }
 
-// declaredStack is a dependency on a stack, as written, with the units of the stack and what they declare.
+// declaredStack is a dependency on a stack, as written, with the addresses of its units without an outputs block.
 type declaredStack struct {
 	dep        *Dependency
-	units      []declaredUnit
-	undeclared [][]string
+	undeclared []stackOutputAddress
+	declares   bool
 }
 
-// declaredUnit is a unit of a stack that declares outputs, at its address in the outputs of the stack.
-type declaredUnit struct {
-	outputs *OutputsConfig
-	address []string
+// stackOutputAddress is where a component sits in the outputs of a stack, with and without the keys of elements.
+type stackOutputAddress struct {
+	keyed []string
+	plain []string
 }
 
 // declaredOutputs is the outputs block a dependency reads, with the mock values that fill state for one command.
@@ -68,11 +68,11 @@ func (dep *Dependency) withDeclaredOutputs(
 		return dep.withDeclaredStackMocks(ctx, l, v, s, pctx)
 	}
 
-	return dep.withDeclared(l, pctx, declared), nil
+	return dep.withDeclared(pctx, declared), nil
 }
 
 // withDeclared returns dep with the mock values and mock strategy that declared gives the command of pctx.
-func (dep *Dependency) withDeclared(l log.Logger, pctx *ParsingContext, declared *OutputsConfig) declaredDependency {
+func (dep *Dependency) withDeclared(pctx *ParsingContext, declared *OutputsConfig) declaredDependency {
 	if declared == nil {
 		return declaredDependency{dep: dep}
 	}
@@ -107,18 +107,6 @@ func (dep *Dependency) withDeclared(l log.Logger, pctx *ParsingContext, declared
 	render := isRenderJSONCommand(pctx) || isRenderCommand(pctx)
 
 	for key, value := range values {
-		conformed, err := declared.conformedMock(key, value)
-		if err != nil {
-			l.Debugf(
-				"Dependency %q reads mock_outputs key %q as it is, it does not match its declared type: %v",
-				dep.Name,
-				key,
-				err,
-			)
-
-			conformed = value
-		}
-
 		commands := effective.MockOutputsAllowedTerraformCommands
 		merge := effective.getMockOutputsMergeStrategy()
 		own := declared.outputStrategy(key)
@@ -133,7 +121,7 @@ func (dep *Dependency) withDeclared(l log.Logger, pctx *ParsingContext, declared
 
 		allowed := mockCommandAllowed(pctx, commands)
 		if allowed || render {
-			fallback[key] = conformed
+			fallback[key] = value
 		}
 
 		if !allowed || merge == NoMerge {
@@ -144,7 +132,7 @@ func (dep *Dependency) withDeclared(l log.Logger, pctx *ParsingContext, declared
 			merges[merge] = map[string]cty.Value{}
 		}
 
-		merges[merge][key] = conformed
+		merges[merge][key] = value
 	}
 
 	if pctx.SkipOutput && len(fallback) > 0 {
@@ -174,7 +162,7 @@ func stackUnitRead(
 	pctx *ParsingContext,
 	dependencyConfig *Dependency,
 	unitConfigPath string,
-	unitAddress []string,
+	unitAddress stackOutputAddress,
 ) (declaredDependency, error) {
 	if !pctx.Experiments.Evaluate(experiment.OutputsBlock) {
 		return declaredDependency{dep: dependencyConfig}, nil
@@ -193,7 +181,7 @@ func stackUnitRead(
 		return declaredDependency{dep: dependencyConfig}, nil
 	}
 
-	mock, ok, err := stackMockOutput(dependencyConfig, unitAddress)
+	mock, ok, err := unitAddress.mock(dependencyConfig)
 	if err != nil {
 		return declaredDependency{}, err
 	}
@@ -202,17 +190,17 @@ func stackUnitRead(
 		unitDep.MockOutputs = &mock
 	}
 
-	return unitDep.withDeclared(l, pctx, declared), nil
+	return unitDep.withDeclared(pctx, declared), nil
 }
 
 // stackUnitMock returns the mock value of the stack unit at address, false when the command reads none.
 func (d declaredDependency) stackUnitMock(
 	pctx *ParsingContext,
 	dependencyConfig *Dependency,
-	address []string,
+	address stackOutputAddress,
 ) (cty.Value, bool, error) {
 	if d.outputs == nil {
-		return stackMockOutput(dependencyConfig, address)
+		return address.mock(dependencyConfig)
 	}
 
 	if d.dep.MockOutputs == nil || !d.dep.shouldReturnMockOutputs(pctx) {
@@ -242,12 +230,12 @@ func (dep *Dependency) withDeclaredStackMocks(
 
 	stack := &declaredStack{dep: dep}
 
-	mocks, err := stack.mocks(ctx, l, v, s, pctx, 0, filepath.Dir(stackFile), stackConfig, nil)
+	mocks, err := stack.mocks(ctx, l, v, s, pctx, 0, filepath.Dir(stackFile), stackConfig, stackOutputAddress{})
 	if err != nil {
 		return declaredDependency{}, err
 	}
 
-	if len(stack.units) == 0 {
+	if !stack.declares {
 		return declaredDependency{dep: dep}, nil
 	}
 
@@ -271,7 +259,7 @@ func (d *declaredStack) mocks(
 	depth int,
 	stackDir string,
 	stackConfig *StackConfig,
-	address []string,
+	address stackOutputAddress,
 ) (map[string]cty.Value, error) {
 	if depth > inthclparse.DefaultMaxStackRecursionDepth {
 		return nil, inthclparse.StackRecursionDepthExceededError{
@@ -289,7 +277,7 @@ func (d *declaredStack) mocks(
 		}
 
 		key, expanded := unit.InstanceKey()
-		unitAddress := instanceAddress(address, unit.Name, key, expanded)
+		unitAddress := address.child(unit.Name, key, expanded)
 
 		read, err := stackUnitRead(ctx, l, v, s, pctx, d.dep, unitConfigPath, unitAddress)
 		if err != nil {
@@ -300,9 +288,7 @@ func (d *declaredStack) mocks(
 			d.undeclared = append(d.undeclared, unitAddress)
 		}
 
-		if read.outputs != nil {
-			d.units = append(d.units, declaredUnit{outputs: read.outputs.config, address: unitAddress})
-		}
+		d.declares = d.declares || read.outputs != nil
 
 		mock, ok, err := d.unitMock(pctx, read, unitAddress)
 		if err != nil {
@@ -342,7 +328,7 @@ func (d *declaredStack) mocks(
 			depth+1,
 			nestedDir,
 			nestedConfig,
-			instanceAddress(address, stack.Name, key, expanded),
+			address.child(stack.Name, key, expanded),
 		)
 		if err != nil {
 			return nil, err
@@ -360,36 +346,23 @@ func (d *declaredStack) mocks(
 	return outputs.result()
 }
 
-// conformed returns stackOutputs with the outputs of each unit of d converted to the types the unit declares.
-func (d *declaredStack) conformed(stackOutputs cty.Value) *cty.Value {
-	result := &stackOutputs
-
-	for _, unit := range d.units {
-		value, ok := valueAt(result, unit.address)
-		if !ok {
-			continue
-		}
-
-		conformed := unit.outputs.conformedOutputs(value)
-		result = withValueAt(result, unit.address, &conformed)
-	}
-
-	return result
-}
-
 // withUnitMocks returns stackOutputs with the mock value in mocks of each unit without an outputs block that it lacks.
 func (d *declaredStack) withUnitMocks(stackOutputs, mocks *cty.Value) *cty.Value {
 	for _, address := range d.undeclared {
-		mock, ok := valueAt(mocks, address)
+		mock, ok := valueAt(mocks, address.keyed)
+		if !ok {
+			mock, ok = valueAt(mocks, address.plain)
+		}
+
 		if !ok {
 			continue
 		}
 
-		if _, ok := valueAt(stackOutputs, address); ok {
+		if _, ok := valueAt(stackOutputs, address.keyed); ok {
 			continue
 		}
 
-		stackOutputs = withValueAt(stackOutputs, address, &mock)
+		stackOutputs = withValueAt(stackOutputs, address.keyed, &mock)
 	}
 
 	return stackOutputs
@@ -533,7 +506,7 @@ func UnitsWithoutOutputs(
 	return slices.Compact(targets), nil
 }
 
-// checkDeclaredOutputs checks state outputs against declared types, nulls absent nullable ones and reports the rest.
+// checkDeclaredOutputs sets null for each nullable declared output stateOutputs lacks and reports each other one.
 func checkDeclaredOutputs(
 	pctx *ParsingContext,
 	declared *declaredOutputs,
@@ -548,15 +521,11 @@ func checkDeclaredOutputs(
 	errs := make([]error, 0, len(declared.config.Outputs))
 
 	for _, output := range declared.config.Outputs {
-		value, inState := stateOutputs[output.Name]
+		_, inState := stateOutputs[output.Name]
 		_, isFilled := filled[output.Name]
 
 		switch {
-		case inState:
-			if err := output.checkState(targetConfig, value); err != nil {
-				errs = append(errs, err)
-			}
-		case isFilled:
+		case inState, isFilled:
 		case output.Nullable != nil && *output.Nullable:
 			stateOutputs[output.Name] = cty.NullVal(cty.DynamicPseudoType)
 		default:
@@ -571,7 +540,7 @@ func checkDeclaredOutputs(
 	return errors.Join(errs...)
 }
 
-// mergedWithState returns state with the mock values of d that fill it for the command, converted to declared types.
+// mergedWithState returns state with the mock values of d that fill it for the command.
 func (d *declaredOutputs) mergedWithState(state cty.Value) (*cty.Value, error) {
 	merged := state
 
@@ -584,28 +553,7 @@ func (d *declaredOutputs) mergedWithState(state cty.Value) (*cty.Value, error) {
 		merged = filled
 	}
 
-	return new(d.config.conformedOutputs(merged)), nil
-}
-
-// conformedOutputs returns outputs with each output c declares converted to its type where it converts.
-func (c *OutputsConfig) conformedOutputs(outputs cty.Value) cty.Value {
-	values, ok := mockValueMap(&outputs)
-	if !ok {
-		return outputs
-	}
-
-	for _, output := range c.Outputs {
-		value, ok := values[output.Name]
-		if !ok {
-			continue
-		}
-
-		if conformed, err := output.Conform(value); err == nil {
-			values[output.Name] = conformed
-		}
-	}
-
-	return cty.ObjectVal(values)
+	return &merged, nil
 }
 
 // filledOutputs returns the names of the outputs whose mock values stand in for outputs the state lacks.
@@ -661,30 +609,6 @@ func keptMockValues(mocks *cty.Value, values, kept map[string]cty.Value) *cty.Va
 	}
 
 	return new(cty.ObjectVal(kept))
-}
-
-// conformedMock returns the mock value of the output named name converted to the type c declares for it.
-func (c *OutputsConfig) conformedMock(name string, value cty.Value) (cty.Value, error) {
-	declaration := c.Declaration(name)
-	if declaration == nil {
-		return value, nil
-	}
-
-	return declaration.Conform(value)
-}
-
-// checkState returns [DeclaredOutputTypeError] when value in the state of targetConfig does not convert to d's type.
-func (d *OutputDeclaration) checkState(targetConfig string, value cty.Value) error {
-	if _, err := d.Conform(value); err != nil {
-		return DeclaredOutputTypeError{
-			TargetConfig: targetConfig,
-			Output:       d.Name,
-			Type:         typeString(d.Type),
-			Err:          err,
-		}
-	}
-
-	return nil
 }
 
 // declaredMockValues returns the mock values declared sets, with unknown for the rest when skipped outputs read mocks.
@@ -745,13 +669,27 @@ func mockValueMap(mocks *cty.Value) (map[string]cty.Value, bool) {
 	return values, true
 }
 
-// instanceAddress returns address with name, and key for an element of an expanded component.
-func instanceAddress(address []string, name, key string, expanded bool) []string {
-	if !expanded {
-		return slices.Concat(address, []string{name})
+// child returns the address of the component name in the stack at a, with key for an element of an expanded component.
+func (a stackOutputAddress) child(name, key string, expanded bool) stackOutputAddress {
+	child := stackOutputAddress{
+		keyed: slices.Concat(a.keyed, []string{name}),
+		plain: slices.Concat(a.plain, []string{name}),
+	}
+	if expanded {
+		child.keyed = append(child.keyed, key)
 	}
 
-	return slices.Concat(address, []string{name, key})
+	return child
+}
+
+// mock returns the entry of the mock_outputs of dep at the address, or at the address without the keys of elements.
+func (a stackOutputAddress) mock(dep *Dependency) (cty.Value, bool, error) {
+	mock, ok, err := stackMockOutput(dep, a.keyed)
+	if ok || slices.Equal(a.keyed, a.plain) {
+		return mock, ok, err
+	}
+
+	return stackMockOutput(dep, a.plain)
 }
 
 // valueAt returns the entry of value at address, false when there is none.
@@ -824,7 +762,7 @@ func withValueAt(mocks *cty.Value, address []string, mock *cty.Value) *cty.Value
 func (d *declaredStack) unitMock(
 	pctx *ParsingContext,
 	read declaredDependency,
-	address []string,
+	address stackOutputAddress,
 ) (cty.Value, bool, error) {
 	if read.outputs != nil || d.dep.shouldReturnMockOutputs(pctx) {
 		mock, ok, err := read.stackUnitMock(pctx, d.dep, address)

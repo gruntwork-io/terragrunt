@@ -39,7 +39,7 @@ examples:
         vpc_id     = dependency.vpc.outputs.vpc_id
         subnet_ids = dependency.vpc.outputs.subnet_ids
       }
-  - description: An output declares its type, and one output limits its mock value to `validate`.
+  - description: One output limits its mock value to `validate`.
     code: |
       # vpc/terragrunt.hcl
 
@@ -49,12 +49,10 @@ examples:
         }
 
         output "subnet_ids" {
-          type       = list(string)
           mock_value = ["subnet-mock-1", "subnet-mock-2"]
         }
 
         output "admin_role_arn" {
-          type       = string
           mock_value = "arn:aws:iam::123456789012:role/mock"
 
           mock_strategy {
@@ -92,9 +90,6 @@ blocks:
       - name: name
         description: The name of the output, as the unit's OpenTofu/Terraform module declares it.
     attributes:
-      - name: type
-        type: type
-        description: The type of the output, written as for an [OpenTofu variable](https://opentofu.org/docs/language/values/variables/#type-constraints), e.g. `string` or `list(string)`. Write the type without quotes. Terragrunt converts `mock_value` and the value in the unit's state to this type. A value that does not convert is an error. Without a type, dependents read both values as they are.
       - name: mock_value
         type: any
         description: The value dependents read until the unit has a real one. It can use `local` values and functions. It cannot read a `dependency` output, because dependents read this block without resolving the unit's own dependencies. A dependency with `skip_outputs = true` reads the mock value too, for a command that may use the mock values.
@@ -107,7 +102,6 @@ blocks:
         }
 
         output "subnet_ids" {
-          type       = list(string)
           mock_value = ["subnet-mock-1", "subnet-mock-2"]
         }
       }
@@ -171,23 +165,6 @@ A declared output that has no `mock_value`, and no value in the `mock_outputs` o
 
 `render` prints the `dependency` block as you wrote it. The declared mock values appear in the resolved `inputs`.
 
-### Output types
-
-An `output` block can set a `type`. Terragrunt converts the `mock_value` to the type when it reads the config, so dependents read a mock value and a real value of the same type.
-
-```hcl title="vpc/terragrunt.hcl"
-outputs {
-  output "subnet_ids" {
-    type       = list(string)
-    mock_value = ["subnet-mock-1", "subnet-mock-2"]
-  }
-}
-```
-
-A `mock_value` that does not convert to the type fails the config with an `Invalid mock value` error. Once the unit is applied, a value in its state that does not convert fails the dependent, and the error names the output and its type. The `render` command does not raise this error.
-
-A dependent that sets the output in `mock_outputs` reads that value converted to the type too. A value that does not convert stays as it is, and [`terragrunt hcl validate --outputs`](/reference/cli/commands/hcl/validate#outputs) reports it.
-
 ### A mock strategy for one output
 
 An `output` block can hold its own `mock_strategy` block. Each attribute it sets replaces the same attribute of the `mock_strategy` block in `outputs`, for that output only.
@@ -220,6 +197,8 @@ A key in the `mock_outputs` of a `dependency` block follows the strategy of the 
 
 A `dependency` block that [points at a stack](/reference/hcl/blocks/dependency#depending-on-a-stack) reads the `outputs` block of each unit the stack generates. The rules are the same as for a dependency on one unit, applied to each unit of the stack.
 
+A unit without an `outputs` block follows the `mock_outputs` of the `dependency` block, as in a stack without `outputs` blocks. If another unit of the stack has outputs in state and this unit has none, this unit gets no mock value. Set `mock_outputs_merge_strategy_with_state` to merge its mock value with the state.
+
 <SideBySide>
 
 ```hcl title="networking/.terragrunt-stack/vpc/terragrunt.hcl"
@@ -246,7 +225,7 @@ inputs = {
 
 </SideBySide>
 
-Before the stack is applied, a `plan` of `app` resolves `dependency.networking.outputs.vpc.vpc_id` to `"vpc-mock-id"`. To override a mock value from the dependent, set the key at the address of the unit in the stack outputs, e.g. `mock_outputs = { vpc = { vpc_id = "app-mock-id" } }`. An element of an expanded unit adds its key, e.g. `mock_outputs = { aurora = { web = { role = "app-role" } } }`.
+Before the stack is applied, a `plan` of `app` resolves `dependency.networking.outputs.vpc.vpc_id` to `"vpc-mock-id"`. To override a mock value from the dependent, set the key at the address of the unit in the stack outputs, e.g. `mock_outputs = { vpc = { vpc_id = "app-mock-id" } }`. An element of an expanded unit adds its key, e.g. `mock_outputs = { aurora = { web = { role = "app-role" } } }`. An element without an entry at its key reads the entry at the unit name, e.g. `mock_outputs = { aurora = { role = "app-role" } }` gives `role` to each element.
 
 Terragrunt reads the `outputs` blocks of the generated units, so generate the stack before you run the dependent.
 
@@ -262,9 +241,9 @@ A `terragrunt.autoinclude.hcl` file beside the unit can declare the `outputs` bl
 
 - Every declared output has to exist in the OpenTofu/Terraform module the unit runs.
 - Every `dependency.<name>.outputs.<output>` reference has to name an output that the dependency declares.
-- Every key of a `mock_outputs` object has to name an output that the dependency declares, and its value has to convert to the `type` of that output.
+- Every key of a `mock_outputs` object has to name an output that the dependency declares.
 
-The second check reads only literal references. It skips a reference inside `try()` or `can()`. It does not see a read through a function such as `lookup()`, or a reference in a `terragrunt.hcl.json` file. The third check reads the keys and values written as literals in the `dependency` block.
+The second check reads only literal references. It skips a reference inside `try()` or `can()`. It does not see a read through a function such as `lookup()`. The third check reads only the keys written as literals in the `dependency` block. Neither check reads a file in JSON syntax, e.g. `terragrunt.hcl.json`.
 
 The last two checks skip a dependency that has no `outputs` block, and a dependency on a stack.
 

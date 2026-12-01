@@ -1056,7 +1056,7 @@ func getTerragruntOutputIfAppliedElseConfiguredDefault(
 				return nil, err
 			}
 
-			return read.stack.conformed(merged), nil
+			return &merged, nil
 		}
 
 		if !isEmpty {
@@ -1265,7 +1265,7 @@ func CollectStackOutputs(
 		0,
 		stackDir,
 		stackConfig,
-		nil,
+		stackOutputAddress{},
 	)
 }
 
@@ -1288,7 +1288,7 @@ func collectStackOutputs(
 	depth int,
 	stackDir string,
 	stackConfig *StackConfig,
-	stackAddress []string,
+	stackAddress stackOutputAddress,
 ) (map[string]cty.Value, error) {
 	if depth > maxDepth {
 		return nil, inthclparse.StackRecursionDepthExceededError{
@@ -1305,7 +1305,7 @@ func collectStackOutputs(
 		}
 
 		key, expanded := unit.InstanceKey()
-		unitAddress := instanceAddress(stackAddress, unit.Name, key, expanded)
+		unitAddress := stackAddress.child(unit.Name, key, expanded)
 
 		value, ok, err := collectUnitOutput(
 			ctx,
@@ -1365,7 +1365,7 @@ func collectStackOutputs(
 			depth+1,
 			nestedDir,
 			nestedConfig,
-			instanceAddress(stackAddress, stack.Name, key, expanded),
+			stackAddress.child(stack.Name, key, expanded),
 		)
 		if err != nil {
 			return nil, err
@@ -1396,7 +1396,7 @@ func collectUnitOutput(
 	collection *stackCollection,
 	stackDir string,
 	unit *Unit,
-	unitAddress []string,
+	unitAddress stackOutputAddress,
 ) (cty.Value, bool, error) {
 	unitConfigPath := filepath.Join(unit.GeneratedPath(stackDir), DefaultTerragruntConfigPath)
 
@@ -1628,7 +1628,7 @@ func tryGetStackOutput(
 		0,
 		filepath.Dir(stackFilePath),
 		stackConfig,
-		nil,
+		stackOutputAddress{},
 	)
 	if err != nil {
 		return nil, true, fmt.Errorf(
@@ -3027,7 +3027,7 @@ func logMockOutputsFallback(l log.Logger, pctx *ParsingContext, targetConfig str
 
 	if read.stack != nil {
 		logf(
-			"%s reads the mock values the outputs blocks of the units of stack %s declare.",
+			"%s reads the mock values of the units of stack %s.",
 			pctx.TerragruntConfigPath,
 			filepath.Dir(targetConfig),
 		)

@@ -8,12 +8,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zclconf/go-cty/cty"
 
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
+	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
+	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
 
@@ -468,55 +472,6 @@ inputs = {
 	}
 }
 
-func TestDependencyOnStackMergeKeepsDeclaredTypes(t *testing.T) {
-	t.Parallel()
-
-	const appConfig = `
-dependency "stack" {
-  config_path = "../stack"
-
-  mock_outputs_merge_strategy_with_state = "%s"
-}
-
-inputs = {
-  subnets_are_a_list = dependency.stack.outputs.vpc.subnet_ids == tolist(["subnet-real"])
-  port               = dependency.stack.outputs.vpc.port
-}
-`
-
-	const stateWithoutPort = `{
-  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]}
-}`
-
-	testCases := []struct {
-		name     string
-		strategy string
-	}{
-		{name: "a shallow merge", strategy: "shallow"},
-		{name: "a deep merge of maps", strategy: "deep_map_only"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := resolveStackDependent(t, &stackDependentRun{
-				files: map[string]string{
-					"stack/" + config.DefaultStackFile:           stackOfVPC,
-					"stack/.terragrunt-stack/vpc/terragrunt.hcl": strings.Replace(mergedTypedOutputsConfig, "%s", "no_merge", 1),
-					"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
-				},
-				state:     map[string]string{"stack/.terragrunt-stack/vpc": stateWithoutPort},
-				appConfig: strings.Replace(appConfig, "%s", tc.strategy, 1),
-				command:   "plan",
-			})
-			require.NoError(t, err)
-			assert.Equal(t, true, cfg.Inputs["subnets_are_a_list"])
-			assert.Equal(t, "8080", cfg.Inputs["port"])
-		})
-	}
-}
-
 func TestDependencyOnStackMergeKeepsSensitiveMocks(t *testing.T) {
 	t.Parallel()
 
@@ -562,6 +517,9 @@ inputs = {
 					"stack/.terragrunt-stack/vpc/terragrunt.hcl": unitConfig,
 					"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
 				},
+				state: map[string]string{
+					"stack/.terragrunt-stack/vpc": `{"vpc_name": {"sensitive": false, "type": "string", "value": "vpc-real"}}`,
+				},
 				appConfig: strings.Replace(appConfig, "%s", tc.strategy, 1),
 				command:   "plan",
 			})
@@ -602,6 +560,67 @@ inputs = {
 	assert.Equal(t, true, cfg.Inputs["token_sensitive"])
 }
 
+func TestCollectStackOutputsMocksExpandedUnitElementsByTheUnitName(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		mocks cty.Value
+		name  string
+		web   string
+		api   string
+	}{
+		{
+			name: "a mock under the unit name",
+			mocks: cty.ObjectVal(map[string]cty.Value{
+				"aurora": cty.ObjectVal(map[string]cty.Value{"role": cty.StringVal("aurora-mock")}),
+			}),
+			web: "aurora-mock",
+			api: "aurora-mock",
+		},
+		{
+			name: "a mock under the key of one element",
+			mocks: cty.ObjectVal(map[string]cty.Value{
+				"aurora": cty.ObjectVal(map[string]cty.Value{
+					"role": cty.StringVal("aurora-mock"),
+					"web":  cty.ObjectVal(map[string]cty.Value{"role": cty.StringVal("web-mock")}),
+				}),
+			}),
+			web: "web-mock",
+			api: "aurora-mock",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := withConfigFiles(map[string]string{}, generatedUnitConfig("aurora/web"), generatedUnitConfig("aurora/api"))
+			ctx, v, pctx := newStackOutputsContext(t, files, nil)
+			pctx.TerraformCliArgs = iacargs.New("render")
+
+			collected, err := config.CollectStackOutputs(
+				ctx,
+				logger.CreateLogger(),
+				v,
+				new(config.Store),
+				pctx,
+				stackUnitOutputsRoot,
+				&config.StackConfig{Units: []*config.Unit{
+					expandedUnit("aurora", "web", "aurora/web"),
+					expandedUnit("aurora", "api", "aurora/api"),
+				}},
+				&config.Dependency{Name: "stack", MockOutputs: &tc.mocks},
+				inthclparse.DefaultMaxStackRecursionDepth,
+			)
+			require.NoError(t, err)
+			require.Contains(t, collected, "aurora")
+
+			assert.Equal(t, tc.web, requireAttr(t, requireAttr(t, collected["aurora"], "web"), "role").AsString())
+			assert.Equal(t, tc.api, requireAttr(t, requireAttr(t, collected["aurora"], "api"), "role").AsString())
+		})
+	}
+}
+
 func TestDependencyOnUnappliedStackReadsMocksOfUnitsWithoutOutputsBlock(t *testing.T) {
 	t.Parallel()
 
@@ -616,6 +635,7 @@ dependency "stack" {
   config_path = "../stack"
 
   mock_outputs = { db = { db_id = "db-mock" } }
+  %s
 }
 
 inputs = {
@@ -625,10 +645,11 @@ inputs = {
 `
 
 	testCases := []struct {
-		state map[string]string
-		name  string
-		vpcID string
-		dbID  string
+		state          map[string]string
+		name           string
+		dependencyBody string
+		vpcID          string
+		dbID           string
 	}{
 		{name: "a stack without state", vpcID: "vpc-mock", dbID: "db-mock"},
 		{
@@ -636,6 +657,13 @@ inputs = {
 			state: map[string]string{"stack/.terragrunt-stack/vpc": appliedVPCState},
 			vpcID: "vpc-real",
 			dbID:  "absent",
+		},
+		{
+			name:           "a stack with the unit that declares outputs applied and a merge of mocks with state",
+			state:          map[string]string{"stack/.terragrunt-stack/vpc": appliedVPCState},
+			dependencyBody: `mock_outputs_merge_strategy_with_state = "shallow"`,
+			vpcID:          "vpc-real",
+			dbID:           "db-mock",
 		},
 	}
 
@@ -652,7 +680,7 @@ inputs = {
 					"stack/.terragrunt-stack/db/main.tf":         `output "db_id" { value = "db-real" }`,
 				},
 				state:     tc.state,
-				appConfig: appConfig,
+				appConfig: strings.Replace(appConfig, "%s", tc.dependencyBody, 1),
 				command:   "plan",
 			})
 			require.NoError(t, err)
@@ -790,7 +818,7 @@ inputs = {
 	assert.Equal(t, "absent", cfg.Inputs["db_id"])
 }
 
-func TestDependencyOnStackDeepMergeFillsAbsentOptionalAttributes(t *testing.T) {
+func TestDependencyOnStackDeepMergeFillsAbsentAttributes(t *testing.T) {
 	t.Parallel()
 
 	const appConfig = `
@@ -807,10 +835,10 @@ inputs = {
 	cfg, err := resolveStackDependent(t, &stackDependentRun{
 		files: map[string]string{
 			"stack/" + config.DefaultStackFile:           stackOfVPC,
-			"stack/.terragrunt-stack/vpc/terragrunt.hcl": optionalAttributeOutputsConfig,
+			"stack/.terragrunt-stack/vpc/terragrunt.hcl": deepMergeOutputsConfig,
 			"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
 		},
-		state:     map[string]string{"stack/.terragrunt-stack/vpc": stateWithoutOptionalAttribute},
+		state:     map[string]string{"stack/.terragrunt-stack/vpc": stateWithoutNewAttribute},
 		appConfig: appConfig,
 		command:   "plan",
 	})

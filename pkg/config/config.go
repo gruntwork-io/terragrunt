@@ -767,10 +767,6 @@ func outputsBlock(outputs *OutputsConfig) *hclwrite.Block {
 	for _, output := range outputs.Outputs {
 		outputBlock := hclwrite.NewBlock(MetadataOutput, []string{output.Name})
 
-		if output.Type != cty.NilType {
-			outputBlock.Body().SetAttributeRaw("type", hclwrite.TokensForIdentifier(typeString(output.Type)))
-		}
-
 		if output.MockValue != nil {
 			mockValue, _ := output.MockValue.UnmarkDeep()
 			outputBlock.Body().SetAttributeRaw("mock_value", hclhelper.TokensForValue(mockValue))

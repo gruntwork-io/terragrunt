@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	hclparser "github.com/hashicorp/hcl/v2/hclparse"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -41,7 +40,6 @@ const (
 	summaryDeclaredOutputNotInModule  = "Declared output not in module"
 	summaryUndeclaredDependencyOutput = "Undeclared dependency output"
 	summaryUndeclaredMockOutput       = "Undeclared mock output"
-	summaryMockOutputTypeMismatch     = "Mock output type mismatch"
 	summaryUnknownMockValue           = "Unknown mock value"
 )
 
@@ -1221,7 +1219,7 @@ func dependencyOutputReferenceDiagnostics(
 	return diags, nil
 }
 
-// mockOutputDiagnostics reports each literal mock_outputs key in file that its dependency does not declare or type.
+// mockOutputDiagnostics reports each literal mock_outputs key in file that its dependency does not declare.
 func mockOutputDiagnostics(
 	cfg *config.TerragruntConfig,
 	contracts dependencyContracts,
@@ -1242,9 +1240,11 @@ func mockOutputDiagnostics(
 				continue
 			}
 
-			merged := mergedMockOutput(dep, mock.Output)
+			if !keepsMockOutput(dep, mock.Output) {
+				continue
+			}
 
-			diag := mockOutputDiagnostic(dep.Address(), contracts[dep.Address()].declared, mock, merged)
+			diag := mockOutputDiagnostic(dep.Address(), contracts[dep.Address()].declared, mock)
 			if diag == nil {
 				continue
 			}
@@ -1265,7 +1265,7 @@ func sourcesTracked(deps config.Dependencies, name string) bool {
 	})
 }
 
-// expandedFrom reports whether dep is an instance of the expanded block at block.
+// expandedFrom reports whether dep is an instance of the expanded block that starts where block starts.
 func expandedFrom(dep *config.Dependency, block hcl.Range) bool {
 	if dep.Expansion == nil || dep.Expansion.Source == nil {
 		return false
@@ -1273,7 +1273,8 @@ func expandedFrom(dep *config.Dependency, block hcl.Range) bool {
 
 	source := dep.Expansion.Source.Range
 
-	return source.Filename == block.Filename && source.Start.Byte == block.Start.Byte
+	return source.Filename == block.Filename && source.Start.Line == block.Start.Line &&
+		source.Start.Column == block.Start.Column
 }
 
 // mockOutputDiagnostic returns the diagnostic of mock against what the dependency at address declares, nil for none.
@@ -1281,67 +1282,42 @@ func mockOutputDiagnostic(
 	address string,
 	declared *config.OutputsConfig,
 	mock *config.DependencyMockOutput,
-	merged *cty.Value,
 ) *hcl.Diagnostic {
-	if declared == nil || merged == nil {
+	if declared == nil || declared.Declares(mock.Output) {
 		return nil
 	}
 
-	declaration := declared.Declaration(mock.Output)
-	if declaration == nil {
-		return &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  summaryUndeclaredMockOutput,
-			Detail: fmt.Sprintf(
-				"dependency %q declares its outputs, and mock_outputs sets %q, which is not one of them. "+
-					"Declared outputs: %s. Remove the key or add output %q to the outputs block of the dependency.",
-				address,
-				mock.Output,
-				cmp.Or(strings.Join(declared.Names(), ", "), "none"),
-				mock.Output,
-			),
-			Subject: &mock.Range,
-		}
+	return &hcl.Diagnostic{
+		Severity: hcl.DiagError,
+		Summary:  summaryUndeclaredMockOutput,
+		Detail: fmt.Sprintf(
+			"dependency %q declares its outputs, and mock_outputs sets %q, which is not one of them. "+
+				"Declared outputs: %s. Remove the key or add output %q to the outputs block of the dependency.",
+			address,
+			mock.Output,
+			cmp.Or(strings.Join(declared.Names(), ", "), "none"),
+			mock.Output,
+		),
+		Subject: &mock.Range,
 	}
-
-	if _, err := declaration.Conform(*merged); err != nil {
-		return &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  summaryMockOutputTypeMismatch,
-			Detail: fmt.Sprintf(
-				"mock_outputs sets %q to a value that does not match the type %s that dependency %q declares: %s. "+
-					"Change the value or the type in the outputs block of the dependency.",
-				mock.Output,
-				typeexpr.TypeString(declaration.Type),
-				address,
-				err,
-			),
-			Subject: mock.Value.Range().Ptr(),
-		}
-	}
-
-	return nil
 }
 
-// mergedMockOutput returns the value that the mock_outputs of dep keep for output after the include merge.
-func mergedMockOutput(dep *config.Dependency, output string) *cty.Value {
+// keepsMockOutput reports whether the mock_outputs of dep keep output after the include merge.
+func keepsMockOutput(dep *config.Dependency, output string) bool {
 	if dep.MockOutputs == nil {
-		return nil
+		return false
 	}
 
 	mocks, _ := dep.MockOutputs.Unmark()
-	if mocks.IsNull() || !mocks.IsKnown() || !mocks.Type().IsObjectType() && !mocks.Type().IsMapType() {
-		return nil
+	if mocks.IsNull() || !mocks.IsKnown() {
+		return false
 	}
 
-	value, ok := mocks.AsValueMap()[output]
-	if !ok {
-		return nil
+	if mocks.Type().IsObjectType() {
+		return mocks.Type().HasAttribute(output)
 	}
 
-	value, _ = value.UnmarkDeep()
-
-	return &value
+	return mocks.Type().IsMapType() && mocks.HasIndex(cty.StringVal(output)).True()
 }
 
 type dependencyContract struct {

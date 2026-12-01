@@ -17,4 +17,4 @@ inputs = {
 }
 ```
 
-Before the stack is applied, `dependency.networking.outputs.vpc.vpc_id` resolves to the `mock_value` that the `vpc` unit declares. Generate the stack before you run the dependent. See [With a dependency on a stack](/reference/hcl/blocks/outputs/#with-a-dependency-on-a-stack).
+Before the stack is applied, `dependency.networking.outputs.vpc.vpc_id` resolves to the `mock_value` that the `vpc` unit declares, for each command that the `mock_strategy` of the unit allows. Generate the stack before you run the dependent. See [With a dependency on a stack](/reference/hcl/blocks/outputs/#with-a-dependency-on-a-stack).

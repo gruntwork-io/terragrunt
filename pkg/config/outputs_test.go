@@ -315,7 +315,7 @@ outputs {
 			config: `
 outputs {
   output "vpc_id" {
-    sensitive = true
+    type = string
   }
 }
 `,

@@ -23,7 +23,7 @@ const (
 	testFixtureOutputsBlockDefaults  = "fixtures/outputs-block-defaults"
 	testFixtureOutputsBlockNullable  = "fixtures/outputs-block-nullable"
 	testFixtureOutputsBlockNull      = "fixtures/outputs-block-null"
-	testFixtureOutputsBlockTyped     = "fixtures/outputs-block-typed"
+	testFixtureOutputsBlockStrategy  = "fixtures/outputs-block-output-strategy"
 	testFixtureOutputsBlockStack     = "fixtures/outputs-block-stack"
 )
 
@@ -196,10 +196,10 @@ func TestTFOutputsBlockMergesMocksWithState(t *testing.T) {
 	require.ErrorContains(t, err, `has no output "nat_id"`)
 }
 
-func TestTFOutputsBlockTypedOutputsFollowOutputStrategies(t *testing.T) {
+func TestTFOutputsBlockOutputsFollowOutputStrategies(t *testing.T) {
 	t.Parallel()
 
-	rootPath := filepath.Join(helpers.CopyEnvironment(t, testFixtureOutputsBlockTyped), testFixtureOutputsBlockTyped)
+	rootPath := filepath.Join(helpers.CopyEnvironment(t, testFixtureOutputsBlockStrategy), testFixtureOutputsBlockStrategy)
 	appPath := filepath.Join(rootPath, "app")
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
@@ -208,7 +208,6 @@ func TestTFOutputsBlockTypedOutputsFollowOutputStrategies(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-mock")
-	assert.Contains(t, stdout, `"8080"`)
 	assert.Contains(t, stdout, "no-mock-for-secret")
 	assert.NotContains(t, stdout, "secret-mock")
 
@@ -225,7 +224,6 @@ func TestTFOutputsBlockTypedOutputsFollowOutputStrategies(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-real")
-	assert.Contains(t, stdout, `"443"`)
 	assert.Contains(t, stdout, "secret-real")
 }
 

@@ -837,10 +837,6 @@ func outputsConfigAsCty(config *OutputsConfig) cty.Value {
 
 	for _, declared := range config.Outputs {
 		values := map[string]cty.Value{}
-		if declared.Type != cty.NilType {
-			values["type"] = cty.StringVal(typeString(declared.Type))
-		}
-
 		if declared.MockValue != nil {
 			values["mock_value"] = *declared.MockValue
 		}

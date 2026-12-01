@@ -254,18 +254,12 @@ func (s *MockStrategyHCL) convert() *OutputsMockStrategy {
 }
 
 func (d *OutputHCL) convert(mockValue **cty.Value) *OutputDeclaration {
-	declaration := &OutputDeclaration{
+	return &OutputDeclaration{
 		MockValue:    clonePtr(*mockValue),
 		MockStrategy: d.MockStrategy.convert(),
 		Nullable:     clonePtr(d.Nullable),
 		Name:         d.Name,
 	}
-
-	if ty, diags := d.typeConstraint(); !diags.HasErrors() {
-		declaration.Type = ty
-	}
-
-	return declaration
 }
 
 func (f *FeatureFlagHCL) convert() *FeatureFlag {

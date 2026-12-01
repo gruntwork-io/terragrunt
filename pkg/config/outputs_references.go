@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 )
@@ -167,9 +168,8 @@ func declaresExpansion(block *hclsyntax.Block) bool {
 	})
 }
 
-// DependencyMockOutput is a literal key of the mock_outputs of a dependency block in a unit, with its value.
+// DependencyMockOutput is a literal key of the mock_outputs of a dependency block in a unit.
 type DependencyMockOutput struct {
-	Value      hcl.Expression
 	Dependency string
 	Output     string
 	Range      hcl.Range
@@ -196,21 +196,20 @@ func DependencyMockOutputs(file *hclparse.File, replaced map[string]struct{}) []
 			continue
 		}
 
-		object, ok := attr.Expr.(*hclsyntax.ObjectConsExpr)
+		object, ok := objectConstructor(attr.Expr)
 		if !ok {
 			continue
 		}
 
 		for _, item := range object.Items {
-			key, diags := item.KeyExpr.Value(nil)
-			if diags.HasErrors() || key.IsNull() || !key.IsKnown() || !key.Type().Equals(cty.String) {
+			key, ok := literalKey(item.KeyExpr)
+			if !ok {
 				continue
 			}
 
 			mocks = append(mocks, DependencyMockOutput{
-				Value:      item.ValueExpr,
 				Dependency: block.Labels[0],
-				Output:     key.AsString(),
+				Output:     key,
 				Range:      item.KeyExpr.Range(),
 				Block:      block.Range(),
 				Expanded:   declaresExpansion(block),
@@ -219,6 +218,37 @@ func DependencyMockOutputs(file *hclparse.File, replaced map[string]struct{}) []
 	}
 
 	return mocks
+}
+
+// objectConstructor returns expr as an object constructor, inside at most maxBlockNesting parentheses.
+func objectConstructor(expr hclsyntax.Expression) (*hclsyntax.ObjectConsExpr, bool) {
+	for range maxBlockNesting {
+		parens, ok := expr.(*hclsyntax.ParenthesesExpr)
+		if !ok {
+			break
+		}
+
+		expr = parens.Expression
+	}
+
+	object, ok := expr.(*hclsyntax.ObjectConsExpr)
+
+	return object, ok
+}
+
+// literalKey returns the string an object key evaluates to without variables, as HCL converts it.
+func literalKey(expr hclsyntax.Expression) (string, bool) {
+	key, diags := expr.Value(nil)
+	if diags.HasErrors() || key.IsNull() || !key.IsKnown() {
+		return "", false
+	}
+
+	key, err := convert.Convert(key, cty.String)
+	if err != nil {
+		return "", false
+	}
+
+	return key.AsString(), true
 }
 
 // OutputDeclarationRanges returns where each output block of the outputs block in file is declared, by name.

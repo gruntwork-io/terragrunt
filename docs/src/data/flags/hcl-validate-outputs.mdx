@@ -17,7 +17,9 @@ When enabled, Terragrunt checks the [`outputs`](/reference/hcl/blocks/outputs/) 
 
 - Each declared output has to exist in the OpenTofu/Terraform module the unit runs.
 - Each `dependency.<name>.outputs.<output>` reference has to name an output its dependency declares.
-- Each `mock_outputs` key has to name an output its dependency declares, with a value that converts to the declared type.
+- Each `mock_outputs` key written as a literal in a `dependency` block has to name an output its dependency declares.
+
+The last two checks skip some cases, e.g. a dependency on a stack. See [Checking outputs with hcl validate](/reference/hcl/blocks/outputs/#checking-outputs-with-hcl-validate).
 
 The check fetches the `terraform.source` of a unit that declares outputs, so it takes longer than a plain `hcl validate`.
 

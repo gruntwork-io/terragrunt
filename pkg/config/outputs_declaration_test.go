@@ -2,13 +2,14 @@ package config_test
 
 import (
 	"bytes"
+	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/zclconf/go-cty/cty"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
@@ -19,25 +20,22 @@ import (
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
 
-const typedOutputsConfig = `
+const outputStrategyConfig = `
 outputs {
   mock_strategy {
     allowed_commands = ["validate", "plan"]
   }
 
   output "vpc_id" {
-    type       = string
     mock_value = "vpc-mock"
   }
 
   output "subnet_ids" {
-    type       = list(string)
     mock_value = ["subnet-mock-1", "subnet-mock-2"]
   }
 
   output "port" {
-    type       = string
-    mock_value = 8080
+    mock_value = "8080"
 
     mock_strategy {
       allowed_commands = ["validate"]
@@ -73,84 +71,11 @@ inputs = {
 }
 `
 
-const portInputs = `
-inputs = {
-  port = dependency.vpc.outputs.port
-}
-`
-
 const vpcStateWithOnlyVPCID = `{
   "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"}
 }`
 
-const typedVPCState = `{
-  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
-  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]},
-  "port": {"sensitive": false, "type": "number", "value": 443}
-}`
-
-const objectSubnetsVPCState = `{
-  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
-  "subnet_ids": {"sensitive": false, "type": ["object", {"a": "string"}], "value": {"a": "subnet-real"}},
-  "port": {"sensitive": false, "type": "number", "value": 443}
-}`
-
-const nullableTypedOutputsConfig = `
-outputs {
-  output "vpc_id" {
-    type = string
-  }
-
-  output "nat_id" {
-    type     = string
-    nullable = %s
-  }
-}
-`
-
-const nullableTypedInputs = `
-inputs = {
-  vpc_id      = dependency.vpc.outputs.vpc_id
-  nat_is_null = dependency.vpc.outputs.nat_id == null
-}
-`
-
-const optionalOutputsConfig = `
-outputs {
-  output "endpoint" {
-    type       = object({ host = string, port = optional(number), tags = list(object({ note = optional(string) })) })
-    mock_value = { host = "mock-host", tags = [{}] }
-  }
-}
-`
-
-const mergedTypedOutputsConfig = `
-outputs {
-  mock_strategy {
-    allowed_commands = ["plan"]
-    merge_with_state = "%s"
-  }
-
-  output "subnet_ids" {
-    type       = list(string)
-    mock_value = ["subnet-mock"]
-  }
-
-  output "port" {
-    type       = string
-    mock_value = 8080
-  }
-}
-`
-
-const mergedTypedInputs = `
-inputs = {
-  subnets_are_a_list = dependency.vpc.outputs.subnet_ids == tolist(["subnet-real"])
-  port               = dependency.vpc.outputs.port
-}
-`
-
-const optionalAttributeOutputsConfig = `
+const deepMergeOutputsConfig = `
 outputs {
   mock_strategy {
     allowed_commands = ["plan"]
@@ -158,7 +83,6 @@ outputs {
   }
 
   output "cfg" {
-    type       = object({ old = string, new = optional(string) })
     mock_value = { old = "mock", new = "new-mock" }
   }
 }
@@ -171,8 +95,7 @@ outputs {
   }
 
   output "a" {
-    type       = map(string)
-    mock_value = { token = sensitive("a-secret") }
+    mock_value = tomap({ token = sensitive("a-secret") })
 
     mock_strategy {
       merge_with_state = "deep_map_only"
@@ -191,39 +114,14 @@ outputs {
 }
 `
 
-const stateWithoutOptionalAttribute = `{
+const stateWithoutNewAttribute = `{
   "cfg": {"sensitive": false, "type": ["object", {"old": "string"}], "value": {"old": "real"}}
 }`
-
-func TestParseOutputTypeConvertsMockValue(t *testing.T) {
-	t.Parallel()
-
-	cfg := parseOutputsConfig(t, typedOutputsConfig, true)
-
-	subnets := cfg.Outputs.Declaration("subnet_ids")
-	require.NotNil(t, subnets)
-	assert.Equal(t, cty.List(cty.String), subnets.Type)
-	require.NotNil(t, subnets.MockValue)
-	assert.True(t, subnets.MockValue.RawEquals(cty.ListVal([]cty.Value{
-		cty.StringVal("subnet-mock-1"),
-		cty.StringVal("subnet-mock-2"),
-	})), "the tuple converts to a list: %#v", *subnets.MockValue)
-
-	port := cfg.Outputs.Declaration("port")
-	require.NotNil(t, port)
-	require.NotNil(t, port.MockValue)
-	assert.True(t, port.MockValue.RawEquals(cty.StringVal("8080")), "the number converts to a string")
-
-	untyped := parseOutputsConfig(t, outputsBlockConfig, true).Outputs.Declaration("vpc_id")
-	require.NotNil(t, untyped)
-	assert.Equal(t, cty.NilType, untyped.Type)
-	assert.Nil(t, cfg.Outputs.Declaration("nat_id"))
-}
 
 func TestParseOutputMockStrategy(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, typedOutputsConfig, true)
+	cfg := parseOutputsConfig(t, outputStrategyConfig, true)
 
 	port := cfg.Outputs.Declaration("port")
 	require.NotNil(t, port)
@@ -238,7 +136,7 @@ func TestParseOutputMockStrategy(t *testing.T) {
 	assert.Nil(t, vpcID.MockStrategy)
 }
 
-func TestParseOutputRejectsMalformedTypeAndStrategy(t *testing.T) {
+func TestParseOutputRejectsMalformedStrategy(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
@@ -246,37 +144,6 @@ func TestParseOutputRejectsMalformedTypeAndStrategy(t *testing.T) {
 		name   string
 		config string
 	}{
-		{
-			name: "mock value that does not convert to the type",
-			config: `
-outputs {
-  output "subnet_ids" {
-    type       = list(string)
-    mock_value = { a = "b" }
-  }
-}
-`,
-			check: func(t *testing.T, err error) {
-				t.Helper()
-
-				requireDiagnostic(t, err, "Invalid mock value")
-			},
-		},
-		{
-			name: "type that is not a type constraint",
-			config: `
-outputs {
-  output "vpc_id" {
-    type = text
-  }
-}
-`,
-			check: func(t *testing.T, err error) {
-				t.Helper()
-
-				requireDiagnostic(t, err, "Invalid type specification")
-			},
-		},
 		{
 			name: "merge strategy of an output that is not a mock merge strategy",
 			config: `
@@ -341,10 +208,10 @@ outputs {
 	}
 }
 
-func TestOutputTypeAndStrategyRender(t *testing.T) {
+func TestOutputStrategyRender(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, typedOutputsConfig, true)
+	cfg := parseOutputsConfig(t, outputStrategyConfig, true)
 
 	var rendered bytes.Buffer
 
@@ -367,7 +234,6 @@ func TestOutputTypeAndStrategyRender(t *testing.T) {
 	declarations, ok := outputs[config.MetadataOutput].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, map[string]any{
-		"type":       "string",
 		"mock_value": "8080",
 		config.MetadataMockStrategy: map[string]any{
 			"allowed_commands": []any{"validate"},
@@ -375,74 +241,16 @@ func TestOutputTypeAndStrategyRender(t *testing.T) {
 		},
 	}, declarations["port"])
 	assert.Equal(t, map[string]any{
-		"type":       "list(string)",
 		"mock_value": []any{"subnet-mock-1", "subnet-mock-2"},
 	}, declarations["subnet_ids"])
 }
 
-func TestOutputTypeRenderKeepsOptionalAttributes(t *testing.T) {
-	t.Parallel()
-
-	cfg := parseOutputsConfig(t, optionalOutputsConfig, true)
-
-	var rendered bytes.Buffer
-
-	_, err := cfg.WriteTo(&rendered)
-	require.NoError(t, err)
-
-	roundTrip := parseOutputsConfig(t, rendered.String(), true)
-	assert.Equal(t, cfg.Outputs, roundTrip.Outputs)
-
-	ctyVal, err := config.TerragruntConfigAsCty(cfg)
-	require.NoError(t, err)
-
-	asMap, err := ctyhelper.ParseCtyValueToMap(ctyVal)
-	require.NoError(t, err)
-
-	outputs, ok := asMap[config.MetadataOutputs].(map[string]any)
-	require.True(t, ok)
-
-	declarations, ok := outputs[config.MetadataOutput].(map[string]any)
-	require.True(t, ok)
-
-	endpoint, ok := declarations["endpoint"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(
-		t,
-		"object({host=string,port=optional(number),tags=list(object({note=optional(string)}))})",
-		endpoint["type"],
-	)
-}
-
-func TestOutputTypeRenderKeepsAForAttributeParseable(t *testing.T) {
-	t.Parallel()
-
-	const forAttributeConfig = `
-outputs {
-  output "endpoint" {
-    type = object({ z = string, for = string })
-  }
-}
-`
-
-	cfg := parseOutputsConfig(t, forAttributeConfig, true)
-
-	var rendered bytes.Buffer
-
-	_, err := cfg.WriteTo(&rendered)
-	require.NoError(t, err)
-
-	roundTrip := parseOutputsConfig(t, rendered.String(), true)
-	assert.Equal(t, cfg.Outputs, roundTrip.Outputs)
-}
-
-func TestOutputsConfigMergeKeepsTypeAndStrategy(t *testing.T) {
+func TestOutputsConfigMergeKeepsStrategy(t *testing.T) {
 	t.Parallel()
 
 	target := &config.OutputsConfig{Outputs: []*config.OutputDeclaration{{Name: "vpc_id"}}}
 	source := &config.OutputsConfig{Outputs: []*config.OutputDeclaration{{
 		Name:         "vpc_id",
-		Type:         cty.String,
 		MockStrategy: &config.OutputsMockStrategy{AllowedCommands: new([]string{"plan"})},
 	}}}
 
@@ -450,7 +258,6 @@ func TestOutputsConfigMergeKeepsTypeAndStrategy(t *testing.T) {
 
 	merged := target.Declaration("vpc_id")
 	require.NotNil(t, merged)
-	assert.Equal(t, cty.String, merged.Type)
 	require.NotNil(t, merged.MockStrategy)
 	assert.Equal(t, []string{"plan"}, *merged.MockStrategy.AllowedCommands)
 	assert.NotSame(t, source.Outputs[0].MockStrategy, merged.MockStrategy, "the merged strategy is a copy")
@@ -607,104 +414,163 @@ func TestDependencyReadsOutputMockStrategies(t *testing.T) {
 	}
 }
 
-func TestDependencyReadsTypedOutputs(t *testing.T) {
+func TestDependencyReadsOutputMockStrategiesThroughInclude(t *testing.T) {
 	t.Parallel()
 
+	const include = `
+include "%s" {
+  path           = find_in_parent_folders("%s.hcl")
+  merge_strategy = "%s"
+}
+`
+
+	const dependencyInclude = `
+dependency "vpc" {
+  config_path = "${get_terragrunt_dir()}/../vpc"
+
+  mock_outputs_allowed_terraform_commands = ["plan"]
+}
+`
+
+	strict := `mock_strategy {
+      allowed_commands = ["validate"]
+    }`
+	broad := `mock_strategy {
+      allowed_commands = ["validate", "plan"]
+    }`
+	includeOf := func(name, strategy string) string {
+		return fmt.Sprintf(include, name, name, strategy)
+	}
+	bothCommands := `"validate", "plan"`
+
 	testCases := []struct {
-		check func(t *testing.T, cfg *config.TerragruntConfig, err error)
-		name  string
-		run   dependentRun
+		name   string
+		vpcID  string
+		secret string
+		run    dependentRun
 	}{
 		{
-			name: "a typed mock value reaches the dependent converted",
-			run:  dependentRun{vpcConfig: typedOutputsConfig, command: "validate"},
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "8080", cfg.Inputs["port"])
-			},
+			name:   "a shallow include gives the unit the strategy of each output it declares",
+			run:    dependentRun{vpcConfig: includeOf("root", "shallow")},
+			vpcID:  "vpc-mock",
+			secret: "absent",
 		},
 		{
-			name: "a mock of the dependent reaches the dependent converted",
+			name: "the outputs block of the unit replaces the output strategies of a shallow include",
 			run: dependentRun{
-				vpcConfig:      typedOutputsConfig,
-				dependencyBody: `mock_outputs = { port = 9090 }`,
-				command:        "validate",
+				vpcConfig: includeOf("root", "shallow") + secretOutputs(bothCommands, "", "", ""),
 			},
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "9090", cfg.Inputs["port"])
-			},
+			vpcID:  "vpc-mock",
+			secret: "secret-mock",
 		},
 		{
-			name: "render reads a state output converted to its declared type",
-			run:  dependentRun{vpcConfig: typedOutputsConfig, command: "render", vpcState: typedVPCState},
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "443", cfg.Inputs["port"])
-			},
-		},
-		{
-			name: "render keeps a state output that does not convert to its declared type",
-			run:  dependentRun{vpcConfig: typedOutputsConfig, command: "render", vpcState: objectSubnetsVPCState},
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "443", cfg.Inputs["port"])
-			},
-		},
-		{
-			name: "render-json keeps a state output that does not convert to its declared type",
-			run:  dependentRun{vpcConfig: typedOutputsConfig, command: "render-json", vpcState: objectSubnetsVPCState},
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "443", cfg.Inputs["port"])
-			},
-		},
-		{
-			name: "a state output converts to its declared type",
+			name: "a deep include keeps the strategy of an output the unit does not declare",
 			run: dependentRun{
-				vpcConfig: typedOutputsConfig,
-				command:   "plan",
-				vpcState:  typedVPCState,
+				vpcConfig: includeOf("root", "deep") + `
+outputs {
+  output "vpc_id" {
+    mock_value = "unit-vpc"
+  }
+}
+`,
 			},
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "443", cfg.Inputs["port"])
-			},
+			vpcID:  "unit-vpc",
+			secret: "absent",
 		},
 		{
-			name: "a state output that does not convert to its declared type is an error",
+			name: "a deep include drops the strategy of an output the unit declares again",
 			run: dependentRun{
-				vpcConfig: typedOutputsConfig,
-				command:   "plan",
-				vpcState:  objectSubnetsVPCState,
+				vpcConfig: includeOf("root", "deep") + `
+outputs {
+  output "secret" {
+    mock_value = "unit-secret"
+  }
+}
+`,
 			},
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				var typeErr config.DeclaredOutputTypeError
-
-				require.ErrorAs(t, err, &typeErr)
-				assert.Equal(t, "subnet_ids", typeErr.Output)
-				assert.Equal(t, "list(string)", typeErr.Type)
-				assert.True(t, strings.HasSuffix(typeErr.TargetConfig, filepath.Join("vpc", config.DefaultTerragruntConfigPath)))
-
-				var blockErr config.DependencyBlockError
-
-				require.ErrorAs(t, err, &blockErr)
-				assert.Equal(t, "vpc", blockErr.Name)
+			vpcID:  "vpc-mock",
+			secret: "unit-secret",
+		},
+		{
+			name: "a deep include keeps the strategy of an output of the unit",
+			run: dependentRun{
+				files: map[string]string{"root.hcl": secretOutputs(bothCommands, "", "", "")},
+				vpcConfig: includeOf("root", "deep") +
+					strings.Replace(secretOutputs(bothCommands, "", "", strict), "secret-mock", "unit-secret", 1),
 			},
+			vpcID:  "vpc-mock",
+			secret: "absent",
+		},
+		{
+			name: "the mock_strategy of the unit merges into a deep included one and leaves the output strategies",
+			run: dependentRun{
+				files: map[string]string{"root.hcl": secretOutputs(`"validate"`, "", "", broad)},
+				vpcConfig: includeOf("root", "deep") + `
+outputs {
+  mock_strategy {
+    allowed_commands = ["plan"]
+  }
+}
+`,
+			},
+			vpcID:  "vpc-mock",
+			secret: "secret-mock",
+		},
+		{
+			name: "a no_merge include gives the unit none of its outputs",
+			run: dependentRun{
+				files:          map[string]string{"root.hcl": secretOutputs(bothCommands, "", "", "")},
+				vpcConfig:      includeOf("root", "no_merge"),
+				dependencyBody: `mock_outputs = { vpc_id = "app-vpc" }`,
+			},
+			vpcID:  "app-vpc",
+			secret: "absent",
+		},
+		{
+			name: "a later deep include wins by output name",
+			run: dependentRun{
+				files: map[string]string{"env.hcl": `
+outputs {
+  output "secret" {
+    mock_value = "env-secret"
+  }
+}
+`},
+				vpcConfig: includeOf("root", "deep") + includeOf("env", "deep"),
+			},
+			vpcID:  "vpc-mock",
+			secret: "env-secret",
+		},
+		{
+			name: "an autoinclude replaces the output strategies of the unit",
+			run: dependentRun{
+				files: map[string]string{
+					"vpc/" + config.DefaultAutoIncludeFile: secretOutputs(bothCommands, "", "", ""),
+				},
+				vpcConfig: secretOutputs(bothCommands, "", "", strict),
+			},
+			vpcID:  "vpc-mock",
+			secret: "secret-mock",
+		},
+		{
+			name: "the commands of a dependency block of a deep include of the dependent win",
+			run: dependentRun{
+				files:      map[string]string{"root.hcl": dependencyInclude},
+				vpcConfig:  secretOutputs(bothCommands, "", "", strict),
+				appInclude: includeOf("root", "deep"),
+			},
+			vpcID:  "vpc-mock",
+			secret: "secret-mock",
+		},
+		{
+			name: "the dependency block of the dependent replaces the one of a shallow include",
+			run: dependentRun{
+				files:      map[string]string{"root.hcl": dependencyInclude},
+				vpcConfig:  secretOutputs(bothCommands, "", "", strict),
+				appInclude: includeOf("root", "shallow"),
+			},
+			vpcID:  "vpc-mock",
+			secret: "absent",
 		},
 	}
 
@@ -712,90 +578,90 @@ func TestDependencyReadsTypedOutputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			tc.run.inputs = portInputs
+			files := map[string]string{"root.hcl": secretOutputs(bothCommands, "", "", strict)}
+			maps.Copy(files, tc.run.files)
+
+			tc.run.files = files
+			tc.run.inputs = secretInputs
+			tc.run.command = "plan"
 
 			cfg, err := resolveDependent(t, &tc.run)
-			tc.check(t, cfg, err)
+			expectSecretInputs(tc.vpcID, tc.secret)(t, cfg, err)
 		})
 	}
 }
 
-func TestDependencyReadsNullableTypedOutputs(t *testing.T) {
+func TestUnitsThatShareADeepIncludeKeepTheirOwnOutputStrategies(t *testing.T) {
 	t.Parallel()
 
+	const unitWithOwnStrategy = `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+outputs {
+  output "secret" {
+    mock_value = "vpc-secret"
+
+    mock_strategy {
+      allowed_commands = ["validate", "plan"]
+    }
+  }
+}
+`
+
+	const unitWithIncludedStrategy = `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+`
+
+	const rootStrategy = `mock_strategy { allowed_commands = ["validate"] }`
+
+	const appConfig = `
+dependency "%s" {
+  config_path = "../%s"
+}
+
+dependency "%s" {
+  config_path = "../%s"
+}
+
+inputs = {
+  vpc_secret = try(dependency.vpc.outputs.secret, "absent")
+  db_secret  = try(dependency.db.outputs.secret, "absent")
+}
+`
+
 	testCases := []struct {
-		check    func(t *testing.T, cfg *config.TerragruntConfig, err error)
-		name     string
-		nullable string
+		name  string
+		first string
+		last  string
 	}{
-		{
-			name:     "a typed nullable output that state lacks reads null",
-			nullable: "true",
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "vpc-real", cfg.Inputs["vpc_id"])
-				assert.Equal(t, true, cfg.Inputs["nat_is_null"])
-			},
-		},
-		{
-			name:     "a typed output that state lacks is an error when it is not nullable",
-			nullable: "false",
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				var missingErr config.DeclaredOutputMissingError
-
-				require.ErrorAs(t, err, &missingErr)
-				assert.Equal(t, "nat_id", missingErr.Output)
-			},
-		},
+		{name: "the unit with its own strategy read first", first: "vpc", last: "db"},
+		{name: "the unit with its own strategy read last", first: "db", last: "vpc"},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg, err := resolveDependent(t, &dependentRun{
-				vpcConfig: strings.Replace(nullableTypedOutputsConfig, "%s", tc.nullable, 1),
-				inputs:    nullableTypedInputs,
+			cfg, err := resolveStackDependent(t, &stackDependentRun{
+				files: map[string]string{
+					"root.hcl":           secretOutputs(`"validate", "plan"`, "", "", rootStrategy),
+					"vpc/terragrunt.hcl": unitWithOwnStrategy,
+					"vpc/main.tf":        vpcModule,
+					"db/terragrunt.hcl":  unitWithIncludedStrategy,
+					"db/main.tf":         vpcModule,
+				},
+				appConfig: fmt.Sprintf(appConfig, tc.first, tc.first, tc.last, tc.last),
 				command:   "plan",
-				vpcState:  vpcStateWithOnlyVPCID,
-			})
-			tc.check(t, cfg, err)
-		})
-	}
-}
-
-func TestDependencyMergeKeepsDeclaredTypes(t *testing.T) {
-	t.Parallel()
-
-	const stateWithoutPort = `{
-  "subnet_ids": {"sensitive": false, "type": ["tuple", ["string"]], "value": ["subnet-real"]}
-}`
-
-	testCases := []struct {
-		name     string
-		strategy string
-	}{
-		{name: "a shallow merge", strategy: "shallow"},
-		{name: "a deep merge of maps", strategy: "deep_map_only"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := resolveDependent(t, &dependentRun{
-				vpcConfig: strings.Replace(mergedTypedOutputsConfig, "%s", tc.strategy, 1),
-				inputs:    mergedTypedInputs,
-				command:   "plan",
-				vpcState:  stateWithoutPort,
 			})
 			require.NoError(t, err)
-			assert.Equal(t, true, cfg.Inputs["subnets_are_a_list"])
-			assert.Equal(t, "8080", cfg.Inputs["port"])
+			assert.Equal(t, "vpc-secret", cfg.Inputs["vpc_secret"])
+			assert.Equal(t, "absent", cfg.Inputs["db_secret"])
 		})
 	}
 }
@@ -868,48 +734,7 @@ inputs = {
 	assert.Equal(t, "b-mock", cfg.Inputs["b"])
 }
 
-func TestDependencyMergeKeepsMockOfTheDependentThatDoesNotConvert(t *testing.T) {
-	t.Parallel()
-
-	const vpcConfig = `
-outputs {
-  mock_strategy {
-    allowed_commands = ["plan"]
-    merge_with_state = "shallow"
-  }
-
-  output "id" {
-    type       = string
-    mock_value = "id-mock"
-  }
-
-  output "ready" {
-    type       = string
-    mock_value = "ready-mock"
-  }
-}
-`
-
-	const inputs = `
-inputs = {
-  id_x  = dependency.vpc.outputs.id.x
-  ready = dependency.vpc.outputs.ready
-}
-`
-
-	cfg, err := resolveDependent(t, &dependentRun{
-		vpcConfig:      vpcConfig,
-		dependencyBody: `mock_outputs = { id = { x = "mock" } }`,
-		inputs:         inputs,
-		command:        "plan",
-		vpcState:       `{"ready": {"sensitive": false, "type": "string", "value": "yes"}}`,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "mock", cfg.Inputs["id_x"])
-	assert.Equal(t, "yes", cfg.Inputs["ready"])
-}
-
-func TestDependencyDeepMergeFillsAbsentOptionalAttributes(t *testing.T) {
+func TestDependencyDeepMergeFillsAbsentAttributes(t *testing.T) {
 	t.Parallel()
 
 	const inputs = `
@@ -920,10 +745,10 @@ inputs = {
 `
 
 	cfg, err := resolveDependent(t, &dependentRun{
-		vpcConfig: optionalAttributeOutputsConfig,
+		vpcConfig: deepMergeOutputsConfig,
 		inputs:    inputs,
 		command:   "plan",
-		vpcState:  stateWithoutOptionalAttribute,
+		vpcState:  stateWithoutNewAttribute,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "real", cfg.Inputs["old"])
@@ -979,7 +804,9 @@ inputs = {
 
 // dependentRun is a unit app that reads the unit vpc through a dependency block.
 type dependentRun struct {
+	files          map[string]string
 	vpcConfig      string
+	appInclude     string
 	dependencyBody string
 	inputs         string
 	command        string
@@ -995,12 +822,16 @@ func resolveDependent(t *testing.T, run *dependentRun) (*config.TerragruntConfig
 	fsys := vfs.NewMemMapFS()
 	vpcDir := filepath.Join(root, "vpc")
 	appConfigPath := filepath.Join(root, "app", config.DefaultTerragruntConfigPath)
-	appConfig := strings.Replace(dependentConfigWithoutInputs, "%s", run.dependencyBody, 1) + run.inputs
+	appConfig := run.appInclude + strings.Replace(dependentConfigWithoutInputs, "%s", run.dependencyBody, 1) + run.inputs
 
 	files := map[string]string{
 		filepath.Join(vpcDir, config.DefaultTerragruntConfigPath): run.vpcConfig,
 		filepath.Join(vpcDir, "main.tf"):                          vpcModule,
 		appConfigPath:                                             appConfig,
+	}
+
+	for path, content := range run.files {
+		files[filepath.Join(root, filepath.FromSlash(path))] = content
 	}
 
 	for path, content := range files {

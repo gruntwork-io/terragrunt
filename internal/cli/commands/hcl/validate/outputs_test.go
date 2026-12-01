@@ -363,20 +363,6 @@ inputs = {
 func TestRunValidateOutputsContractsMockOutputs(t *testing.T) {
 	t.Parallel()
 
-	const typedVPC = `
-outputs {
-  output "vpc_id" {
-    type       = string
-    mock_value = "vpc-mock"
-  }
-
-  output "subnet_ids" {
-    type       = list(string)
-    mock_value = []
-  }
-}
-`
-
 	testCases := []struct {
 		overrides       map[string]string
 		name            string
@@ -435,39 +421,38 @@ dependency "vpc" {
 			expectedLine:    6,
 		},
 		{
-			name: "a mock that does not match the declared type is reported at its value",
+			name: "a key of an object in parentheses is read too",
 			overrides: map[string]string{
-				"vpc/terragrunt.hcl": typedVPC,
 				"app/terragrunt.hcl": `
 dependency "vpc" {
   config_path = "../vpc"
 
-  mock_outputs = {
-    vpc_id     = "app-mock"
-    subnet_ids = { a = "b" }
-  }
+  mock_outputs = ({
+    nat_id = "nat-mock"
+  })
 }
 `,
 			},
-			expectedSummary: "Mock output type mismatch",
-			expectedCode:    `{ a = "b" }`,
-			expectedLine:    7,
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    "nat_id",
+			expectedLine:    6,
 		},
 		{
-			name: "a mock that converts to the declared type passes",
+			name: "a key that is not a string is read as the string HCL converts it to",
 			overrides: map[string]string{
-				"vpc/terragrunt.hcl": typedVPC,
 				"app/terragrunt.hcl": `
 dependency "vpc" {
   config_path = "../vpc"
 
   mock_outputs = {
-    vpc_id     = 5
-    subnet_ids = ["subnet-app"]
+    (1) = "mock"
   }
 }
 `,
 			},
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    "(1)",
+			expectedLine:    6,
 		},
 		{
 			name: "mock_outputs that is not a literal object is not read",
@@ -587,6 +572,59 @@ dependency "dep" {
 	assert.Equal(t, 10, diag.Range.Start.Line)
 }
 
+func TestRunValidateOutputsContractsMockOutputsOfExpandedDependencyOfADeepInclude(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(expandedContractFiles, map[string]string{
+		"root.hcl": `
+dependency "dep" {
+  expansion {
+    for_each = toset(["b"])
+  }
+
+  config_path = "${get_terragrunt_dir()}/../${each.key}"
+
+  mock_outputs = {
+    a_id = "root-mock"
+  }
+}
+`,
+		"app/terragrunt.hcl": `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+locals {
+  mocks = { b_id = "app-mock" }
+}
+
+dependency "dep" {
+  expansion {
+    for_each = toset(["b"])
+  }
+
+  config_path = "../${each.key}"
+
+  mock_outputs = local.mocks
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+
+	diag := result.diags[0]
+
+	assert.Equal(t, "Undeclared mock output", diag.Summary)
+	assert.Contains(t, diag.Detail, `dependency "dep[b]"`)
+	require.NotNil(t, diag.Range)
+	assert.Equal(t, filepath.Join(result.root, "root.hcl"), diag.Range.Filename)
+	assert.Equal(t, 10, diag.Range.Start.Line)
+}
+
 // TestRunValidateOutputsContractsMockOutputsOfIncludes checks only the mock_outputs keys that the include merge keeps.
 func TestRunValidateOutputsContractsMockOutputsOfIncludes(t *testing.T) {
 	t.Parallel()
@@ -620,35 +658,8 @@ inputs = {
 }
 `
 
-	const typedVPC = `
-outputs {
-  output "vpc_id" {
-    mock_value = "vpc-mock"
-  }
-
-  output "subnet_ids" {
-    type       = list(string)
-    mock_value = []
-  }
-}
-`
-
-	const tupleVPC = `
-outputs {
-  output "vpc_id" {
-    mock_value = "vpc-mock"
-  }
-
-  output "subnet_ids" {
-    type       = tuple([string])
-    mock_value = ["subnet-mock"]
-  }
-}
-`
-
 	testCases := []struct {
 		expectedLines map[string]int
-		vpcConfig     string
 		name          string
 		mergeStrategy string
 		rootMock      string
@@ -667,43 +678,6 @@ outputs {
 			appMock:       `vpc_id = "app-mock"`,
 			expectedLines: map[string]int{"Undeclared mock output in root.hcl": 6},
 		},
-		{
-			name:          "a value of a parent block that the child block replaces is not checked",
-			vpcConfig:     typedVPC,
-			mergeStrategy: "shallow",
-			rootMock:      `subnet_ids = { a = "x" }`,
-			appMock:       `subnet_ids = ["subnet-app"]`,
-		},
-		{
-			name:          "a valid value of a parent block that the child block replaces is not reported",
-			vpcConfig:     typedVPC,
-			mergeStrategy: "shallow",
-			rootMock:      `subnet_ids = ["subnet-ok"]`,
-			appMock:       `subnet_ids = { a = "x" }`,
-			expectedLines: map[string]int{"Mock output type mismatch in terragrunt.hcl": 11},
-		},
-		{
-			name:          "a value that the deep merge combines is checked at each part",
-			vpcConfig:     typedVPC,
-			mergeStrategy: "deep",
-			rootMock:      `subnet_ids = { a = "x" }`,
-			appMock:       `subnet_ids = { b = "y" }`,
-			expectedLines: map[string]int{
-				"Mock output type mismatch in root.hcl":       6,
-				"Mock output type mismatch in terragrunt.hcl": 11,
-			},
-		},
-		{
-			name:          "a merged value is checked when each part matches the type",
-			vpcConfig:     tupleVPC,
-			mergeStrategy: "deep",
-			rootMock:      `subnet_ids = ["a"]`,
-			appMock:       `subnet_ids = ["b"]`,
-			expectedLines: map[string]int{
-				"Mock output type mismatch in root.hcl":       6,
-				"Mock output type mismatch in terragrunt.hcl": 11,
-			},
-		},
 	}
 
 	for _, tc := range testCases {
@@ -718,9 +692,6 @@ outputs {
 					tc.appMock,
 					1,
 				),
-			}
-			if tc.vpcConfig != "" {
-				overrides["vpc/terragrunt.hcl"] = tc.vpcConfig
 			}
 
 			files := withFiles(outputsContractFiles, overrides)
@@ -765,20 +736,8 @@ dependency "vpc" {
 `
 
 	files := withFiles(outputsContractFiles, map[string]string{
-		"vpc/terragrunt.hcl": `
-outputs {
-  output "vpc_id" {
-    mock_value = "vpc-mock"
-  }
-
-  output "subnet_ids" {
-    type       = list(string)
-    mock_value = []
-  }
-}
-`,
-		"root.hcl": strings.Replace(includedConfig, "%s", `subnet_ids = ["subnet-ok"]`, 1),
-		"env.hcl":  strings.Replace(includedConfig, "%s", `subnet_ids = { a = "x" }`, 1),
+		"root.hcl": strings.Replace(includedConfig, "%s", `legacy_id = "legacy-mock"`, 1),
+		"env.hcl":  strings.Replace(includedConfig, "%s", `nat_id = "nat-mock"`, 1),
 		"app/terragrunt.hcl": `
 include "root" {
   path = find_in_parent_folders("root.hcl")
@@ -801,7 +760,7 @@ inputs = {
 
 	diag := result.diags[0]
 
-	assert.Equal(t, "Mock output type mismatch", diag.Summary)
+	assert.Equal(t, "Undeclared mock output", diag.Summary)
 	require.NotNil(t, diag.Range)
 	assert.Equal(t, filepath.Join(result.root, "env.hcl"), diag.Range.Filename)
 	assert.Equal(t, 6, diag.Range.Start.Line)
@@ -2425,35 +2384,22 @@ dependency "db" {
 func TestRunValidateOutputsContractsSkipsMockOutputsOfIncludeBlocksThatDoNotMerge(t *testing.T) {
 	t.Parallel()
 
-	const typedVPC = `
-outputs {
-  output "vpc_id" {
-    mock_value = "vpc-mock"
-  }
-
-  output "subnet_ids" {
-    type       = list(string)
-    mock_value = []
-  }
-}
-`
-
 	const rootConfig = `
 dependency "vpc" {
   config_path = "${get_terragrunt_dir()}/../vpc"
 
   mock_outputs = {
-    subnet_ids = ["subnet-ok"]
+    legacy_id = "root-mock"
   }
 }
 `
 
-	const invalidMock = `
+	const undeclaredMock = `
 dependency "vpc" {
   config_path = "../vpc"
 
   mock_outputs = {
-    subnet_ids = { a = "x" }
+    legacy_id = "app-mock"
   }
 }
 `
@@ -2475,17 +2421,7 @@ dependency "vpc" {
   config_path = "${get_terragrunt_dir()}/../vpc"
 
   mock_outputs = {
-    subnet_ids = { a = "x" }
-  }
-}
-`
-
-	const validMock = `
-dependency "vpc" {
-  config_path = "../vpc"
-
-  mock_outputs = {
-    subnet_ids = ["subnet-ok"]
+    legacy_id = "env-mock"
   }
 }
 `
@@ -2509,7 +2445,7 @@ dependency "net" {
   config_path = "${get_terragrunt_dir()}/../vpc"
 
   mock_outputs = {
-    subnet_ids = { a = "x" }
+    legacy_id = "net-mock"
   }
 }
 `
@@ -2522,7 +2458,7 @@ dependency "net" {
   "dependency": {
     "vpc": {
       "config_path": "../vpc",
-      "mock_outputs": {"subnet_ids": {"a": "x"}}
+      "mock_outputs": {"legacy_id": "app-mock"}
     }
   }
 }`
@@ -2559,7 +2495,7 @@ dependency "vpc" {
 			name: "a block of a shallow include that the autoinclude replaces",
 			files: map[string]string{
 				"app/terragrunt.hcl":             rootInclude + inputs,
-				"app/terragrunt.autoinclude.hcl": invalidMock,
+				"app/terragrunt.autoinclude.hcl": undeclaredMock,
 			},
 			expectedFile: filepath.Join("app", config.DefaultAutoIncludeFile),
 			expectedLine: 6,
@@ -2567,7 +2503,7 @@ dependency "vpc" {
 		{
 			name: "a block of an exposed include that does not merge",
 			files: map[string]string{
-				"app/terragrunt.hcl": noMergeInclude + invalidMock + inputs,
+				"app/terragrunt.hcl": noMergeInclude + undeclaredMock + inputs,
 			},
 			expectedFile: filepath.Join("app", config.DefaultTerragruntConfigPath),
 			expectedLine: 12,
@@ -2584,7 +2520,7 @@ dependency "vpc" {
   config_path = "${get_terragrunt_dir()}/../vpc"
 
   mock_outputs = {
-    subnet_ids = ["subnet-ok"]
+    legacy_id = "root-mock"
   }
 }
 `,
@@ -2597,7 +2533,7 @@ dependency "vpc" {
   config_path = "../vpc"
 
   mock_outputs = {
-    subnet_ids = { a = "x" }
+    legacy_id = "app-mock"
   }
 }
 `,
@@ -2640,10 +2576,10 @@ include "shared" {
 			name: "an expanded block of a shallow include that a block with mocks from locals replaces",
 			files: map[string]string{
 				"net.hcl":  netConfig,
-				"root.hcl": fmt.Sprintf(expandedVPC, `["a"]`, parentVPCPath, `{ subnet_ids = ["subnet-ok"] }`),
+				"root.hcl": fmt.Sprintf(expandedVPC, `["a"]`, parentVPCPath, `{ legacy_id = "root-mock" }`),
 				"app/terragrunt.hcl": rootInclude + netInclude + fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", "local.mocks") + `
 locals {
-  mocks = { subnet_ids = { a = "x" } }
+  mocks = { legacy_id = "app-mock" }
 }
 `,
 			},
@@ -2653,7 +2589,7 @@ locals {
 		{
 			name: "an expanded block of a shallow include with an element that no block replaces",
 			files: map[string]string{
-				"root.hcl": fmt.Sprintf(expandedVPC, `["a", "b"]`, parentVPCPath, `{ subnet_ids = { a = "x" } }`),
+				"root.hcl": fmt.Sprintf(expandedVPC, `["a", "b"]`, parentVPCPath, `{ legacy_id = "root-mock" }`),
 				"app/terragrunt.hcl": rootInclude +
 					fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ subnet_ids = ["subnet-ok"] }`),
 			},
@@ -2663,8 +2599,8 @@ locals {
 		{
 			name: "an expanded block of the unit that the autoinclude replaces",
 			files: map[string]string{
-				"app/terragrunt.hcl":             fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ subnet_ids = ["subnet-ok"] }`),
-				"app/terragrunt.autoinclude.hcl": fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ subnet_ids = { a = "x" } }`),
+				"app/terragrunt.hcl":             fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ legacy_id = "app-mock" }`),
+				"app/terragrunt.autoinclude.hcl": fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ legacy_id = "auto-mock" }`),
 			},
 			expectedFile: filepath.Join("app", config.DefaultAutoIncludeFile),
 			expectedLine: 9,
@@ -2673,7 +2609,7 @@ locals {
 			name: "a block of the unit that an include of the autoinclude replaces",
 			files: map[string]string{
 				"env.hcl":                        envConfig,
-				"app/terragrunt.hcl":             validMock + inputs,
+				"app/terragrunt.hcl":             undeclaredMock + inputs,
 				"app/terragrunt.autoinclude.hcl": envInclude,
 			},
 			expectedFile: "env.hcl",
@@ -2693,7 +2629,7 @@ locals {
 			name: "a block of an include of the autoinclude that the autoinclude replaces",
 			files: map[string]string{
 				"app/terragrunt.hcl":             inputs,
-				"app/terragrunt.autoinclude.hcl": rootInclude + invalidMock,
+				"app/terragrunt.autoinclude.hcl": rootInclude + undeclaredMock,
 			},
 			expectedFile: filepath.Join("app", config.DefaultAutoIncludeFile),
 			expectedLine: 10,
@@ -2704,7 +2640,7 @@ locals {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			overrides := map[string]string{"vpc/terragrunt.hcl": typedVPC, "root.hcl": rootConfig}
+			overrides := map[string]string{"root.hcl": rootConfig}
 			maps.Copy(overrides, tc.files)
 
 			files := withFiles(outputsContractFiles, overrides)
@@ -2717,7 +2653,7 @@ locals {
 			require.Error(t, result.err)
 			require.Len(t, result.diags, 1)
 			require.NotNil(t, result.diags[0].Range)
-			assert.Equal(t, "Mock output type mismatch", result.diags[0].Summary)
+			assert.Equal(t, "Undeclared mock output", result.diags[0].Summary)
 			assert.Equal(t, filepath.Join(result.root, tc.expectedFile), result.diags[0].Range.Filename)
 			assert.Equal(t, tc.expectedLine, result.diags[0].Range.Start.Line)
 		})
@@ -3172,6 +3108,57 @@ include "z" {
 			require.Equal(t, 7, subjects[0].Start.Line)
 		})
 	}
+}
+
+func TestRunValidateInputsAndOutputsChecksMockOutputsOfAnExpandedDependencyAfterABareInclude(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(expandedContractFiles, map[string]string{
+		"root.hcl": "",
+		"app/terragrunt.hcl": `
+include {
+  path = find_in_parent_folders("root.hcl")
+}
+
+dependency "dep" {
+  expansion {
+    for_each = toset(["a", "b"])
+  }
+
+  config_path = "../${each.key}"
+
+  mock_outputs = {
+    a_id = "mock"
+  }
+}
+
+inputs = {
+  id = "app"
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{
+		files:       files,
+		experiments: []string{experiment.OutputsBlock},
+		inputs:      true,
+		outputs:     true,
+	})
+
+	require.Error(t, result.err)
+
+	var subjects []*hcl.Range
+
+	for _, leaf := range joinedLeaves(result.err) {
+		diag, ok := errors.AsType[*hcl.Diagnostic](leaf)
+		if ok && diag.Summary == "Undeclared mock output" {
+			subjects = append(subjects, diag.Subject)
+		}
+	}
+
+	require.Len(t, subjects, 1)
+	require.Equal(t, filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath), subjects[0].Filename)
+	require.Equal(t, 14, subjects[0].Start.Line)
 }
 
 // TestRunOutputsFlagRequiresExperiment expects --outputs to fail while the outputs-block experiment is off.
