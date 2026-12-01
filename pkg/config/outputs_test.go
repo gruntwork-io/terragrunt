@@ -1854,12 +1854,11 @@ outputs {
 `,
 			command:           "plan",
 			ignoreDiagnostics: true,
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
 				t.Helper()
 
-				var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-				require.ErrorAs(t, err, &noOutputsErr)
+				require.NoError(t, err)
+				assert.Empty(t, cfg.Inputs["vpc_id"])
 			},
 		},
 		{
