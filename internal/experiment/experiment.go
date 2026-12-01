@@ -74,8 +74,9 @@ const (
 	// --auth-provider-cmd in specific phases. The
 	// --no-discovery-auth-provider-cmd flag is enabled by default.
 	OptOutAuth = "opt-out-auth"
-	// HookContextEnv exposes additional TG_CTX_* environment variables to hook
-	// scripts: TG_CTX_HOOK_TYPE, TG_CTX_SOURCE, and TG_CTX_TERRAGRUNT_DIR.
+	// HookContextEnv names the now-stable TG_CTX_HOOK_TYPE, TG_CTX_SOURCE, and
+	// TG_CTX_TERRAGRUNT_DIR environment variables set for every hook. They are
+	// set without enabling the experiment.
 	HookContextEnv = "hook-context-env"
 	// OptionalHooks names the now-stable --no-hooks flag, which skips
 	// before_hook, after_hook, and error_hook blocks during a run. The flag is
@@ -246,7 +247,8 @@ func NewExperiments() Experiments {
 			Status: StatusCompleted,
 		},
 		{
-			Name: HookContextEnv,
+			Name:   HookContextEnv,
+			Status: StatusCompleted,
 		},
 		{
 			Name:   OptionalHooks,
