@@ -4,6 +4,7 @@ import { docsLoader } from '@astrojs/starlight/loaders';
 import { docsSchema } from '@astrojs/starlight/schema';
 import { glob, file } from 'astro/loaders';
 import { changelogSchema } from './lib/changelog';
+import { expandLists, knownLists } from './lib/hcl/lists';
 import { publishedOnly } from './lib/release';
 import { releaseVersionSchema } from './lib/versions';
 
@@ -93,15 +94,22 @@ const hclItem = {
 	examples: hclExamples,
 };
 
+// Markdown in which a line holding only `{{list:<name>}}` becomes a bullet per
+// item of that list, from `lib/hcl/lists.ts`.
+const markdownWithLists = z
+	.string()
+	.refine(knownLists, { message: 'A {{list:<name>}} line names a list that does not exist' })
+	.transform(expandLists);
+
 // An attribute set inside a block. `type` uses HCL type syntax, e.g.
-// `list(string)`. `description` is Markdown. An attribute with `since` is left
-// out of its block until that release.
+// `list(string)`. `description` is Markdown with lists. An attribute with
+// `since` is left out of its block until that release.
 const hclAttributeFields = {
 	name: z.string(),
 	type: z.string(),
 	required: z.boolean().default(false),
 	default: z.string().optional(),
-	description: z.string(),
+	description: markdownWithLists,
 	since: releaseVersionSchema.optional(),
 };
 
@@ -169,10 +177,12 @@ const hclBlockLabels = z.array(z.object({ name: z.string(), description: z.strin
 
 // A block that only appears inside another block, e.g. `before_hook` inside
 // `terraform`. Its attributes share one `example`, HCL showing the block inside
-// its parent. `description` is Markdown.
+// its parent. `description` is Markdown. A block with `since` is left out of its
+// parent until that release.
 const hclNestedBlock = z.object({
 	name: z.string().regex(/^[a-z][a-z0-9_]*$/),
 	description: z.string(),
+	since: releaseVersionSchema.optional(),
 	labels: hclBlockLabels.optional(),
 	attributes: requiredFirst(z.object(hclAttributeFields).refine(...requiredHasNoDefault)),
 	example: z.string(),

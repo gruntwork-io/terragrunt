@@ -184,8 +184,10 @@ func resolveValues(
 	}
 
 	resolved, diags := decls.Resolve(supplied, valuesblock.Component{
-		Kind:     declaringKind(file.ConfigPath),
-		Location: util.RelPathForLog(pctx.RootWorkingDir, file.ConfigPath, pctx.LogShowAbsPaths),
+		Kind:         declaringKind(file.ConfigPath),
+		Location:     util.RelPathForLog(pctx.RootWorkingDir, file.ConfigPath, pctx.LogShowAbsPaths),
+		BaseDir:      pctx.RootWorkingDir,
+		ShowAbsPaths: pctx.LogShowAbsPaths,
 	})
 
 	if err := handleValuesDiagnostics(files, diags); err != nil {

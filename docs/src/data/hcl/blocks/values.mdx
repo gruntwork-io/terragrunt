@@ -85,10 +85,43 @@ blocks:
           description = "Tags to add to every resource."
         }
       }
+  - name: validation
+    since: v1.2.4
+    description: Goes inside a `value` block and rejects a value that fails its `condition`. A `value` block can have more than one, and the value has to pass each. The `default` has to pass them too.
+    attributes:
+      - name: condition
+        type: bool
+        required: true
+        description: |
+          Returns `true` for a valid value. It has to read the value as `values.<name>`, and can't read another value, `local`, or `dependency`.
+
+          It can call the [OpenTofu built-in functions](/reference/hcl/functions/#opentofuterraform-built-in-functions) except these:
+
+          {{list:validation-excluded-functions}}
+
+          It can't call Terragrunt functions, such as `get_env()`.
+      - name: error_message
+        type: string
+        required: true
+        description: The message Terragrunt reports when `condition` returns `false`. It can read the value and call functions the same way `condition` can.
+    example: |
+      # terragrunt.hcl
+
+      values {
+        value "name" {
+          type = string
+
+          validation {
+            condition     = can(regex("^[a-z-]+$", values.name))
+            error_message = "The name must be lowercase letters and dashes, not \"${values.name}\"."
+          }
+        }
+      }
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 import SideBySide from '@components/SideBySide.astro';
+import Since from '@components/Since.astro';
 
 <Aside type="tip" title="Experimental">
   The `values` block needs the [`values-block`](/reference/experiments/active#values-block) experiment. Enable it with `--experiment values-block` or `TG_EXPERIMENT=values-block`. Without the experiment, a config that has the block fails with an error.
@@ -107,6 +140,12 @@ Before Terragrunt evaluates the rest of the config, it resolves `values` from `t
 - A value the file doesn't set, or sets to `null`, takes its `default`. A value without a default is required, and leaving it unset or `null` is an error.
 - With `nullable = true`, a value set to `null` stays `null`.
 - Each value converts to its `type` by the same rules as an OpenTofu variable, so `"2"` becomes the number `2` for a `number` value. The `optional()` attributes of an object type take their defaults.
+
+<Since version="v1.2.4">
+
+- Each value has to pass the `condition` of every `validation` block in its declaration, or Terragrunt reports the block's `error_message`. A `default` that fails is an error too.
+
+</Since>
 
 A unit or stack with no `terragrunt.values.hcl` gets only its defaults. If it declares a required value, reading its config fails. That includes the catalog's own copy: `terragrunt hcl validate` on a catalog unit fails, and so do `stack generate` and `run --all` from a directory that contains a catalog stack. Give every value a default to read the config without a values file.
 
@@ -165,6 +204,50 @@ Generation fails at the `tag` key and suggests the `tags` value the unit declare
 ```
 
 Terragrunt checks the values again when it reads the unit or stack config, so the same errors point at the line of a `terragrunt.values.hcl` file you edit by hand.
+
+<Since version="v1.2.4">
+
+A value that fails a `validation` block stops generation in the same way:
+
+<SideBySide>
+
+```hcl title="live/terragrunt.stack.hcl"
+unit "app" {
+  source = "../catalog/units/app"
+  path   = "app"
+
+  values = {
+    name = "Payments"
+  }
+}
+```
+
+```hcl title="catalog/units/app/terragrunt.hcl"
+values {
+  value "name" {
+    type = string
+
+    validation {
+      condition     = can(regex("^[a-z-]+$", values.name))
+      error_message = "The name must be lowercase letters and dashes, not \"${values.name}\"."
+    }
+  }
+}
+```
+
+</SideBySide>
+
+The error points at the `name` key, shows the `error_message`, and names where the `validation` block is in the generated unit:
+
+```text
+18:10:44.033 ERROR  Error: Invalid value "name" for unit "app"
+18:10:44.033 ERROR    on /path/to/live/terragrunt.stack.hcl line 6, in unit "app":
+18:10:44.033 ERROR     6:     name = "Payments"
+18:10:44.033 ERROR  The name must be lowercase letters and dashes, not "Payments".
+18:10:44.033 ERROR  This was checked by the validation rule at ./.terragrunt-stack/app/terragrunt.hcl:5,5-15.
+```
+
+</Since>
 
 ### Checking references with hcl validate
 

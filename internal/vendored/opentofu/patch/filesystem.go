@@ -102,13 +102,12 @@ func Functions(
 	onRead func(path string),
 ) map[string]function.Function {
 	return map[string]function.Function{
-		"abspath":      AbsPathFunc(v),
-		"base64decode": Base64DecodeFunc(l),
-		"pathexpand":   PathExpandFunc(v),
-		"file":         FileFunc(v, baseDir, false, onRead),
-		"filebase64":   FileFunc(v, baseDir, true, onRead),
-		"fileexists":   FileExistsFunc(v, baseDir, onRead),
-		"fileset":      FileSetFunc(v, baseDir, onRead),
+		"abspath":    AbsPathFunc(v),
+		"pathexpand": PathExpandFunc(v),
+		"file":       FileFunc(v, baseDir, false, onRead),
+		"filebase64": FileFunc(v, baseDir, true, onRead),
+		"fileexists": FileExistsFunc(v, baseDir, onRead),
+		"fileset":    FileSetFunc(v, baseDir, onRead),
 		"filebase64sha256": FileHashFunc(
 			v, baseDir, sha256.New, base64EncodeToString, onRead,
 		),

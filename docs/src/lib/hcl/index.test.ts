@@ -296,6 +296,24 @@ describe('referenceMarkdown', () => {
 		expect(referenceMarkdown(variableEntry({}))).toEqual({ before: '## Usage', after: '' });
 	});
 
+	test('indents the later lines of a nested attribute description under its list item', () => {
+		const entry = blockEntry({
+			blocks: [
+				{
+					name: 'check',
+					description: 'Checks a value.',
+					attributes: [
+						{ name: 'condition', type: 'bool', required: true, description: 'Returns true.\n\nIt can call:\n\n- `abs()`\n- `max()`\n' },
+					],
+					example: 'check {}',
+				},
+			],
+		});
+		expect(referenceMarkdown(entry).after).toContain(
+			'- `condition` (`bool`, required): Returns true.\n\n  It can call:\n\n  - `abs()`\n  - `max()`\n\n```hcl',
+		);
+	});
+
 	test('escapes pipes in table cells', () => {
 		const entry = functionEntry({
 			params: [{ name: 'mode', type: 'string', optional: false, description: 'Either `a|b` or `c`.' }],

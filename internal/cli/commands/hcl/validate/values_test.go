@@ -506,6 +506,57 @@ func TestRunValidateValuesFileOfStack(t *testing.T) {
 	requireOnlyDiagnosticAt(t, result, `Undeclared value "regoin"`, "live/terragrunt.values.hcl", 2)
 }
 
+// TestRunValidateReportsInvalidValidationRuleOnce pins that a validation rule that reads something other than its
+// value is reported once, at the reference, without a values file.
+func TestRunValidateReportsInvalidValidationRuleOnce(t *testing.T) {
+	t.Parallel()
+
+	result := runValidate(t, &validateRun{
+		files: map[string]string{
+			"catalog/units/app/terragrunt.hcl": `values {
+  value "name" {
+    default = "api"
+
+    validation {
+      condition     = values.name != local.reserved
+      error_message = "Reserved."
+    }
+  }
+}
+`,
+		},
+		experiments: []string{experiment.ValuesBlock},
+	})
+
+	requireOnlyDiagnosticAt(t, result, "Invalid reference in validation rule", "catalog/units/app/terragrunt.hcl", 6)
+}
+
+// TestRunValidateReportsFailedValidationAtValuesFile pins that a value that fails a validation rule is reported at
+// the values file line that sets it.
+func TestRunValidateReportsFailedValidationAtValuesFile(t *testing.T) {
+	t.Parallel()
+
+	result := runValidate(t, &validateRun{
+		files: map[string]string{
+			"app/terragrunt.hcl": `values {
+  value "region" {
+    validation {
+      condition     = startswith(values.region, "eu-")
+      error_message = "The region must be in the EU."
+    }
+  }
+}
+`,
+			"app/terragrunt.values.hcl": "region = \"us-east-1\"\n",
+		},
+		experiments: []string{experiment.ValuesBlock},
+	})
+
+	diag := requireOnlyDiagnosticAt(t, result, `Invalid value "region"`, "app/terragrunt.values.hcl", 1)
+	assert.Equal(t, "The region must be in the EU.\n\n"+
+		"This was checked by the validation rule at ./app/terragrunt.hcl:3,5-15.", diag.Detail)
+}
+
 // requireOnlyDiagnosticAt requires that result has one diagnostic, with summary, starting at line of file.
 func requireOnlyDiagnosticAt(
 	t *testing.T,

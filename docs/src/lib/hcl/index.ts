@@ -282,7 +282,7 @@ function mapKeyMarkdown(key: MapKey, indent: string): string {
 	if (key.default !== undefined) meta.push(`default ${code(key.default)}`);
 	if (key.provisioning) meta.push('used by Terragrunt for backend provisioning');
 	if (key.deprecated) meta.push('deprecated');
-	const line = `${indent}- ${code(key.name)} (${meta.join(', ')}): ${key.description}`;
+	const line = listItem(indent, `${code(key.name)} (${meta.join(', ')})`, key.description);
 	const children = (key.keys ?? []).map((child) => mapKeyMarkdown(child, `${indent}  `));
 	return [line, ...children].join('\n');
 }
@@ -292,7 +292,7 @@ function nestedBlockMarkdown(block: NestedBlock): string {
 	const attributes = block.attributes.map((attr) => {
 		const meta = [code(attr.type), attr.required ? 'required' : 'optional'];
 		if (attr.default !== undefined) meta.push(`default ${code(attr.default)}`);
-		return `- ${code(attr.name)} (${meta.join(', ')}): ${attr.description}`;
+		return listItem('', `${code(attr.name)} (${meta.join(', ')})`, attr.description);
 	});
 	const lists = [
 		...(labels.length ? ['Labels:', labels.join('\n')] : []),
@@ -302,7 +302,13 @@ function nestedBlockMarkdown(block: NestedBlock): string {
 }
 
 function blockLabelMarkdown(label: BlockLabel): string {
-	return `- ${code(label.name)}: ${label.description}`;
+	return listItem('', code(label.name), label.description);
+}
+
+function listItem(indent: string, head: string, description: string): string {
+	const [first, ...rest] = description.trim().split('\n');
+	const continued = rest.map((line) => (line ? `${indent}  ${line}` : line));
+	return [`${indent}- ${head}: ${first}`, ...continued].join('\n');
 }
 
 function blockAttributeMarkdown(attr: BlockAttribute): string {

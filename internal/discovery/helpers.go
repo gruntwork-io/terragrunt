@@ -468,7 +468,12 @@ func stackDependencyPaths(
 			ctx,
 			v.FS,
 			depPath,
-			&inthclparse.StackDirArgs{FuncsFor: funcsFor, VarsFor: varsFor},
+			&inthclparse.StackDirArgs{
+				FuncsFor:        funcsFor,
+				VarsFor:         varsFor,
+				RootWorkingDir:  pctx.RootWorkingDir,
+				LogShowAbsPaths: pctx.LogShowAbsPaths,
+			},
 		)
 		if err != nil {
 			return nil, NewStackDependencyExpansionError(depPath, err)
