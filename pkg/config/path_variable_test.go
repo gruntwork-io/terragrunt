@@ -1189,17 +1189,15 @@ func TestPathVariableInStackFileEvalVariables(t *testing.T) {
 	stackDir := venvtest.Root("/repo/stack")
 
 	testCases := []struct {
-		want        map[string]cty.Value
+		want        cty.Value
 		name        string
 		experiments []string
 	}{
-		{name: "experiment disabled", want: map[string]cty.Value{}},
+		{name: "experiment disabled", want: cty.NilVal},
 		{
 			name:        "experiment enabled",
 			experiments: []string{experiment.PathVariable},
-			want: map[string]cty.Value{
-				config.MetadataPath: cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}),
-			},
+			want:        cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}),
 		},
 	}
 
@@ -1220,7 +1218,7 @@ func TestPathVariableInStackFileEvalVariables(t *testing.T) {
 			vars, err := config.TerragruntEvalVariables(ctx, l, stackPctx, stackPath, nil)
 			require.NoError(t, err)
 
-			assert.Equal(t, tc.want, vars)
+			assert.Equal(t, tc.want, vars[config.MetadataPath])
 		})
 	}
 }

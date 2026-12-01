@@ -7,10 +7,15 @@ experiment: commands-variable
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
   The `commands` variable needs the [`commands-variable`](/reference/experiments/active#commands-variable) experiment. Enable it with `--experiment commands-variable` or `TG_EXPERIMENT=commands-variable`. Without the experiment, `commands` is not defined.
 </Aside>
+
+</Before>
 
 Each field of `commands` is a list of the OpenTofu/Terraform commands that accept one set of flags. Use a field as the `commands` of an [`extra_arguments`](/reference/hcl/blocks/terraform#extra_arguments) block or of a [hook](/reference/hcl/blocks/terraform#before_hook):
 

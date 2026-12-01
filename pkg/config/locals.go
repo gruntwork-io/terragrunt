@@ -336,7 +336,7 @@ func canEvaluateLocals(
 }
 
 // localsRoots lists the variables a locals block can reference.
-var localsRoots = []string{MetadataLocal, MetadataInclude, MetadataFeatureFlag, MetadataValues}
+var localsRoots = []string{MetadataLocal, MetadataInclude, MetadataFeatureFlag, MetadataValues, MetadataCommands}
 
 // localsRootsFor returns the variables a locals block parsed with pctx can reference.
 func localsRootsFor(pctx *ParsingContext) []string {
@@ -344,10 +344,6 @@ func localsRootsFor(pctx *ParsingContext) []string {
 
 	if pctx.Experiments.Evaluate(experiment.PathVariable) {
 		roots = append(slices.Clone(roots), MetadataPath)
-	}
-
-	if pctx.Experiments.Evaluate(experiment.CommandsVariable) {
-		roots = append(slices.Clone(roots), MetadataCommands)
 	}
 
 	return roots
@@ -368,10 +364,6 @@ func localReference(localVar hcl.Traversal, roots []string) (localName, detail s
 
 		if rootName == MetadataPath {
 			detail += pathExperimentHint
-		}
-
-		if rootName == MetadataCommands {
-			detail += commandsExperimentHint
 		}
 
 		return "", detail

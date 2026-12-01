@@ -392,10 +392,6 @@ func (ctx *ParsingContext) ParserOptions(l log.Logger, v *venv.Venv) []hclparse.
 		opts = slices.Insert(opts, 0, pathExperimentHintOption)
 	}
 
-	if !ctx.Experiments.Evaluate(experiment.CommandsVariable) {
-		opts = slices.Insert(opts, 0, commandsExperimentHintOption)
-	}
-
 	return opts
 }
 
