@@ -19,7 +19,7 @@ Three flags come with it and change how the recorded answers are used:
 terragrunt run --experiment offline-cas --all --cas-offline -- plan
 ```
 
-The flags are available on the same commands as `--no-cas`. `--cas-offline` and `--cas-refresh` cannot be combined. A source with no cheap probe, such as an SMB share, has no answer to record and is fetched on every run. With the experiment off, nothing is recorded or served and every run probes every source.
+The flags are available on the same commands as `--no-cas`. `--cas-offline` and `--cas-refresh` cannot be combined. An SMB source has no cheap probe, so nothing is recorded for it and `--cas-offline` fails on it, unless it is an archive pinned with a literal `checksum=`. With the experiment off, nothing is recorded or served and every run probes every source.
 
 ### `offline-cas` - How to enable it
 
@@ -43,8 +43,8 @@ Provide your feedback in the [`offline-cas` GitHub Discussion](https://github.co
 To transition the `offline-cas` feature to a stable release, the following must be addressed, at a minimum:
 
 - [ ] Confirm an offline run reports every unresolvable source in one pass, rather than failing on the first one.
-- [ ] Decide whether the sources with no cheap probe (SMB shares) should be resolvable offline, or whether failing on them is right.
-- [ ] Decide whether a warm store should be reachable without a prior online run, such as through a store that can be built and shipped to an air-gapped host.
-- [ ] Decide whether the 24 hour window for pinned sources belongs under `--cas-probe-ttl` or stays separate.
+- [x] Decide whether the sources with no cheap probe (SMB shares) should be resolvable offline, or whether failing on them is right.
+- [x] Decide whether a warm store should be reachable without a prior online run, such as through a store that can be built and shipped to an air-gapped host.
+- [x] Decide whether the 24 hour window for pinned sources belongs under `--cas-probe-ttl` or stays separate.
 - [ ] Decide how the store is pruned, covering recorded answers and the much larger content beside them, so a long-lived store does not keep growing on sources that are gone. Marking an answer as used when it is served, so that age since last use drives eviction rather than age since recording, is the likely mechanism.
 - [ ] Community feedback from air-gapped and high-unit-count runs on whether the three flags cover their needs.

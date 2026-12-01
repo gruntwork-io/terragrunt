@@ -164,7 +164,7 @@ func WithProbeCache() Option {
 // git store and the persisted probe cache regardless of TTL, and content
 // the store lacks fails with [OfflineMissError] instead of being fetched.
 // A source with no cheap probe, such as an SMB share, has no answer to
-// serve and is still fetched.
+// serve and fails with [OfflineUnrecordableError].
 // Passing this together with [WithProbeRefresh] is a caller bug that the
 // CLI rejects at flag validation; here the later option wins.
 func WithOffline() Option {
