@@ -422,7 +422,7 @@ func TestTelemeterShutdownReportsLogRecordsOfFailedExport(t *testing.T) {
 	l := discardLogger()
 
 	tlm, err := telemetry.NewTelemeter(
-		t.Context(), l, "terragrunt", "v0.0.0-test", failedWriter{}, opts.Telemetry, telemetry.WithLogs(map[string]string{}),
+		t.Context(), l, "terragrunt", "v0.0.0-test", failedWriter{}, opts.Telemetry, map[string]string{},
 	)
 	require.NoError(t, err)
 
@@ -481,7 +481,7 @@ func TestTelemeterShutdownReportsLogRecordsDroppedFromFullQueue(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), l, "terragrunt", "v0.0.0-test", writer, opts.Telemetry,
-		telemetry.WithLogs(map[string]string{"OTEL_BLRP_MAX_QUEUE_SIZE": strconv.Itoa(queueSize)}),
+		map[string]string{"OTEL_BLRP_MAX_QUEUE_SIZE": strconv.Itoa(queueSize)},
 	)
 	require.NoError(t, err)
 
@@ -766,7 +766,7 @@ func newTestTelemeter(
 	t.Helper()
 
 	tlm, err := telemetry.NewTelemeter(
-		t.Context(), l, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry, telemetry.WithLogs(env),
+		t.Context(), l, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry, env,
 	)
 	require.NoError(t, err)
 
