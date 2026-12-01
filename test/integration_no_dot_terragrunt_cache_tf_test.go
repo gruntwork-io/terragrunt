@@ -182,7 +182,7 @@ func TestTFNoDotTerragruntCacheExecGeneratesIntoPathDownloadWithConfigElsewhere(
 	rootPath := filepath.Join(tmpEnvPath, testFixtureNoDotTerragruntCacheWorkingDir)
 	unitPath := filepath.Join(rootPath, "unit")
 	configDir := filepath.Join(rootPath, "download")
-	flags := noDotTerragruntCacheFlags + unitPath + " --experiment path-variable" +
+	flags := noDotTerragruntCacheFlags + unitPath +
 		" --config " + filepath.Join(configDir, config.DefaultTerragruntConfigPath)
 
 	helpers.RunTerragrunt(t, "terragrunt exec --in-download-dir"+flags+" -- touch exec.out")

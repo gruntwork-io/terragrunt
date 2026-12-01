@@ -21,10 +21,15 @@ examples:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
   `path.download` needs the [`path-variable`](/reference/experiments/active#path-variable) experiment. Enable it with `--experiment path-variable` or `TG_EXPERIMENT=path-variable`. Without the experiment, a reference to `path` fails with an error.
 </Aside>
+
+</Before>
 
 `path.download` is defined in a unit, and in every file that the unit includes or reads. It is not defined in `terragrunt.stack.hcl`, in a file that the stack file reads, or in the `terragrunt.values.hcl` beside it.
 

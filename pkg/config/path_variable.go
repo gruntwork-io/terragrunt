@@ -2,11 +2,9 @@ package config
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -33,13 +31,7 @@ const (
 	pathAttrInclude = "include"
 	// pathAttrRead names `path.read`, the path of the file read_terragrunt_config reads.
 	pathAttrRead = "read"
-	// pathExperimentHint tells how to enable the `path` variable.
-	pathExperimentHint = " The `path` variable needs the " + experiment.PathVariable + " experiment. Enable it with " +
-		"--experiment " + experiment.PathVariable + " or TG_EXPERIMENT=" + experiment.PathVariable + "."
 )
-
-// pathExperimentHintOption adds the experiment hint to the diagnostics of an unknown `path` variable.
-var pathExperimentHintOption = hclparse.WithDiagnosticsHandler(pathExperimentDiagnostics)
 
 // pathReferences is the set of `path` attributes a file references.
 type pathReferences struct {
@@ -47,7 +39,7 @@ type pathReferences struct {
 	whole bool
 }
 
-// PathVariable returns the `path` value for file; returns nil when the path-variable experiment is disabled.
+// PathVariable returns the `path` value for file.
 func PathVariable(
 	ctx context.Context,
 	l log.Logger,
@@ -57,10 +49,6 @@ func PathVariable(
 	file *hclparse.File,
 	include *IncludeConfig,
 ) (*cty.Value, error) {
-	if !pctx.Experiments.Evaluate(experiment.PathVariable) {
-		return nil, nil
-	}
-
 	local, err := localReadingPathDownload(file)
 	if err != nil {
 		l.Debugf("Skipping the path.download check on the locals of %s: %v", file.ConfigPath, err)
@@ -89,7 +77,7 @@ func PathVariable(
 	return pathObject(attrs), nil
 }
 
-// withPathVariable returns a copy of pctx with the `path` value for file, or pctx when the experiment is disabled.
+// withPathVariable returns a copy of pctx with the `path` value for file.
 func withPathVariable(
 	ctx context.Context,
 	l log.Logger,
@@ -100,8 +88,8 @@ func withPathVariable(
 	include *IncludeConfig,
 ) (*ParsingContext, error) {
 	path, err := PathVariable(ctx, l, v, s, pctx, file, include)
-	if err != nil || path == nil {
-		return pctx, err
+	if err != nil {
+		return nil, err
 	}
 
 	return pctx.withPath(path), nil
@@ -117,10 +105,6 @@ func withValuesPathVariable(
 	file *hclparse.File,
 	directory string,
 ) (*ParsingContext, error) {
-	if !pctx.Experiments.Evaluate(experiment.PathVariable) {
-		return pctx, nil
-	}
-
 	ofStack, err := vfs.FileExists(v.FS, filepath.Join(directory, DefaultStackFile))
 	if err != nil {
 		return nil, err
@@ -131,62 +115,6 @@ func withValuesPathVariable(
 	}
 
 	return pctx.withPath(stackValuesPath(pctx, directory)), nil
-}
-
-// pathExperimentDiagnostics adds the experiment hint to each diagnostic of an unknown `path` variable.
-func pathExperimentDiagnostics(_ *hcl.File, diags hcl.Diagnostics) (hcl.Diagnostics, error) {
-	hintUnknownPath(diags)
-
-	return diags, nil
-}
-
-// withPathExperimentHint adds the experiment hint to the diagnostics that err holds when the experiment is not enabled.
-func withPathExperimentHint(enabled bool, err error) error {
-	var diags hcl.Diagnostics
-
-	if !enabled && errors.As(err, &diags) {
-		hintUnknownPath(diags)
-	}
-
-	return err
-}
-
-// hintUnknownPath adds the experiment hint to each diagnostic of an unknown `path` variable.
-func hintUnknownPath(diags hcl.Diagnostics) {
-	for _, diag := range diags {
-		if readsUnknownPath(diag) && !strings.HasSuffix(diag.Detail, pathExperimentHint) {
-			diag.Detail += pathExperimentHint
-		}
-	}
-}
-
-// readsUnknownPath reports whether diag, or a cause that diag holds, is for a reference to an unknown `path`.
-func readsUnknownPath(diag *hcl.Diagnostic) bool {
-	if causes, held := diag.Extra.(hcl.Diagnostics); held {
-		return slices.ContainsFunc(causes, referencesUnknownPath)
-	}
-
-	return referencesUnknownPath(diag)
-}
-
-// referencesUnknownPath reports whether diag is for a reference to `path` that no scope defines.
-func referencesUnknownPath(diag *hcl.Diagnostic) bool {
-	if diag.Expression == nil {
-		return false
-	}
-
-	traversal, diags := hcl.AbsTraversalForExpr(diag.Expression)
-	if diags.HasErrors() || traversal.RootName() != MetadataPath {
-		return false
-	}
-
-	for scope := diag.EvalContext; scope != nil; scope = scope.Parent() {
-		if _, defined := scope.Variables[MetadataPath]; defined {
-			return false
-		}
-	}
-
-	return true
 }
 
 // has reports whether the file references attr, alone or through the whole `path` object.
@@ -327,11 +255,7 @@ func basePathAttributes(pctx *ParsingContext, include *IncludeConfig) map[string
 func (ctx *ParsingContext) forStackFile(path string) *ParsingContext {
 	c := ctx.derive()
 	c.stackFile = path
-	c.Path = nil
-
-	if c.Experiments.Evaluate(experiment.PathVariable) {
-		c.Path = pathObject(basePathAttributes(c, nil))
-	}
+	c.Path = pathObject(basePathAttributes(c, nil))
 
 	return c
 }
