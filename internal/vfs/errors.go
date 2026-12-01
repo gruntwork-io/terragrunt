@@ -27,6 +27,10 @@ var ErrSymlinkEscapes = errors.New("symlink target escapes destination")
 // target, passes through a symlink, and when an entry's path is already a symlink.
 var ErrZipCrossesSymlink = errors.New("zip entry passes through a symlink")
 
+// ErrZipPathTooDeep is returned by [ZipDecompressor.Unzip] when an archive entry's path, or a symlink entry's target,
+// has more than 128 components.
+var ErrZipPathTooDeep = errors.New("zip path has too many components")
+
 // ErrNotRegularFile is returned by [DirsDiffer] when a file below a compared directory is neither a regular file nor
 // a symbolic link to one.
 var ErrNotRegularFile = errors.New("not a regular file")

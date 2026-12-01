@@ -1358,6 +1358,10 @@ const defaultZipDirMode os.FileMode = 0755
 // maxSymlinkTargetSize bounds a symlink target read, far above any real path.
 const maxSymlinkTargetSize = 4096
 
+// maxZipPathDepth bounds the components of an entry's path and of a symlink's target. Extraction calls lstat on
+// each one, and the kernel walks the whole prefix every time.
+const maxZipPathDepth = 128
+
 // Default bounds [NewZipDecompressor] applies.
 const (
 	DefaultZipFileSizeLimit int64 = 1 << 30 // 1 GiB
@@ -1415,6 +1419,8 @@ func NewZipDecompressor(opts ...ZipDecompressorOption) *ZipDecompressor {
 // when an entry's path is already a symlink.
 //
 // Returns [ErrSymlinkEscapes] when a symlink entry's target is absolute or climbs above dst.
+//
+// Returns [ErrZipPathTooDeep] when an entry's path, or a symlink entry's target, has more than 128 components.
 func (z *ZipDecompressor) Unzip(l log.Logger, fsys FS, dst, src string, umask os.FileMode) error {
 	file, err := fsys.Open(src)
 	if err != nil {
@@ -2005,6 +2011,10 @@ func checkZipEntryPath(fsys FS, dst, destPath string) error {
 		return err
 	}
 
+	if strings.Count(rel, string(filepath.Separator)) >= maxZipPathDepth {
+		return fmt.Errorf("%w: %s", ErrZipPathTooDeep, rel)
+	}
+
 	viaLink, err := ParentPathHasSymlink(fsys, dst, rel)
 	if err != nil {
 		return err
@@ -2091,6 +2101,10 @@ func checkZipSymlinkTarget(fsys FS, dst, linkPath string) error {
 	root := filepath.Clean(dst)
 	current := filepath.Dir(linkPath)
 	parts := strings.Split(local, separator)
+
+	if len(parts) > maxZipPathDepth {
+		return fmt.Errorf("%w: %s -> %s", ErrZipPathTooDeep, linkPath, target)
+	}
 
 	for i, part := range parts {
 		switch part {

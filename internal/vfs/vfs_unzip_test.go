@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -287,6 +288,24 @@ func TestUnzipSymlinkTraversal(t *testing.T) {
 			entries:  []rawZipEntry{file("file.txt", "old"), link("x", "../dst/file.txt")},
 			wantErr:  vfs.ErrSymlinkEscapes,
 			wantGone: "x",
+		},
+		{
+			name:    "entry with too many components",
+			entries: []rawZipEntry{file(strings.Repeat("a/", 128)+"file.txt", "new")},
+			wantErr: vfs.ErrZipPathTooDeep,
+		},
+		{
+			name:     "target with too many components",
+			entries:  []rawZipEntry{link("x", strings.Repeat("a/", 128)+"file.txt")},
+			wantErr:  vfs.ErrZipPathTooDeep,
+			wantGone: "x",
+		},
+		{
+			name: "entry and target with the most components allowed",
+			entries: []rawZipEntry{
+				file(strings.Repeat("a/", 127)+"file.txt", "new"),
+				link("x", strings.Repeat("a/", 127)+"file.txt"),
+			},
 		},
 		{
 			name: "target that is a symlink",
