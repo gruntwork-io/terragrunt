@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -26,12 +25,12 @@ func TestTFVariablesBlockSetsVariables(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt apply -auto-approve --non-interactive --experiment variables-block --working-dir "+unitPath,
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+unitPath,
 	)
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt output -json values --non-interactive --experiment variables-block --working-dir "+unitPath,
+		"terragrunt output -json values --non-interactive --working-dir "+unitPath,
 	)
 	require.NoError(t, err)
 
@@ -74,14 +73,14 @@ func TestTFVariablesBlockFilesOverrideTFVarEnv(t *testing.T) {
 	_, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
 		t,
 		v,
-		"terragrunt apply -auto-approve --non-interactive --experiment variables-block --working-dir "+unitPath,
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+unitPath,
 	)
 	require.NoError(t, err)
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
 		t,
 		v,
-		"terragrunt output -json values --non-interactive --experiment variables-block --working-dir "+unitPath,
+		"terragrunt output -json values --non-interactive --working-dir "+unitPath,
 	)
 	require.NoError(t, err)
 
@@ -102,7 +101,7 @@ func TestTFVariablesBlockValidateRejectsUndeclaredVariables(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --non-interactive --experiment variables-block --working-dir "+unitPath,
+		"terragrunt plan --non-interactive --working-dir "+unitPath,
 	)
 
 	var undeclaredErr run.UndeclaredInputsError
@@ -129,14 +128,14 @@ func TestTFVariablesBlockKindsPassTheSameValues(t *testing.T) {
 			_, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
 				t,
 				v,
-				"terragrunt apply -auto-approve --non-interactive --experiment variables-block --working-dir "+unitPath,
+				"terragrunt apply -auto-approve --non-interactive --working-dir "+unitPath,
 			)
 			require.NoError(t, err)
 
 			stdout, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
 				t,
 				v,
-				"terragrunt output -json values --non-interactive --experiment variables-block --working-dir "+unitPath,
+				"terragrunt output -json values --non-interactive --working-dir "+unitPath,
 			)
 			require.NoError(t, err)
 
@@ -165,12 +164,12 @@ func TestTFVariablesBlockNullable(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt apply -auto-approve --non-interactive --experiment variables-block --working-dir "+unitPath,
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+unitPath,
 	)
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt output -json values --non-interactive --experiment variables-block --working-dir "+unitPath,
+		"terragrunt output -json values --non-interactive --working-dir "+unitPath,
 	)
 	require.NoError(t, err)
 
@@ -190,18 +189,18 @@ func TestTFVariablesBlockDependencyOutputs(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt run --all --non-interactive --experiment variables-block --working-dir "+fixturePath+" -- plan",
+		"terragrunt run --all --non-interactive --working-dir "+fixturePath+" -- plan",
 	)
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt run --all --non-interactive --experiment variables-block --working-dir "+fixturePath+
+		"terragrunt run --all --non-interactive --working-dir "+fixturePath+
 			" -- apply -auto-approve",
 	)
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt output -json --non-interactive --experiment variables-block --working-dir "+
+		"terragrunt output -json --non-interactive --working-dir "+
 			filepath.Join(fixturePath, "app"),
 	)
 	require.NoError(t, err)
@@ -222,7 +221,7 @@ func TestTFVariablesBlockSavedPlan(t *testing.T) {
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureVariablesBlock)
 	unitPath := filepath.Join(tmpEnvPath, testFixtureVariablesBlock, "unit")
 
-	flags := " --non-interactive --experiment variables-block --working-dir " + unitPath
+	flags := " --non-interactive --working-dir " + unitPath
 
 	helpers.RunTerragrunt(t, "terragrunt run"+flags+" -- plan -out=tf.plan")
 	helpers.RunTerragrunt(t, "terragrunt run"+flags+" -- apply tf.plan")
@@ -242,7 +241,7 @@ func TestTFVariablesBlockChildOverridesInclude(t *testing.T) {
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureVariablesBlock)
 	unitPath := filepath.Join(tmpEnvPath, testFixtureVariablesBlock, "override", "unit")
 
-	flags := " --non-interactive --experiment variables-block --working-dir " + unitPath
+	flags := " --non-interactive --working-dir " + unitPath
 
 	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve"+flags)
 
@@ -266,7 +265,7 @@ func TestTFVariablesBlockRunsInPlace(t *testing.T) {
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureVariablesBlock)
 	unitPath := filepath.Join(tmpEnvPath, testFixtureVariablesBlock, "in-place")
 
-	flags := " --non-interactive --experiment variables-block --experiment no-dot-terragrunt-cache --working-dir " +
+	flags := " --non-interactive --experiment no-dot-terragrunt-cache --working-dir " +
 		unitPath
 
 	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve"+flags)
@@ -288,7 +287,7 @@ func TestTFVariablesBlockRemovedInputStopsApplying(t *testing.T) {
 	unitPath := filepath.Join(tmpEnvPath, testFixtureVariablesBlock, "kind-switch")
 	configPath := filepath.Join(unitPath, config.DefaultTerragruntConfigPath)
 
-	flags := " --non-interactive --experiment variables-block --working-dir " + unitPath
+	flags := " --non-interactive --working-dir " + unitPath
 
 	require.NoError(t, os.WriteFile(configPath, []byte(`
 variables {
@@ -318,41 +317,6 @@ func TestTFVariablesBlockAllowsUndeclaredFileInputWithoutValidate(t *testing.T) 
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt plan --non-interactive --experiment variables-block --working-dir "+unitPath,
-	)
-}
-
-func TestTFVariablesBlockLeavesUserFileAloneWithoutExperiment(t *testing.T) {
-	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.VariablesBlock)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureVariablesBlock)
-	unitPath := filepath.Join(tmpEnvPath, testFixtureVariablesBlock, "reserved-name")
-
-	flags := " --non-interactive --working-dir " + unitPath
-
-	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve"+flags)
-
-	stdout, _, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt output -raw name"+flags)
-	require.NoError(t, err)
-	assert.Equal(t, "from-user-file", stdout)
-}
-
-func TestTFVariablesBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.VariablesBlock)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureVariablesBlock)
-	unitPath := filepath.Join(tmpEnvPath, testFixtureVariablesBlock, "unit")
-
-	_, _, err := helpers.RunTerragruntCommandWithOutput(
-		t,
 		"terragrunt plan --non-interactive --working-dir "+unitPath,
 	)
-
-	var experimentErr config.VariablesBlockRequiresExperimentError
-
-	require.ErrorAs(t, err, &experimentErr)
 }

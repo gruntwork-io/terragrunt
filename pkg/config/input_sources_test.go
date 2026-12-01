@@ -172,7 +172,7 @@ inputs = {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg, err := parseVariablesFixture(t, tc.files, variablesExperimentOn)
+			cfg, err := parseVariablesFixture(t, tc.files)
 			require.NoError(t, err)
 
 			runCfg := cfg.ToRunConfig(logger.CreateLogger(), venv.MemVenv().FS)

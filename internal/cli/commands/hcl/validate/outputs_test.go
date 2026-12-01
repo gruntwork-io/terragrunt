@@ -1233,7 +1233,7 @@ variables {
 
 	result := runValidate(t, &validateRun{
 		files:       files,
-		experiments: []string{experiment.OutputsBlock, experiment.VariablesBlock},
+		experiments: []string{experiment.OutputsBlock},
 		outputs:     true,
 	})
 

@@ -801,14 +801,12 @@ func TestRenderHCLWithKeywordKeysRendersBack(t *testing.T) {
 	)
 }
 
-// renderConfig returns cfg rendered in format, with the outputs-block and variables-block experiments on and a
-// ./dep unit beside it.
+// renderConfig returns cfg rendered in format, with the outputs-block experiment on and a ./dep unit beside it.
 func renderConfig(t *testing.T, cfg, format string) string {
 	t.Helper()
 
 	opts, configPath := setupTest(t, cfg)
 	require.NoError(t, opts.Experiments.EnableExperiment(experiment.OutputsBlock))
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	depDir := filepath.Join(filepath.Dir(configPath), "dep")
 	require.NoError(t, os.MkdirAll(depDir, 0755))
