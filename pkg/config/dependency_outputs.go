@@ -847,7 +847,14 @@ func (e elementSearch) find(mocks cty.Value, steps stackOutputAddress, path []st
 		return mocks, mocks.Type().IsObjectType() || mocks.Type().IsMapType()
 	}
 
-	state := strconv.Itoa(len(steps)) + "\x00" + strings.Join(path, "\x00")
+	quoted := make([]string, 0, len(path)+1)
+	quoted = append(quoted, strconv.Itoa(len(steps)))
+
+	for _, key := range path {
+		quoted = append(quoted, strconv.Quote(key))
+	}
+
+	state := strings.Join(quoted, "\x00")
 	if _, failed := e.failed[state]; failed {
 		return cty.NilVal, false
 	}

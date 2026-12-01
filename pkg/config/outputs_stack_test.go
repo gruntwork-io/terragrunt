@@ -1728,6 +1728,74 @@ stack "s" {
 	assert.Equal(t, true, cfg.Inputs["found"])
 }
 
+func TestDependencyOnStackReadsTheMockOfAnElementWithANulByteInItsKey(t *testing.T) {
+	t.Parallel()
+
+	const rootStack = stackOfVPC + `
+stack "a" {
+  expansion {
+    for_each = { "x\u0000y" = "one" }
+  }
+
+  source = "../stacks/a"
+  path   = "a/${each.value}"
+}
+`
+
+	const aStack = `
+stack "x" {
+  expansion {
+    for_each = { "y\u0000x" = "two" }
+  }
+
+  source = "../stacks/x"
+  path   = "x/${each.value}"
+}
+`
+
+	const xStack = `
+unit "leaf" {
+  source = "../units/leaf"
+  path   = "leaf"
+}
+`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+
+  mock_outputs = {
+    a = {
+      "x\u0000y" = { x = {} }
+      x          = { "y\u0000x" = { leaf = { id = "found" } } }
+    }
+  }
+}
+
+inputs = {
+  id = try(dependency.stack.outputs.a["x\u0000y"].x["y\u0000x"].leaf.id, "absent")
+}
+`
+
+	const xDir = "stack/.terragrunt-stack/a/one/.terragrunt-stack/x/two/"
+
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files: map[string]string{
+			"stack/" + config.DefaultStackFile:                         rootStack,
+			"stack/.terragrunt-stack/vpc/terragrunt.hcl":               outputsBlockConfig,
+			"stack/.terragrunt-stack/vpc/main.tf":                      vpcModule,
+			"stack/.terragrunt-stack/a/one/" + config.DefaultStackFile: aStack,
+			xDir + config.DefaultStackFile:                             xStack,
+			xDir + ".terragrunt-stack/leaf/terragrunt.hcl":             ``,
+			xDir + ".terragrunt-stack/leaf/main.tf":                    `output "id" { value = "real" }`,
+		},
+		appConfig: appConfig,
+		command:   "plan",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "found", cfg.Inputs["id"])
+}
+
 func TestDependencyOnStackGivesNoMockToAUnitWithoutOutputsBlockForACommandItsMocksExclude(t *testing.T) {
 	t.Parallel()
 
