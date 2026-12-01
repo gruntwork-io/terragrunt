@@ -318,53 +318,32 @@ func TestGetTerraformSourceURL(t *testing.T) {
 func TestShouldSkipCache(t *testing.T) {
 	t.Parallel()
 
-	const (
-		externalSource = "git::ssh://git@github.com/org/repo.git"
-		configPath     = "/live/unit/terragrunt.hcl"
-	)
+	const externalSource = "git::ssh://git@github.com/org/repo.git"
 
 	testCases := []struct {
-		cfg                       *runcfg.RunConfig
-		name                      string
-		source                    string
-		expectedErrSource         string
-		noCacheEnabled            bool
-		expectedSkip              bool
-		expectedExperimentMissing bool
+		cfg               *runcfg.RunConfig
+		name              string
+		source            string
+		expectedErrSource string
+		expectedSkip      bool
 	}{
 		{
-			name:                      "experiment disabled with no_dot_terragrunt_cache set errors",
-			noCacheEnabled:            false,
-			cfg:                       &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}},
-			expectedExperimentMissing: true,
+			name:         "no_dot_terragrunt_cache unset keeps cache",
+			cfg:          &runcfg.RunConfig{},
+			expectedSkip: false,
 		},
 		{
-			name:           "experiment disabled without no_dot_terragrunt_cache keeps cache",
-			noCacheEnabled: false,
-			cfg:            &runcfg.RunConfig{},
-			expectedSkip:   false,
+			name:         "nil config keeps cache",
+			cfg:          nil,
+			expectedSkip: false,
 		},
 		{
-			name:           "no_dot_terragrunt_cache unset keeps cache",
-			noCacheEnabled: true,
-			cfg:            &runcfg.RunConfig{},
-			expectedSkip:   false,
+			name:         "no_dot_terragrunt_cache with no source skips cache",
+			cfg:          &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}},
+			expectedSkip: true,
 		},
 		{
-			name:           "nil config keeps cache",
-			noCacheEnabled: true,
-			cfg:            nil,
-			expectedSkip:   false,
-		},
-		{
-			name:           "no_dot_terragrunt_cache with no source skips cache",
-			noCacheEnabled: true,
-			cfg:            &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}},
-			expectedSkip:   true,
-		},
-		{
-			name:           "no_dot_terragrunt_cache with config source errors",
-			noCacheEnabled: true,
+			name: "no_dot_terragrunt_cache with config source errors",
 			cfg: &runcfg.RunConfig{
 				Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true, Source: externalSource},
 			},
@@ -372,7 +351,6 @@ func TestShouldSkipCache(t *testing.T) {
 		},
 		{
 			name:              "no_dot_terragrunt_cache with CLI source errors",
-			noCacheEnabled:    true,
 			source:            externalSource,
 			cfg:               &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}},
 			expectedErrSource: externalSource,
@@ -383,16 +361,7 @@ func TestShouldSkipCache(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			skip, err := runcfg.ShouldSkipCache(tc.noCacheEnabled, tc.source, configPath, tc.cfg)
-
-			if tc.expectedExperimentMissing {
-				var experimentErr runcfg.NoDotTerragruntCacheRequiresExperimentError
-				require.ErrorAs(t, err, &experimentErr)
-				assert.Equal(t, configPath, experimentErr.ConfigPath)
-				assert.False(t, skip)
-
-				return
-			}
+			skip, err := runcfg.ShouldSkipCache(tc.source, tc.cfg)
 
 			if tc.expectedErrSource != "" {
 				var noCacheErr runcfg.NoDotTerragruntCacheWithSourceError
@@ -407,15 +376,6 @@ func TestShouldSkipCache(t *testing.T) {
 			assert.Equal(t, tc.expectedSkip, skip)
 		})
 	}
-}
-
-func TestNoDotTerragruntCacheRequiresExperimentError(t *testing.T) {
-	t.Parallel()
-
-	err := runcfg.NoDotTerragruntCacheRequiresExperimentError{ConfigPath: "/live/unit/terragrunt.hcl"}
-
-	assert.Contains(t, err.Error(), "/live/unit/terragrunt.hcl")
-	assert.Contains(t, err.Error(), "--experiment no-dot-terragrunt-cache")
 }
 
 func TestNoDotTerragruntCacheWithSourceError(t *testing.T) {

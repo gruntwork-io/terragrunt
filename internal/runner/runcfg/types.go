@@ -93,8 +93,7 @@ type TerraformConfig struct {
 	// NoDotTerragruntCache, when true, skips copying the unit's source into
 	// .terragrunt-cache and runs OpenTofu/Terraform directly from the unit
 	// directory. It only applies when no source is configured; combining it
-	// with a source is an error. Gated behind the no-dot-terragrunt-cache
-	// experiment.
+	// with a source is an error.
 	NoDotTerragruntCache bool
 
 	// UpdateSourceWithCAS indicates the terraform.source is a relative path

@@ -332,7 +332,7 @@ func TestRunNoDotTerragruntCacheVarFilesAreWrittenForTheRun(t *testing.T) {
 	require.NoError(
 		t,
 		run.Run(
-			t.Context(), logger.CreateLogger(), v, newNoDotTerragruntCacheOpts(t, s, "plan"),
+			t.Context(), logger.CreateLogger(), v, newRunE2EOpts(t, s, "plan"),
 			report.NewReport(), cfg, creds.NewGetter(),
 		),
 	)
@@ -361,7 +361,7 @@ func TestRunNoDotTerragruntCacheVarFilesKeepExistingFile(t *testing.T) {
 	}
 
 	err := run.Run(
-		t.Context(), logger.CreateLogger(), v, newNoDotTerragruntCacheOpts(t, s, "plan"),
+		t.Context(), logger.CreateLogger(), v, newRunE2EOpts(t, s, "plan"),
 		report.NewReport(), cfg, creds.NewGetter(),
 	)
 
@@ -393,7 +393,7 @@ func TestRunNoDotTerragruntCacheRemovesWrittenFileWhenALaterWriteFails(t *testin
 	}
 
 	err := run.Run(
-		t.Context(), logger.CreateLogger(), v, newNoDotTerragruntCacheOpts(t, s, "plan"),
+		t.Context(), logger.CreateLogger(), v, newRunE2EOpts(t, s, "plan"),
 		report.NewReport(), cfg, creds.NewGetter(),
 	)
 
@@ -424,7 +424,7 @@ func TestRunNoDotTerragruntCacheKeepsFileOfUnusedKind(t *testing.T) {
 		TFVarsInputs: map[string]any{"name": "value"},
 	}
 
-	opts := newNoDotTerragruntCacheOpts(t, s, "plan")
+	opts := newRunE2EOpts(t, s, "plan")
 	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	require.NoError(t, run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()))

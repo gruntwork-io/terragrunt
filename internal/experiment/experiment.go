@@ -134,10 +134,10 @@ const (
 	// MCPCommand gates the `terragrunt mcp` command, which serves Terragrunt
 	// operations to AI agents over the Model Context Protocol.
 	MCPCommand = "mcp-command"
-	// NoDotTerragruntCache gates the terraform.no_dot_terragrunt_cache
+	// NoDotTerragruntCache names the now-stable terraform.no_dot_terragrunt_cache
 	// attribute, which skips copying the unit source to .terragrunt-cache and
 	// runs OpenTofu/Terraform directly from the unit directory when no source
-	// is configured.
+	// is configured. It is available without enabling the experiment.
 	NoDotTerragruntCache = "no-dot-terragrunt-cache"
 	// VariablesBlock gates the variables block, which sets OpenTofu/Terraform
 	// variables through TF_VAR_ environment variables or through auto-loaded
@@ -303,7 +303,8 @@ func NewExperiments() Experiments {
 			Name: MCPCommand,
 		},
 		{
-			Name: NoDotTerragruntCache,
+			Name:   NoDotTerragruntCache,
+			Status: StatusCompleted,
 		},
 		{
 			Name: VariablesBlock,

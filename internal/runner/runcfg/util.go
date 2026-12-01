@@ -93,17 +93,12 @@ func GetTerraformSourceURL(
 // ShouldSkipCache reports whether a unit should run in place, skipping the copy of its source into the
 // .terragrunt-cache directory.
 //
-// A unit runs in place only when terraform.no_dot_terragrunt_cache is true. Setting it to true without the
-// no-dot-terragrunt-cache experiment returns a NoDotTerragruntCacheRequiresExperimentError. Setting it to true
-// together with an external source (via the terraform block or the --source flag) returns a
-// NoDotTerragruntCacheWithSourceError, because an external source has to be fetched into the cache directory.
-func ShouldSkipCache(noCacheEnabled bool, source, configPath string, cfg *RunConfig) (bool, error) {
+// A unit runs in place only when terraform.no_dot_terragrunt_cache is true. Setting it to true together with an
+// external source (via the terraform block or the --source flag) returns a NoDotTerragruntCacheWithSourceError,
+// because an external source has to be fetched into the cache directory.
+func ShouldSkipCache(source string, cfg *RunConfig) (bool, error) {
 	if cfg == nil || !cfg.Terraform.NoDotTerragruntCache {
 		return false, nil
-	}
-
-	if !noCacheEnabled {
-		return false, NoDotTerragruntCacheRequiresExperimentError{ConfigPath: configPath}
 	}
 
 	if source != "" {
@@ -212,20 +207,6 @@ func (err ParsingModulePathError) Error() string {
 		"Unable to obtain the module path from the source URL '%s'."+
 			" Ensure that the URL is in a supported format.",
 		err.ModuleSourceURL,
-	)
-}
-
-// NoDotTerragruntCacheRequiresExperimentError is returned when terraform.no_dot_terragrunt_cache is true without
-// the no-dot-terragrunt-cache experiment enabled.
-type NoDotTerragruntCacheRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err NoDotTerragruntCacheRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"terraform.no_dot_terragrunt_cache in %s requires the 'no-dot-terragrunt-cache' experiment;"+
-			" enable it with --experiment no-dot-terragrunt-cache",
-		err.ConfigPath,
 	)
 }
 

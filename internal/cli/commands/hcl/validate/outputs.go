@@ -787,12 +787,7 @@ func moduleSource(
 	runCfg *runcfg.RunConfig,
 	impl tfimpl.Type,
 ) (moduleLocation, error) {
-	inPlace, err := runcfg.ShouldSkipCache(
-		opts.Experiments.Evaluate(experiment.NoDotTerragruntCache),
-		opts.Source,
-		opts.TerragruntConfigPath,
-		runCfg,
-	)
+	inPlace, err := runcfg.ShouldSkipCache(opts.Source, runCfg)
 	if err != nil {
 		return moduleLocation{}, err
 	}
