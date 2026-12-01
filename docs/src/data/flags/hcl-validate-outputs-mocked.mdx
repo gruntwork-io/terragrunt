@@ -1,0 +1,23 @@
+---
+name: outputs-mocked
+description: Check that every dependency output a unit reads has a mock value.
+type: bool
+env:
+  - TG_OUTPUTS_MOCKED
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="tip" title="Experimental">
+This flag is gated behind the [`outputs-block`](/reference/experiments/active#outputs-block) experiment. Enable it with `--experiment=outputs-block` or `TG_EXPERIMENT=outputs-block`; otherwise setting `--outputs-mocked` returns an error. Its behavior may change before the experiment graduates.
+</Aside>
+
+When enabled, Terragrunt reports each `dependency.<name>.outputs.<output>` reference that has no mock value. A reference has a mock value when the `mock_outputs` of the `dependency` block has the output, or when the [`outputs`](/reference/hcl/blocks/outputs/) block of the dependency sets `mock_value` on it. Use the flag to make sure that `run --all plan` works before anything is applied.
+
+The check reads the unit, the files it includes and its `terragrunt.autoinclude.hcl` file. It does not need `--outputs`.
+
+Example:
+
+```bash
+terragrunt hcl validate --outputs-mocked
+```
