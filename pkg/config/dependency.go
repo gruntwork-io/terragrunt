@@ -1155,7 +1155,7 @@ func getTerragruntOutput(
 
 	// Check if config_path points to a directory containing a stack file. If so,
 	// resolve outputs from all units in the stack as a nested map.
-	var collection stackCollection
+	collection := stackCollection{keyed: read.stack != nil}
 
 	stackOutput, handled, err := tryGetStackOutput(
 		ctx,
@@ -1272,6 +1272,7 @@ func CollectStackOutputs(
 // stackCollection is what one read of the units of a stack found.
 type stackCollection struct {
 	applied bool
+	keyed   bool
 }
 
 // collectStackOutputs collects one stack level for [CollectStackOutputs] and recurses into the
@@ -1305,7 +1306,7 @@ func collectStackOutputs(
 		}
 
 		key, expanded := unit.InstanceKey()
-		unitAddress := stackAddress.child(unit.Name, key, expanded)
+		unitAddress := stackAddress.child(unit.Name, key, expanded && collection.keyed)
 
 		value, ok, err := collectUnitOutput(
 			ctx,
@@ -1365,7 +1366,7 @@ func collectStackOutputs(
 			depth+1,
 			nestedDir,
 			nestedConfig,
-			stackAddress.child(stack.Name, key, expanded),
+			stackAddress.child(stack.Name, key, expanded && collection.keyed),
 		)
 		if err != nil {
 			return nil, err

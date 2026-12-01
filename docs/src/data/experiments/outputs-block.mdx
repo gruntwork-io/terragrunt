@@ -50,7 +50,7 @@ A dependent that needs a different mock still sets `mock_outputs`, which wins ke
 
 An `output` block can also set its own `mock_strategy` block. A `dependency` block that points at a stack reads the `outputs` block of each unit the stack generates.
 
-`terragrunt hcl validate --outputs` checks that every declared output exists in the OpenTofu/Terraform module the unit runs, and that every `dependency.<name>.outputs.<output>` reference and every `mock_outputs` key written as a literal names an output the dependency declares. See the [`outputs` block reference](/reference/hcl/blocks/outputs/).
+`terragrunt hcl validate --outputs` checks that every declared output exists in the OpenTofu/Terraform module the unit runs, and that every `dependency.<name>.outputs.<output>` reference and every key of an object written directly as `mock_outputs` names an output the dependency declares. See the [`outputs` block reference](/reference/hcl/blocks/outputs/).
 
 ### `outputs-block` - How to provide feedback
 

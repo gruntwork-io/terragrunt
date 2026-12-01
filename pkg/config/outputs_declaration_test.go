@@ -811,6 +811,40 @@ inputs = {
 	}
 }
 
+func TestDependencyWithSkippedOutputsReadsAnyOutputWhenTheOutputsBlockExcludesTheCommand(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := resolveDependent(t, &dependentRun{
+		vpcConfig:  secretOutputs(`"plan"`, "", "", ""),
+		command:    "validate",
+		skipOutput: true,
+		inputs: `
+inputs = {
+  legacy = dependency.vpc.outputs.legacy_id
+}
+`,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, cfg.Inputs, "legacy")
+}
+
+func TestDependencyReadsEmptyMockOutputsBesideAnOutputsBlockWithoutMockValues(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := resolveDependent(t, &dependentRun{
+		vpcConfig:      "outputs {\n  output \"vpc_id\" {}\n}\n",
+		dependencyBody: `mock_outputs = {}`,
+		command:        "plan",
+		inputs: `
+inputs = {
+  vpc_id = try(dependency.vpc.outputs.vpc_id, "absent")
+}
+`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "absent", cfg.Inputs["vpc_id"])
+}
+
 // dependentRun is a unit app that reads the unit vpc through a dependency block.
 type dependentRun struct {
 	files          map[string]string

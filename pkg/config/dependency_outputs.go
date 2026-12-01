@@ -24,18 +24,23 @@ type declaredDependency struct {
 	stack   *declaredStack
 }
 
-// declaredStack is a dependency on a stack, as written, with its units without an outputs block and their mock error.
+// declaredStack is a dependency on a stack, as written, with its units without an outputs block and its walk errors.
 type declaredStack struct {
-	dep               *Dependency
-	undeclaredMockErr error
-	undeclared        []stackOutputAddress
-	declares          bool
+	dep        *Dependency
+	unitErr    error
+	mockErr    error
+	undeclared []stackOutputAddress
+	declares   bool
 }
 
-// stackOutputAddress is where a component sits in the outputs of a stack, with and without the keys of elements.
-type stackOutputAddress struct {
-	keyed []string
-	plain []string
+// stackOutputAddress is where a component sits in the outputs of a stack, one step for each level.
+type stackOutputAddress []stackOutputStep
+
+// stackOutputStep is the name of a component and, for an element of an expanded component, its key.
+type stackOutputStep struct {
+	name     string
+	key      string
+	expanded bool
 }
 
 // declaredOutputs is the outputs block a dependency reads, with the mock values that fill state for one command.
@@ -183,7 +188,7 @@ func stackUnitRead(
 		return declaredDependency{dep: dependencyConfig}, nil
 	}
 
-	mock, ok, err := unitAddress.mock(pctx, dependencyConfig)
+	mock, ok, err := unitAddress.mock(dependencyConfig)
 	if err != nil {
 		return declaredDependency{}, err
 	}
@@ -202,7 +207,7 @@ func (d declaredDependency) stackUnitMock(
 	address stackOutputAddress,
 ) (cty.Value, bool, error) {
 	if d.outputs == nil {
-		return address.mock(pctx, dependencyConfig)
+		return address.mock(dependencyConfig)
 	}
 
 	if d.dep.MockOutputs == nil || !d.dep.shouldReturnMockOutputs(pctx) {
@@ -225,24 +230,23 @@ func (dep *Dependency) withDeclaredStackMocks(
 		return declaredDependency{dep: dep}, nil
 	}
 
-	stackConfig, err := ReadStackConfigFile(ctx, l, v, s, pctx, stackFile)
-	if err != nil {
-		return declaredDependency{}, DependencyBlockError{Name: dep.Name, ConfigPath: pctx.TerragruntConfigPath, Err: err}
-	}
-
 	stack := &declaredStack{dep: dep}
+	mocks := stack.mocks(ctx, l, v, s, pctx, 0, stackFile, nil)
 
-	mocks, err := stack.mocks(ctx, l, v, s, pctx, 0, filepath.Dir(stackFile), stackConfig, stackOutputAddress{})
-	if err != nil {
-		return declaredDependency{}, err
+	if stack.unitErr != nil {
+		return declaredDependency{}, stack.unitErr
 	}
 
 	if !stack.declares {
+		if stack.mockErr != nil {
+			l.Debugf("Dependency %q reads mock_outputs as written: %v", dep.Name, stack.mockErr)
+		}
+
 		return declaredDependency{dep: dep}, nil
 	}
 
-	if stack.undeclaredMockErr != nil {
-		return declaredDependency{}, stack.undeclaredMockErr
+	if stack.mockErr != nil {
+		return declaredDependency{}, stack.mockErr
 	}
 
 	effective := *dep
@@ -255,7 +259,7 @@ func (dep *Dependency) withDeclaredStackMocks(
 	return declaredDependency{dep: &effective, stack: stack}, nil
 }
 
-// mocks returns the mock value of each unit of stackConfig by its address in the outputs of the stack.
+// mocks returns the mock value of each unit of the stack in stackFile by its address in the outputs of the stack.
 func (d *declaredStack) mocks(
 	ctx context.Context,
 	l log.Logger,
@@ -263,17 +267,26 @@ func (d *declaredStack) mocks(
 	s *Store,
 	pctx *ParsingContext,
 	depth int,
-	stackDir string,
-	stackConfig *StackConfig,
+	stackFile string,
 	address stackOutputAddress,
-) (map[string]cty.Value, error) {
+) map[string]cty.Value {
 	if depth > inthclparse.DefaultMaxStackRecursionDepth {
-		return nil, inthclparse.StackRecursionDepthExceededError{
+		d.fail(inthclparse.StackRecursionDepthExceededError{
 			MaxDepth: inthclparse.DefaultMaxStackRecursionDepth,
-			StackDir: stackDir,
-		}
+			StackDir: filepath.Dir(stackFile),
+		})
+
+		return nil
 	}
 
+	stackConfig, err := ReadStackConfigFile(ctx, l, v, s, pctx, stackFile)
+	if err != nil {
+		d.fail(DependencyBlockError{Name: d.dep.Name, ConfigPath: pctx.TerragruntConfigPath, Err: err})
+
+		return nil
+	}
+
+	stackDir := filepath.Dir(stackFile)
 	outputs := newStackOutputs(stackDir)
 
 	for _, unit := range stackConfig.Units {
@@ -287,7 +300,9 @@ func (d *declaredStack) mocks(
 
 		read, err := stackUnitRead(ctx, l, v, s, pctx, d.dep, unitConfigPath, unitAddress)
 		if err != nil {
-			return nil, err
+			d.unitErr = cmp.Or(d.unitErr, err)
+
+			continue
 		}
 
 		if read.outputs == nil {
@@ -297,80 +312,55 @@ func (d *declaredStack) mocks(
 		d.declares = d.declares || read.outputs != nil
 
 		mock, ok, err := d.unitMock(pctx, read, unitAddress)
-		if err != nil && read.outputs == nil {
-			d.undeclaredMockErr = cmp.Or(d.undeclaredMockErr, err)
-
-			continue
-		}
-
 		if err != nil {
-			return nil, err
-		}
+			d.fail(err)
 
-		if !ok {
 			continue
 		}
 
-		if err := outputs.record(unit.Name, key, expanded, mock); err != nil {
-			return nil, err
+		if ok {
+			d.fail(outputs.record(unit.Name, key, expanded, mock))
 		}
 	}
 
 	for _, stack := range stackConfig.Stacks {
-		nestedDir := stack.GeneratedPath(stackDir)
-		nestedFile := filepath.Join(nestedDir, DefaultStackFile)
-
+		nestedFile := filepath.Join(stack.GeneratedPath(stackDir), DefaultStackFile)
 		if !stack.IsEnabled() || !vfs.Exists(v.FS, nestedFile) {
 			continue
 		}
 
-		nestedConfig, err := ReadStackConfigFile(ctx, l, v, s, pctx, nestedFile)
-		if err != nil {
-			return nil, DependencyBlockError{Name: d.dep.Name, ConfigPath: pctx.TerragruntConfigPath, Err: err}
-		}
-
 		key, expanded := stack.InstanceKey()
 
-		nested, err := d.mocks(
-			ctx,
-			l,
-			v,
-			s,
-			pctx,
-			depth+1,
-			nestedDir,
-			nestedConfig,
-			address.child(stack.Name, key, expanded),
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		if len(nested) == 0 {
-			continue
-		}
-
-		if err := outputs.record(stack.Name, key, expanded, cty.ObjectVal(nested)); err != nil {
-			return nil, err
+		nested := d.mocks(ctx, l, v, s, pctx, depth+1, nestedFile, address.child(stack.Name, key, expanded))
+		if len(nested) > 0 {
+			d.fail(outputs.record(stack.Name, key, expanded, cty.ObjectVal(nested)))
 		}
 	}
 
-	return outputs.result()
+	result, err := outputs.result()
+	d.fail(err)
+
+	return result
+}
+
+// fail keeps err when the mock build of d has no error yet.
+func (d *declaredStack) fail(err error) {
+	d.mockErr = cmp.Or(d.mockErr, err)
 }
 
 // withUnitMocks returns stackOutputs with the mock value in mocks of each unit without an outputs block that it lacks.
 func (d *declaredStack) withUnitMocks(stackOutputs, mocks *cty.Value) *cty.Value {
 	for _, address := range d.undeclared {
-		mock, ok := valueAt(mocks, address.keyed)
+		mock, ok := valueAt(mocks, address.keyed())
 		if !ok {
 			continue
 		}
 
-		if _, ok := valueAt(stackOutputs, address.keyed); ok {
+		if _, ok := valueAt(stackOutputs, address.keyed()); ok {
 			continue
 		}
 
-		stackOutputs = withValueAt(stackOutputs, address.keyed, &mock)
+		stackOutputs = withValueAt(stackOutputs, address.keyed(), &mock)
 	}
 
 	return stackOutputs
@@ -679,27 +669,44 @@ func mockValueMap(mocks *cty.Value) (map[string]cty.Value, bool) {
 
 // child returns the address of the component name in the stack at a, with key for an element of an expanded component.
 func (a stackOutputAddress) child(name, key string, expanded bool) stackOutputAddress {
-	child := stackOutputAddress{
-		keyed: slices.Concat(a.keyed, []string{name}),
-		plain: slices.Concat(a.plain, []string{name}),
-	}
-	if expanded {
-		child.keyed = append(child.keyed, key)
-	}
-
-	return child
+	return append(slices.Clone(a), stackOutputStep{name: name, key: key, expanded: expanded})
 }
 
-// mock returns the mock_outputs entry of dep for the component, by element keys with the experiment, then by names.
-func (a stackOutputAddress) mock(pctx *ParsingContext, dep *Dependency) (cty.Value, bool, error) {
-	if pctx.Experiments.Evaluate(experiment.OutputsBlock) && !slices.Equal(a.keyed, a.plain) {
-		mock, ok, err := stackMockOutput(dep, a.keyed)
-		if err == nil && ok && (mock.Type().IsObjectType() || mock.Type().IsMapType()) {
+// keyed returns the address as the names of its components, each element followed by its key.
+func (a stackOutputAddress) keyed() []string {
+	keyed := make([]string, 0, len(a))
+
+	for _, step := range a {
+		keyed = append(keyed, step.name)
+
+		if step.expanded {
+			keyed = append(keyed, step.key)
+		}
+	}
+
+	return keyed
+}
+
+// plain returns the address as the names of its components, without the keys of elements.
+func (a stackOutputAddress) plain() []string {
+	plain := make([]string, 0, len(a))
+
+	for _, step := range a {
+		plain = append(plain, step.name)
+	}
+
+	return plain
+}
+
+// mock returns the mock_outputs entry of dep for the component, at the address with the most element keys first.
+func (a stackOutputAddress) mock(dep *Dependency) (cty.Value, bool, error) {
+	if dep.MockOutputs != nil {
+		if mock, ok := elementMock(*dep.MockOutputs, a); ok {
 			return mock, true, nil
 		}
 	}
 
-	return stackMockOutput(dep, a.plain)
+	return stackMockOutput(dep, a.plain())
 }
 
 // valueAt returns the entry of value at address, false when there is none.
@@ -818,4 +825,28 @@ func pathIn(value cty.Value, path cty.Path) cty.Path {
 	}
 
 	return result
+}
+
+// elementMock returns the object or map in mocks at steps, with the key of each element where mocks has one.
+func elementMock(mocks cty.Value, steps stackOutputAddress) (cty.Value, bool) {
+	if len(steps) == 0 {
+		return mocks, mocks.Type().IsObjectType() || mocks.Type().IsMapType()
+	}
+
+	entry, ok := valueAt(&mocks, []string{steps[0].name})
+	if !ok {
+		return cty.NilVal, false
+	}
+
+	if !steps[0].expanded {
+		return elementMock(entry, steps[1:])
+	}
+
+	if element, found := valueAt(&entry, []string{steps[0].key}); found {
+		if mock, found := elementMock(element, steps[1:]); found {
+			return mock, true
+		}
+	}
+
+	return elementMock(entry, steps[1:])
 }

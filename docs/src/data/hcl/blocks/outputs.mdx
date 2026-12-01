@@ -225,7 +225,7 @@ inputs = {
 
 </SideBySide>
 
-Before the stack is applied, a `plan` of `app` resolves `dependency.networking.outputs.vpc.vpc_id` to `"vpc-mock-id"`. To override a mock value from the dependent, set the key at the address of the unit in the stack outputs, e.g. `mock_outputs = { vpc = { vpc_id = "app-mock-id" } }`. An element of an expanded unit or stack adds its key, e.g. `mock_outputs = { aurora = { web = { role = "app-role" } } }`. If `mock_outputs` has no object at the address with the keys, the element reads the entry at the address without keys. For example, `mock_outputs = { aurora = { role = "app-role" } }` gives `role` to each element of `aurora`.
+Before the stack is applied, a `plan` of `app` resolves `dependency.networking.outputs.vpc.vpc_id` to `"vpc-mock-id"`. To override a mock value from the dependent, set the key at the address of the unit in the stack outputs, e.g. `mock_outputs = { vpc = { vpc_id = "app-mock-id" } }`. When a unit of the stack has an `outputs` block, an element of an expanded unit or stack adds its key, e.g. `mock_outputs = { aurora = { web = { role = "app-role" } } }`. If `mock_outputs` has no object at that address, the element tries the addresses with fewer keys, from the innermost key out, and last the address without keys. For example, `mock_outputs = { env = { prod = { aurora = { role = "app-role" } } } }` gives `role` to each element of `aurora` in `env["prod"]`.
 
 Terragrunt reads the `outputs` blocks of the generated units, so generate the stack before you run the dependent.
 
@@ -243,7 +243,7 @@ A `terragrunt.autoinclude.hcl` file beside the unit can declare the `outputs` bl
 - Every `dependency.<name>.outputs.<output>` reference has to name an output that the dependency declares.
 - Every key of a `mock_outputs` object has to name an output that the dependency declares.
 
-The second check reads only literal references. It skips a reference inside `try()` or `can()`. It does not see a read through a function such as `lookup()`. The third check reads only the keys written as literals in the `dependency` block. Neither check reads a file in JSON syntax, e.g. `terragrunt.hcl.json`.
+The second check reads only literal references. It skips a reference inside `try()` or `can()`. It does not see a read through a function such as `lookup()`. The third check reads only the keys of an object written directly as the value of `mock_outputs`, also in parentheses. It does not read the keys inside a function call, e.g. `sensitive({ ... })`. Neither check reads a file in JSON syntax, e.g. `terragrunt.hcl.json`.
 
 The last two checks skip a dependency that has no `outputs` block, and a dependency on a stack.
 
