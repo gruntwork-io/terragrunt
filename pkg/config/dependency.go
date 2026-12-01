@@ -1383,9 +1383,7 @@ func collectStackOutputs(
 	return outputs.result()
 }
 
-// collectUnitOutput reads one stack unit's outputs, falling back to the mock_outputs entry at
-// unitAddress when the unit has no state and the command allows mocks. ok is false when the unit
-// contributes nothing: its config is not generated, it has no outputs, or it has no state and no mock.
+// collectUnitOutput returns the outputs of one stack unit, or the mock values the unit or the dependent gives it.
 func collectUnitOutput(
 	ctx context.Context,
 	l log.Logger,
@@ -1413,8 +1411,7 @@ func collectUnitOutput(
 
 	jsonBytes, err := getOutputJSONWithCaching(ctx, l, v, s, pctx, unitConfigPath)
 	if err != nil {
-		if !shouldFallBackToMockOutputs(pctx, err) ||
-			!dependencyConfig.shouldReturnMockOutputs(pctx) && !read.dep.shouldReturnMockOutputs(pctx) {
+		if !shouldFallBackToMockOutputs(pctx, err) || !read.dep.shouldReturnMockOutputs(pctx) {
 			return cty.NilVal, false, StackUnitOutputFetchError{UnitName: unit.Name, Err: err}
 		}
 

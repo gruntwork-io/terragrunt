@@ -14,7 +14,7 @@ const (
 	MetadataOutputs = "outputs"
 	// MetadataOutput names the `output` blocks of the `outputs` block.
 	MetadataOutput = "output"
-	// MetadataMockStrategy names the `mock_strategy` block of the `outputs` block.
+	// MetadataMockStrategy names the `mock_strategy` block of an `outputs` block or of an `output` block.
 	MetadataMockStrategy = "mock_strategy"
 )
 
@@ -103,7 +103,7 @@ func (c *OutputsConfig) Validate(experiments experiment.Experiments, configPath 
 	var errs []error
 
 	seen := make(map[string]struct{}, len(c.Outputs))
-	strategies := []*OutputsMockStrategy{c.MockStrategy}
+	invalid := invalidMergeStrategy(configPath, "", c.MockStrategy)
 
 	for _, output := range c.Outputs {
 		if _, duplicate := seen[output.Name]; duplicate {
@@ -111,22 +111,10 @@ func (c *OutputsConfig) Validate(experiments experiment.Experiments, configPath 
 		}
 
 		seen[output.Name] = struct{}{}
-		strategies = append(strategies, output.MockStrategy)
+		invalid = append(invalid, invalidMergeStrategy(configPath, output.Name, output.MockStrategy)...)
 	}
 
-	for _, strategy := range strategies {
-		if strategy == nil || strategy.MergeWithState == nil ||
-			slices.Contains(mockMergeStrategies, *strategy.MergeWithState) {
-			continue
-		}
-
-		errs = append(errs, InvalidOutputsMergeStrategyError{
-			ConfigPath: configPath,
-			Strategy:   string(*strategy.MergeWithState),
-		})
-	}
-
-	return errors.Join(errs...)
+	return errors.Join(append(errs, invalid...)...)
 }
 
 // Names returns the declared output names in source order.
@@ -255,4 +243,18 @@ func (d *OutputDeclaration) Clone() *OutputDeclaration {
 	}
 
 	return clone
+}
+
+// invalidMergeStrategy returns an [InvalidOutputsMergeStrategyError] when strategy sets an unknown merge_with_state.
+func invalidMergeStrategy(configPath, output string, strategy *OutputsMockStrategy) []error {
+	if strategy == nil || strategy.MergeWithState == nil ||
+		slices.Contains(mockMergeStrategies, *strategy.MergeWithState) {
+		return nil
+	}
+
+	return []error{InvalidOutputsMergeStrategyError{
+		ConfigPath: configPath,
+		Strategy:   string(*strategy.MergeWithState),
+		Output:     output,
+	}}
 }

@@ -1096,6 +1096,7 @@ func (err DuplicateOutputDeclarationError) Error() string {
 type InvalidOutputsMergeStrategyError struct {
 	ConfigPath string
 	Strategy   string
+	Output     string
 }
 
 func (err InvalidOutputsMergeStrategyError) Error() string {
@@ -1104,9 +1105,15 @@ func (err InvalidOutputsMergeStrategyError) Error() string {
 		valid = append(valid, string(strategy))
 	}
 
+	block := "the outputs block"
+	if err.Output != "" {
+		block = fmt.Sprintf("output %q of the outputs block", err.Output)
+	}
+
 	return fmt.Sprintf(
-		"merge_with_state %q in the outputs block of %s is unknown. Valid values are: %s.",
+		"merge_with_state %q in %s of %s is unknown. Valid values are: %s.",
 		err.Strategy,
+		block,
 		err.ConfigPath,
 		strings.Join(valid, ", "),
 	)

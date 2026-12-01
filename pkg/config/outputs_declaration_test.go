@@ -162,6 +162,7 @@ outputs {
 
 				require.ErrorAs(t, err, &strategyErr)
 				assert.Equal(t, "deep", strategyErr.Strategy)
+				assert.Equal(t, "vpc_id", strategyErr.Output)
 			},
 		},
 		{
@@ -321,6 +322,14 @@ func TestDependencyReadsOutputMockStrategies(t *testing.T) {
 
 				require.ErrorAs(t, err, &noOutputsErr)
 			},
+		},
+		{
+			name: "render reads the mock of an output whose allowed_commands exclude render",
+			run: dependentRun{
+				vpcConfig: secretOutputs(`"validate", "plan"`, "", "", strict),
+				command:   "render",
+			},
+			check: expectSecretInputs("vpc-mock", "secret-mock"),
 		},
 		{
 			name: "the dependent's allowed commands win over the output's",

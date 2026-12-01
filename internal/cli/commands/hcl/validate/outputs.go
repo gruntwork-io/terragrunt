@@ -459,12 +459,7 @@ func includeMerges(
 
 	merges := make(map[string]includedFile, len(includes))
 
-	labels, err := includeLabels(file)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, label := range slices.Backward(labels) {
+	for _, label := range slices.Backward(includeNames(file)) {
 		include, ok := includes[label]
 		if !ok {
 			continue
@@ -486,7 +481,7 @@ func includeMerges(
 		}
 
 		if strategy == config.DeepMerge {
-			merges[label] = includedFile{deep: true}
+			merges[label] = includedFile{deep: true, replaced: maps.Clone(replacing)}
 		}
 
 		included, err := dependencyLabels(ctx, l, v, s, pctx, include.Path)
@@ -498,49 +493,6 @@ func includeMerges(
 	}
 
 	return merges, nil
-}
-
-// includeLabels returns the labels of the include blocks of file in source order, "" for a bare include block.
-func includeLabels(file *hclparse.File) ([]string, error) {
-	body, ok := file.Body.(*hclsyntax.Body)
-	if !ok {
-		return jsonIncludeLabels(file)
-	}
-
-	var labels []string
-
-	for _, block := range body.Blocks {
-		if block.Type != config.MetadataInclude {
-			continue
-		}
-
-		label := ""
-		if len(block.Labels) > 0 {
-			label = block.Labels[0]
-		}
-
-		labels = append(labels, label)
-	}
-
-	return labels, nil
-}
-
-// jsonIncludeLabels returns the labels of the include blocks of a file in JSON syntax, in source order.
-func jsonIncludeLabels(file *hclparse.File) ([]string, error) {
-	content, _, diags := file.Body.PartialContent(&hcl.BodySchema{
-		Blocks: []hcl.BlockHeaderSchema{{Type: config.MetadataInclude, LabelNames: []string{"name"}}},
-	})
-	if err := file.HandleDiagnostics(diags); err != nil {
-		return nil, err
-	}
-
-	labels := make([]string, 0, len(content.Blocks))
-
-	for _, block := range content.Blocks {
-		labels = append(labels, block.Labels[0])
-	}
-
-	return labels, nil
 }
 
 // autoIncludeReplacements returns the unexpanded dependency labels of the autoinclude and its merged includes, or none.

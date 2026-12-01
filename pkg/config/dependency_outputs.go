@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -23,11 +24,12 @@ type declaredDependency struct {
 	stack   *declaredStack
 }
 
-// declaredStack is a dependency on a stack, as written, with the addresses of its units without an outputs block.
+// declaredStack is a dependency on a stack, as written, with its units without an outputs block and their mock error.
 type declaredStack struct {
-	dep        *Dependency
-	undeclared []stackOutputAddress
-	declares   bool
+	dep               *Dependency
+	undeclaredMockErr error
+	undeclared        []stackOutputAddress
+	declares          bool
 }
 
 // stackOutputAddress is where a component sits in the outputs of a stack, with and without the keys of elements.
@@ -181,7 +183,7 @@ func stackUnitRead(
 		return declaredDependency{dep: dependencyConfig}, nil
 	}
 
-	mock, ok, err := unitAddress.mock(dependencyConfig)
+	mock, ok, err := unitAddress.mock(pctx, dependencyConfig)
 	if err != nil {
 		return declaredDependency{}, err
 	}
@@ -200,7 +202,7 @@ func (d declaredDependency) stackUnitMock(
 	address stackOutputAddress,
 ) (cty.Value, bool, error) {
 	if d.outputs == nil {
-		return address.mock(dependencyConfig)
+		return address.mock(pctx, dependencyConfig)
 	}
 
 	if d.dep.MockOutputs == nil || !d.dep.shouldReturnMockOutputs(pctx) {
@@ -237,6 +239,10 @@ func (dep *Dependency) withDeclaredStackMocks(
 
 	if !stack.declares {
 		return declaredDependency{dep: dep}, nil
+	}
+
+	if stack.undeclaredMockErr != nil {
+		return declaredDependency{}, stack.undeclaredMockErr
 	}
 
 	effective := *dep
@@ -291,6 +297,12 @@ func (d *declaredStack) mocks(
 		d.declares = d.declares || read.outputs != nil
 
 		mock, ok, err := d.unitMock(pctx, read, unitAddress)
+		if err != nil && read.outputs == nil {
+			d.undeclaredMockErr = cmp.Or(d.undeclaredMockErr, err)
+
+			continue
+		}
+
 		if err != nil {
 			return nil, err
 		}
@@ -350,10 +362,6 @@ func (d *declaredStack) mocks(
 func (d *declaredStack) withUnitMocks(stackOutputs, mocks *cty.Value) *cty.Value {
 	for _, address := range d.undeclared {
 		mock, ok := valueAt(mocks, address.keyed)
-		if !ok {
-			mock, ok = valueAt(mocks, address.plain)
-		}
-
 		if !ok {
 			continue
 		}
@@ -682,11 +690,13 @@ func (a stackOutputAddress) child(name, key string, expanded bool) stackOutputAd
 	return child
 }
 
-// mock returns the entry of the mock_outputs of dep at the address, or at the address without the keys of elements.
-func (a stackOutputAddress) mock(dep *Dependency) (cty.Value, bool, error) {
-	mock, ok, err := stackMockOutput(dep, a.keyed)
-	if ok || slices.Equal(a.keyed, a.plain) {
-		return mock, ok, err
+// mock returns the mock_outputs entry of dep for the component, by element keys with the experiment, then by names.
+func (a stackOutputAddress) mock(pctx *ParsingContext, dep *Dependency) (cty.Value, bool, error) {
+	if pctx.Experiments.Evaluate(experiment.OutputsBlock) && !slices.Equal(a.keyed, a.plain) {
+		mock, ok, err := stackMockOutput(dep, a.keyed)
+		if err == nil && ok && (mock.Type().IsObjectType() || mock.Type().IsMapType()) {
+			return mock, true, nil
+		}
 	}
 
 	return stackMockOutput(dep, a.plain)
