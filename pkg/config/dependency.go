@@ -1269,7 +1269,7 @@ func CollectStackOutputs(
 	)
 }
 
-// stackCollection is what one read of the units of a stack found.
+// stackCollection is how one read of the units of a stack keys elements, and what it found.
 type stackCollection struct {
 	applied bool
 	keyed   bool

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/zclconf/go-cty/cty"
 
@@ -829,24 +831,52 @@ func pathIn(value cty.Value, path cty.Path) cty.Path {
 
 // elementMock returns the object or map in mocks at steps, with the key of each element where mocks has one.
 func elementMock(mocks cty.Value, steps stackOutputAddress) (cty.Value, bool) {
+	search := elementSearch{failed: map[string]struct{}{}}
+
+	return search.find(mocks, steps, nil)
+}
+
+// elementSearch is one lookup of an element mock, with each state that found nothing.
+type elementSearch struct {
+	failed map[string]struct{}
+}
+
+// find returns the object or map at steps in mocks, the entry of the mock_outputs at path.
+func (e elementSearch) find(mocks cty.Value, steps stackOutputAddress, path []string) (cty.Value, bool) {
 	if len(steps) == 0 {
 		return mocks, mocks.Type().IsObjectType() || mocks.Type().IsMapType()
 	}
 
-	entry, ok := valueAt(&mocks, []string{steps[0].name})
+	state := strconv.Itoa(len(steps)) + "\x00" + strings.Join(path, "\x00")
+	if _, failed := e.failed[state]; failed {
+		return cty.NilVal, false
+	}
+
+	if mock, found := e.findAt(mocks, steps, path); found {
+		return mock, true
+	}
+
+	e.failed[state] = struct{}{}
+
+	return cty.NilVal, false
+}
+
+// findAt returns the object or map at steps in mocks, with the key of the first step first, then without it.
+func (e elementSearch) findAt(mocks cty.Value, steps stackOutputAddress, path []string) (cty.Value, bool) {
+	step := steps[0]
+
+	entry, ok := valueAt(&mocks, []string{step.name})
 	if !ok {
 		return cty.NilVal, false
 	}
 
-	if !steps[0].expanded {
-		return elementMock(entry, steps[1:])
-	}
-
-	if element, found := valueAt(&entry, []string{steps[0].key}); found {
-		if mock, found := elementMock(element, steps[1:]); found {
-			return mock, true
+	if step.expanded {
+		if element, found := valueAt(&entry, []string{step.key}); found {
+			if mock, found := e.find(element, steps[1:], slices.Concat(path, []string{step.name, step.key})); found {
+				return mock, true
+			}
 		}
 	}
 
-	return elementMock(entry, steps[1:])
+	return e.find(entry, steps[1:], slices.Concat(path, []string{step.name}))
 }
