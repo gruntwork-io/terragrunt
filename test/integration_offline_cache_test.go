@@ -87,6 +87,48 @@ func TestOfflineCacheServesGitTag(t *testing.T) {
 	})
 }
 
+// TestOfflineCacheRunAllServesDependentUnits fills the store through `run --all`
+// with one unit depending on another, then resolves both offline.
+func TestOfflineCacheRunAllServesDependentUnits(t *testing.T) {
+	t.Parallel()
+
+	env := newOfflineCacheEnv(t)
+	first := newOfflineCacheRepo(t, "first")
+	second := newOfflineCacheRepo(t, "second")
+
+	root := helpers.TmpDirWOSymlinks(t)
+	writeFixtureFile(
+		t,
+		filepath.Join(root, "first", "terragrunt.hcl"),
+		terraformSourceConfig(first.Source(offlineCacheModuleDir, offlineCacheTag)),
+	)
+	writeFixtureFile(
+		t,
+		filepath.Join(root, "second", "terragrunt.hcl"),
+		terraformSourceConfig(second.Source(offlineCacheModuleDir, offlineCacheTag))+
+			"\ndependencies {\n  paths = [\"../first\"]\n}\n",
+	)
+
+	report := env.run(t, unsandboxed, env.runCommand(root, "--all", offlineCacheExperimentFlag))
+	requireOfflineCacheSuccess(t, report)
+
+	for _, unit := range []string{"first", "second"} {
+		require.NoError(t, os.RemoveAll(filepath.Join(root, unit, ".terragrunt-cache")))
+	}
+
+	requireNoHitsDuring(t, first.server, func() {
+		requireNoHitsDuring(t, second.server, func() {
+			report := env.run(
+				t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+			)
+			requireOfflineCacheSuccess(t, report)
+		})
+	})
+
+	assert.Equal(t, "first", readDownloadedFile(t, filepath.Join(root, "first"), offlineCacheModuleMarker))
+	assert.Equal(t, "second", readDownloadedFile(t, filepath.Join(root, "second"), offlineCacheModuleMarker))
+}
+
 // TestOfflineCacheServesGitBranchAsRecorded resolves a git branch offline to
 // the commit an online run recorded, although the default TTL expired that
 // answer the moment it was written and the branch has since moved upstream.
@@ -405,6 +447,34 @@ func TestOfflineCacheReportsEveryMissInOnePass(t *testing.T) {
 			t,
 			filepath.Join(root, "second", "terragrunt.hcl"),
 			terraformSourceConfig(second.Source(offlineCacheModuleDir, offlineCacheTag)),
+		)
+
+		report := env.run(
+			t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+		)
+
+		requireOfflineMiss(t, report, first.server.Host(), offlineCacheTag)
+		requireOfflineMiss(t, report, second.server.Host(), offlineCacheTag)
+	})
+
+	t.Run("run all with a dependent", func(t *testing.T) {
+		t.Parallel()
+
+		env := newOfflineCacheEnv(t)
+		first := newOfflineCacheRepo(t, "first")
+		second := newOfflineCacheRepo(t, "second")
+
+		root := helpers.TmpDirWOSymlinks(t)
+		writeFixtureFile(
+			t,
+			filepath.Join(root, "first", "terragrunt.hcl"),
+			terraformSourceConfig(first.Source(offlineCacheModuleDir, offlineCacheTag)),
+		)
+		writeFixtureFile(
+			t,
+			filepath.Join(root, "second", "terragrunt.hcl"),
+			terraformSourceConfig(second.Source(offlineCacheModuleDir, offlineCacheTag))+
+				"\ndependencies {\n  paths = [\"../first\"]\n}\n",
 		)
 
 		report := env.run(

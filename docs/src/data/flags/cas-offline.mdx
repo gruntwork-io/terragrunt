@@ -15,7 +15,7 @@ This flag is gated behind the [`offline-cas`](/reference/experiments/active#offl
 
 Forbids the CAS from contacting any remote. Each source is resolved locally instead: a source pinned to a specific revision that the store already holds is looked up there, and everything else is answered from the most recent probe the [probe cache](/features/caching/cas#recorded-probes) recorded for it, however old that result is. The content is then linked from the store as usual.
 
-A source with no recorded answer, or whose content is not in the store, fails with an error naming it instead of being fetched. Run once without this flag to populate the store, then rerun with it. On a host with no network, [copy in a store](/features/caching/cas#copying-a-store-to-another-host) populated on a connected host.
+A source with no recorded answer, or whose content is not in the store, fails with an error naming it instead of being fetched. With `run --all`, every unit's source is looked up before any unit runs, and the run fails naming every source the store cannot serve. Run once without this flag to populate the store, then rerun with it. On a host with no network, [copy in a store](/features/caching/cas#copying-a-store-to-another-host) populated on a connected host.
 
 Any other CAS failure on a source, such as a store file that cannot be read, also fails the run. Without this flag Terragrunt falls back to the standard downloader, which fetches from the remote.
 
