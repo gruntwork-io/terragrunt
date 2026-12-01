@@ -1,5 +1,3 @@
-//go:build !windows
-
 package test_test
 
 import (
