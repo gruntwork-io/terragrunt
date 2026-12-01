@@ -1,6 +1,6 @@
 import { defineRouteMiddleware } from '@astrojs/starlight/route-data';
 import { getEntry } from 'astro:content';
-import { getPublishedCommands } from '@lib/commands/published';
+import { activeExperiment, getPublishedCommands } from '@lib/commands/published';
 import { HCL_KINDS, hclItemPath, type HclKind } from '@lib/hcl';
 import { getPublishedHclItems, isExperimental } from '@lib/hcl/published';
 import { addDataPages, type DataPage } from '@lib/sidebar';
@@ -47,14 +47,17 @@ async function hclPages(): Promise<DataPage[]> {
 
 async function commandPages(): Promise<DataPage[]> {
 	const commands = (await getPublishedCommands()).sort((a, b) => a.data.sidebar.order - b.data.sidebar.order);
-	return commands.map(({ data }) => {
-		const [parent, ...rest] = data.path.split('/');
-		return {
-			group: ['Reference', 'CLI', 'Commands'],
-			subgroup: rest.length > 0 ? parent : undefined,
-			label: data.name,
-			href: `/reference/cli/commands/${data.path}/`,
-			experimental: data.experiment !== undefined,
-		};
-	});
+	return Promise.all(
+		commands.map(async (command) => {
+			const { data } = command;
+			const [parent, ...rest] = data.path.split('/');
+			return {
+				group: ['Reference', 'CLI', 'Commands'],
+				subgroup: rest.length > 0 ? parent : undefined,
+				label: data.name,
+				href: `/reference/cli/commands/${data.path}/`,
+				experimental: (await activeExperiment(command)) !== undefined,
+			};
+		}),
+	);
 }

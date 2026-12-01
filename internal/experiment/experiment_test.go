@@ -81,6 +81,16 @@ func TestOptionalHooksIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "optional-hooks must be enabled by default")
 }
 
+func TestMCPCommandIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.MCPCommand)
+	require.NotNil(t, got, "mcp-command experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "mcp-command must be completed")
+	assert.True(t, got.Evaluate(), "mcp-command must be enabled by default")
+}
+
 func TestProfilingIsCompleted(t *testing.T) {
 	t.Parallel()
 

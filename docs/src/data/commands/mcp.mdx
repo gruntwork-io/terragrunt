@@ -23,10 +23,7 @@ examples:
         "mcpServers": {
           "terragrunt": {
             "command": "terragrunt",
-            "args": ["mcp", "--working-dir", "/path/to/estate"],
-            "env": {
-              "TG_EXPERIMENT": "mcp-command"
-            }
+            "args": ["mcp", "--working-dir", "/path/to/estate"]
           }
         }
       }
@@ -46,10 +43,7 @@ examples:
               "--allow=fs-rw",
               "--allow=http",
               "--allow=env"
-            ],
-            "env": {
-              "TG_EXPERIMENT": "mcp-command"
-            }
+            ]
           }
         }
       }
@@ -70,10 +64,7 @@ examples:
               "--allow=http",
               "--allow=env",
               "--dangerously-allow-apply"
-            ],
-            "env": {
-              "TG_EXPERIMENT": "mcp-command"
-            }
+            ]
           }
         }
       }
@@ -283,8 +274,8 @@ stdout has the apply summary and the unit's outputs, sensitive values redacted.
 
 ## Connecting a client
 
-Clients read a `.mcp.json` like the examples above. Set `TG_EXPERIMENT` in its `env`, since there is no shell to export
-it from. Each client decides where the file lives and how much of this shape it reads, so check its own documentation:
+Clients read a `.mcp.json` like the examples above. Each client decides where the file lives and how much of this shape
+it reads, so check its own documentation:
 
 - [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 - [Cursor](https://cursor.com/docs/mcp)
@@ -293,6 +284,12 @@ it from. Each client decides where the file lives and how much of this shape it 
 - [Zed](https://zed.dev/docs/ai/mcp)
 - [OpenCode](https://opencode.ai/docs/mcp-servers/)
 - [Pi](https://pi.dev/packages/pi-mcp-adapter)
+
+<Before version="v1.3.0">
+
+Add `"env": { "TG_EXPERIMENT": "mcp-command" }` to the server's entry, since there is no shell to export it from.
+
+</Before>
 
 ## Capabilities
 
