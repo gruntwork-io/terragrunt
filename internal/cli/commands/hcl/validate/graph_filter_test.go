@@ -9,6 +9,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/hcl/validate"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/view/diagnostic"
@@ -93,7 +94,7 @@ func runValidateIn(t *testing.T, v *venv.Venv, root string, run *validateRun) va
 		require.NoError(t, opts.Experiments.EnableExperiment(name))
 	}
 
-	ctx := config.WithCaches(t.Context())
+	ctx := externalcmd.ContextWithResponseCache(config.WithCaches(t.Context()))
 	result := validateResult{root: root}
 
 	entry := validate.RunValidate

@@ -41,6 +41,16 @@ func TestOptOutAuthIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "opt-out-auth must be enabled by default")
 }
 
+func TestAuthProviderCacheIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.AuthProviderCache)
+	require.NotNil(t, got, "auth-provider-cache experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "auth-provider-cache must be completed")
+	assert.True(t, got.Evaluate(), "auth-provider-cache must be enabled by default")
+}
+
 func TestOCIIsCompleted(t *testing.T) {
 	t.Parallel()
 

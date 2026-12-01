@@ -9,9 +9,12 @@ sidebar:
 
 import { Aside, Code } from '@astrojs/starlight/components';
 import AnchorRedirects from '@components/AnchorRedirects.astro';
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 import StatefulTabs from '@components/StatefulTabs.astro';
 
 import authProviderCmdSchema from '../../../../../../public/schemas/auth-provider-cmd/v2/schema.json?raw';
+import authProviderCmdSchemaV3 from '../../../../../../public/schemas/auth-provider-cmd/v3/schema.json?raw';
 
 <AnchorRedirects redirects={{
   'configuring-terragrunt-to-assume-an-iam-role': '/features/units/authentication/aws/#configuring-an-iam-role',
@@ -52,13 +55,29 @@ terragrunt apply
 
 When Terragrunt executes this script, it will expect a response in stdout that obeys the following schema:
 
+<Before version="v1.3.0">
+
 <Code title="auth-provider-cmd/v2/schema.json" lang="json" code={authProviderCmdSchema} />
+
+</Before>
+
+<Since version="v1.3.0">
+
+<Code title="auth-provider-cmd/v3/schema.json" lang="json" code={authProviderCmdSchemaV3} />
+
+</Since>
 
 All top-level objects are optional, and you can provide multiple.
 
 - `awsCredentials` is the standard AWS credential object, which can be used to set the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and (optionally) `AWS_SESSION_TOKEN` environment variables before running OpenTofu/Terraform.
 - `awsRole` is the role assumption object, which can be used to dynamically perform role assumption on the `roleARN` role with the `roleSessionName` session name, for a `duration` of time, and with a `webIdentityToken` if needed. Terragrunt will automatically refresh this role assumption when the duration expires.
 - `envs` is a map of environment variables that will be set before running OpenTofu/Terraform. Return Azure and GCP credentials here, using the variables listed on the [Azure](/features/units/authentication/azure) and [GCP](/features/units/authentication/gcp) pages.
+
+<Since version="v1.3.0">
+
+- `cache` lets Terragrunt reuse the response for other units that share the credentials. See [Reusing auth provider responses](/features/units/authentication/response-cache).
+
+</Since>
 
 <Aside type="note">
 The auth provider command runs in the context of the Terragrunt working directory. You can use this to author logic in your script that determines which credentials to return based on the context of the Terragrunt run.
