@@ -88,6 +88,35 @@ func TestParseOfJSONMayCallAnyFunction(t *testing.T) {
 	assert.True(t, file.FunctionCalls().Calls("get_terragrunt_dir"))
 }
 
+func TestParseRecordsTheVariablesAFileReferences(t *testing.T) {
+	t.Parallel()
+
+	const content = `locals {
+  unit = "${path.unit}/x"
+  dir  = local.unit
+  keys = [for k in dependency.vpc.outputs : k]
+}`
+
+	file, err := hclparse.NewParser().ParseFromString(content, "terragrunt.hcl")
+	require.NoError(t, err)
+
+	for _, kept := range []*hclparse.File{file, file.WithoutParser(), file.WithoutParser().Rebind(hclparse.NewParser())} {
+		assert.True(t, kept.VariableRoots().References("path"))
+		assert.True(t, kept.VariableRoots().References("local"))
+		assert.True(t, kept.VariableRoots().References("dependency"))
+		assert.False(t, kept.VariableRoots().References("values"))
+	}
+}
+
+func TestParseOfJSONMayReferenceAnyVariable(t *testing.T) {
+	t.Parallel()
+
+	file, err := hclparse.NewParser().ParseFromString(`{"locals": {"unit": "${path.unit}"}}`, "terragrunt.hcl.json")
+	require.NoError(t, err)
+
+	assert.True(t, file.VariableRoots().References("values"))
+}
+
 func assertNumberOutOfRange(t *testing.T, err error) {
 	t.Helper()
 

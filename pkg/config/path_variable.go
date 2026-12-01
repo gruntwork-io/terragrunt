@@ -39,7 +39,7 @@ type pathReferences struct {
 	whole bool
 }
 
-// PathVariable returns the `path` value for file.
+// PathVariable returns the `path` value for file, or nil when file references no `path`.
 func PathVariable(
 	ctx context.Context,
 	l log.Logger,
@@ -49,17 +49,24 @@ func PathVariable(
 	file *hclparse.File,
 	include *IncludeConfig,
 ) (*cty.Value, error) {
-	local, err := localReadingPathDownload(file)
-	if err != nil {
-		l.Debugf("Skipping the path.download check on the locals of %s: %v", file.ConfigPath, err)
+	if !file.VariableRoots().References(MetadataPath) {
+		return nil, nil
 	}
 
-	if local != "" {
-		return nil, PathDownloadInLocalsError{ConfigPath: file.ConfigPath, Local: local}
+	refs := filePathReferences(file)
+
+	if refs.has(pathAttrDownload) {
+		local, err := localReadingPathDownload(file)
+		if err != nil {
+			l.Debugf("Skipping the path.download check on the locals of %s: %v", file.ConfigPath, err)
+		}
+
+		if local != "" {
+			return nil, PathDownloadInLocalsError{ConfigPath: file.ConfigPath, Local: local}
+		}
 	}
 
 	attrs := basePathAttributes(pctx, include)
-	refs := filePathReferences(file)
 
 	if refs.has(pathAttrUnit) || refs.has(pathAttrStack) || refs.has(pathAttrDownload) {
 		markNotShareable(ctx)

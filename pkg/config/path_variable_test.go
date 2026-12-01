@@ -487,8 +487,8 @@ func TestPathVariableLeavesAMalformedLocalsBlockToTheLocalsEvaluation(t *testing
 		name string
 		unit string
 	}{
-		{name: "two locals blocks", unit: "locals {}\nlocals {}\n"},
-		{name: "block in the locals block", unit: "locals {\n  nested {}\n}\n"},
+		{name: "two locals blocks", unit: "locals {}\nlocals {}\ninputs = { unit = path.unit }\n"},
+		{name: "block in the locals block", unit: "locals {\n  nested {}\n}\ninputs = { unit = path.unit }\n"},
 	}
 
 	for _, tc := range testCases {
@@ -509,6 +509,23 @@ func TestPathVariableLeavesAMalformedLocalsBlockToTheLocalsEvaluation(t *testing
 			assert.NotNil(t, path)
 		})
 	}
+}
+
+func TestPathVariableIsNilForAFileThatReferencesNoPath(t *testing.T) {
+	t.Parallel()
+
+	cfgPath := filepath.Join(venvtest.Root("/fixture"), "app", config.DefaultTerragruntConfigPath)
+	ctx, pctx := newPathParsingContext(t, cfgPath)
+	l := logger.CreateLogger()
+	v := venv.MemVenv()
+
+	file, err := pctx.NewParser(l, v).ParseFromString("inputs = { dir = path_relative_to_include() }\n", cfgPath)
+	require.NoError(t, err)
+
+	path, err := config.PathVariable(ctx, l, v, new(config.Store), pctx, file, nil)
+
+	require.NoError(t, err)
+	assert.Nil(t, path)
 }
 
 func TestPathVariableModuleEvaluatesTheSourceWithTheIAMRoleOfTheUnit(t *testing.T) {
