@@ -487,8 +487,8 @@ How the sandbox is built, and how much it covers, differ by platform:
 
 #### Offline cache tests
 
-The tests behind the `offlinecache` build tag check the [`offline-cas`](/reference/experiments/active#offline-cas)
-experiment with no network at all, loopback included. Each test serves its sources on loopback, fills the CAS store
+The tests behind the `offlinecache` build tag check the CAS [probe cache](/features/caching/cas#recorded-probes) and
+`--cas-offline` with no network at all, loopback included. Each test serves its sources on loopback, fills the CAS store
 from them, then runs Terragrunt in a child process under `sandbox-exec.sh --no-network`.
 
 ```bash

@@ -482,7 +482,7 @@ func (c *CAS) probeSourceUncoalesced(
 // cachedSourceProbe returns the recorded answer for (u, ref) when the
 // mode allows serving one and it has not aged past its TTL.
 func (c *CAS) cachedSourceProbe(v *venv.Venv, u redact.URL, ref string) (ProbeEntry, bool) {
-	if !c.probeCacheEnabled || c.probeMode == ProbeModeRefresh {
+	if c.probeMode == ProbeModeRefresh {
 		return ProbeEntry{}, false
 	}
 
@@ -507,10 +507,6 @@ func (c *CAS) cachedSourceProbe(v *venv.Venv, u redact.URL, ref string) (ProbeEn
 // failure only costs the next run a probe, so it is logged rather than
 // returned.
 func (c *CAS) recordSourceProbe(l log.Logger, v *venv.Venv, src SourceRequest, ref, key string) {
-	if !c.probeCacheEnabled {
-		return
-	}
-
 	entry := ProbeEntry{
 		ProbedAt:  time.Now(),
 		Key:       key,

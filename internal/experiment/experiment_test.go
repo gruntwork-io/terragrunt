@@ -111,6 +111,22 @@ func TestMutableGenerateIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "mutable-generate must be enabled by default")
 }
 
+func TestOfflineCASIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.OfflineCAS)
+	require.NotNil(t, got, "offline-cas experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "offline-cas must be completed")
+	assert.True(t, got.Evaluate(), "offline-cas must be enabled by default")
+
+	require.NoError(t, exps.EnableExperiment(experiment.OfflineCAS))
+
+	logger, output := newTestLogger()
+	exps.NotifyCompletedExperiments(logger)
+	assert.Contains(t, output.String(), "The following experiment(s) are already completed: "+experiment.OfflineCAS)
+}
+
 func TestBase64GzipCompatIsOngoing(t *testing.T) {
 	t.Parallel()
 

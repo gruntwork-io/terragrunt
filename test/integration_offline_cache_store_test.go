@@ -41,7 +41,7 @@ func TestOfflineCacheSMBSourceFailsNamingSource(t *testing.T) {
 
 	env := newOfflineCacheEnv(t)
 
-	report, _ := env.runUnit(t, noNetwork, offlineCacheSMBSource, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+	report, _ := env.runUnit(t, noNetwork, offlineCacheSMBSource, offlineCacheOfflineFlag)
 	require.True(t, report.CASOffline, "the error does not unwrap to cas.ErrCASOffline: %s", report.Error)
 	require.Len(t, report.OfflineUnrecordable, 1, "got: %s", report.Error)
 	assert.Contains(t, report.OfflineUnrecordable[0], "127.0.0.1/share/modules/app")
@@ -68,7 +68,7 @@ func TestOfflineCacheReportsSMBSourceInOnePass(t *testing.T) {
 		writeFixtureFile(t, filepath.Join(root, "smb", "terragrunt.hcl"), terraformSourceConfig(offlineCacheSMBSource))
 
 		report := env.run(
-			t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+			t, noNetwork, env.runCommand(root, "--all", offlineCacheOfflineFlag),
 		)
 
 		requireOfflineMiss(t, report, repo.server.Host(), offlineCacheTag)
@@ -97,7 +97,7 @@ unit "smb" {
 		report := env.run(
 			t,
 			noNetwork,
-			"terragrunt stack generate --non-interactive "+offlineCacheExperimentFlag+" "+
+			"terragrunt stack generate --non-interactive "+
 				offlineCacheOfflineFlag+" --working-dir "+stackDir,
 		)
 
@@ -156,7 +156,7 @@ func TestOfflineCacheCopiedStoreServesSources(t *testing.T) {
 	}
 
 	for _, src := range sources {
-		report, _ := filled.runUnit(t, unsandboxed, src.source, offlineCacheExperimentFlag)
+		report, _ := filled.runUnit(t, unsandboxed, src.source)
 		requireOfflineCacheSuccess(t, report)
 	}
 
@@ -187,7 +187,7 @@ func TestOfflineCacheCopiedStoreServesSources(t *testing.T) {
 			for _, src := range sources {
 				requireNoHitsDuring(t, src.server, func() {
 					report, unitDir := env.runUnit(
-						t, noNetwork, src.source, offlineCacheExperimentFlag, offlineCacheOfflineFlag,
+						t, noNetwork, src.source, offlineCacheOfflineFlag,
 					)
 					requireOfflineCacheSuccess(t, report)
 					assert.Equal(t, src.want, readDownloadedFile(t, unitDir, src.marker))

@@ -443,7 +443,7 @@ func TestCASGetter_HTTPChecksumHonorsOffline(t *testing.T) {
 			}
 
 			online := func() error {
-				c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath), tgcas.WithProbeCache())
+				c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath))
 				require.NoError(t, err)
 
 				return fetch(c, filepath.Join(t.TempDir(), "online"))
