@@ -353,7 +353,7 @@ unit "member" {
 			}
 
 			l := logger.CreateLogger()
-			ctx, pctx := newValuesTestContext(t, liveStackFile, valuesExperimentOn)
+			ctx, pctx := newTestParsingContext(t, liveStackFile)
 
 			unitPaths, err := inthclparse.UnitPathsFromStackDir(
 				ctx,
@@ -432,7 +432,7 @@ func generateStackLevel(t *testing.T, v *venv.Venv, stackPath string) {
 	t.Helper()
 
 	l := logger.CreateLogger()
-	ctx, pctx := newValuesTestContext(t, stackPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, stackPath)
 
 	pctx.TerragruntStackConfigPath = stackPath
 	pctx.NoCAS = true

@@ -120,13 +120,25 @@ blocks:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
 import SideBySide from '@components/SideBySide.astro';
+import Since from '@components/Since.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
   The `values` block needs the [`values-block`](/reference/experiments/active#values-block) experiment. Enable it with `--experiment values-block` or `TG_EXPERIMENT=values-block`. Without the experiment, a config that has the block fails with an error.
 </Aside>
 
 The `values` block is optional. A config without it reads `terragrunt.values.hcl` unchecked, with or without the experiment.
+
+</Before>
+
+<Since version="v1.3.0">
+
+The `values` block is optional. A config without it reads `terragrunt.values.hcl` unchecked.
+
+</Since>
 
 A `values` block lists the values a unit or stack reads as `values.<name>`, each with an optional type, default, description, and `nullable` setting. Terragrunt reports a key the block doesn't declare, a value of the wrong type, and a required value that nothing sets.
 
@@ -184,9 +196,21 @@ values {
 
 </SideBySide>
 
+<Before version="v1.3.0">
+
 ```bash
 terragrunt stack generate --experiment values-block
 ```
+
+</Before>
+
+<Since version="v1.3.0">
+
+```bash
+terragrunt stack generate
+```
+
+</Since>
 
 Generation fails at the `tag` key and suggests the `tags` value the unit declares:
 
@@ -240,6 +264,8 @@ The error points at the `name` key, shows the `error_message`, and names where t
 18:10:44.033 ERROR  This was checked by the validation rule at ./.terragrunt-stack/app/terragrunt.hcl:5,5-15.
 ```
 
+When a generated unit or stack has no `values` block and reads a value inside `try()`, `stack generate` shows the `values-block` tip, suggesting a `value` block with a default in place of the `try()`. Suppress it with `--no-tip values-block`.
+
 ### Checking references with hcl validate
 
 [`terragrunt hcl validate`](/reference/cli/commands/hcl/validate) checks `values.<name>` reads only in a config that has a `values` block, and skips HCL JSON files. It reports each read that the block doesn't declare, including one inside `try()` or `can()`, which can never succeed.
@@ -263,9 +289,21 @@ inputs = {
 }
 ```
 
+<Before version="v1.3.0">
+
 ```bash
 terragrunt hcl validate --experiment values-block
 ```
+
+</Before>
+
+<Since version="v1.3.0">
+
+```bash
+terragrunt hcl validate
+```
+
+</Since>
 
 The validation fails and points at the reference:
 
