@@ -1819,6 +1819,27 @@ func TestTerragruntDeepMergeFunction(t *testing.T) {
 				"allow": []any{json.Number("1"), json.Number("2")},
 			},
 		},
+		{
+			input: `deep_merge({ a = "s" }, { a = [1] })`,
+			expected: map[string]any{
+				"a": []any{json.Number("1")},
+			},
+		},
+		{
+			input: `deep_merge({ a = { x = 1 } }, { a = [1] })`,
+			expected: map[string]any{
+				"a": []any{json.Number("1")},
+			},
+		},
+		{
+			input: `deep_merge({ a = { b = "s", c = 1 } }, { a = { b = [1] } })`,
+			expected: map[string]any{
+				"a": map[string]any{
+					"b": []any{json.Number("1")},
+					"c": json.Number("1"),
+				},
+			},
+		},
 	}
 
 	for _, tc := range testCases {
