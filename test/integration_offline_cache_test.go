@@ -129,6 +129,57 @@ func TestOfflineCacheRunAllServesDependentUnits(t *testing.T) {
 	assert.Equal(t, "second", readDownloadedFile(t, filepath.Join(root, "second"), offlineCacheModuleMarker))
 }
 
+// TestOfflineCacheRunAllKeepsCurrentDownload fills the store and the unit's
+// download directory through `run --all`, deletes the store, and checks that
+// an offline `run --all` succeeds on the download alone, as a run of the unit
+// by itself does, whether the download directory is the default or set by a
+// download_dir attribute.
+func TestOfflineCacheRunAllKeepsCurrentDownload(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		downloadDir bool
+	}{
+		{name: "default download directory"},
+		{name: "download_dir attribute", downloadDir: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := newOfflineCacheEnv(t)
+			repo := newOfflineCacheRepo(t, "tagged")
+
+			root := helpers.TmpDirWOSymlinks(t)
+			unitConfig := terraformSourceConfig(repo.Source(offlineCacheModuleDir, offlineCacheTag))
+
+			if tc.downloadDir {
+				unitConfig += "\ndownload_dir = \"" + filepath.ToSlash(helpers.TmpDirWOSymlinks(t)) + "\"\n"
+			}
+
+			writeFixtureFile(t, filepath.Join(root, "app", "terragrunt.hcl"), unitConfig)
+
+			report := env.run(t, unsandboxed, env.runCommand(root, "--all", offlineCacheExperimentFlag))
+			requireOfflineCacheSuccess(t, report)
+
+			require.NoError(t, os.RemoveAll(env.storePath()))
+
+			requireNoHitsDuring(t, repo.server, func() {
+				report := env.run(
+					t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+				)
+				requireOfflineCacheSuccess(t, report)
+			})
+
+			if tc.downloadDir {
+				assert.NoDirExists(t, filepath.Join(root, "app", ".terragrunt-cache"))
+			}
+		})
+	}
+}
+
 // TestOfflineCacheServesGitBranchAsRecorded resolves a git branch offline to
 // the commit an online run recorded, although the default TTL expired that
 // answer the moment it was written and the branch has since moved upstream.
@@ -455,6 +506,30 @@ func TestOfflineCacheReportsEveryMissInOnePass(t *testing.T) {
 
 		requireOfflineMiss(t, report, first.server.Host(), offlineCacheTag)
 		requireOfflineMiss(t, report, second.server.Host(), offlineCacheTag)
+	})
+
+	t.Run("run all with a shared source", func(t *testing.T) {
+		t.Parallel()
+
+		env := newOfflineCacheEnv(t)
+		repo := newOfflineCacheRepo(t, "shared")
+
+		root := helpers.TmpDirWOSymlinks(t)
+
+		for _, unit := range []string{"first", "second"} {
+			writeFixtureFile(
+				t,
+				filepath.Join(root, unit, "terragrunt.hcl"),
+				terraformSourceConfig(repo.Source(offlineCacheModuleDir, offlineCacheTag)),
+			)
+		}
+
+		report := env.run(
+			t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+		)
+
+		requireOfflineMiss(t, report, repo.server.Host(), offlineCacheTag)
+		assert.Contains(t, report.Error, "units first, second: ", "want one error naming both units")
 	})
 
 	t.Run("run all with a dependent", func(t *testing.T) {

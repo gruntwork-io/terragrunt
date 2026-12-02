@@ -13,7 +13,7 @@ A `run --all` with [`--cas-offline`](/reference/cli/commands/run#cas-offline) sk
 * Unit 'app' did not run due to a failure in 'vpc'
 ```
 
-It now looks up every unit's source in the store before any unit runs, and fails with one error per source it cannot serve, so nothing runs until the store holds them all:
+It now looks up every source a unit would download before any unit runs, and fails with one error for each source the store cannot serve, naming the units that use it. Nothing runs until the store holds them all:
 
 ```text
 * unit vpc: https://example.com/vpc.git at v1.0.0 is not in the local CAS store and --cas-offline forbids fetching it; ...
