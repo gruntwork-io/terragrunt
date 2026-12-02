@@ -4,5 +4,5 @@ dependency "vpc" {
 
 inputs = {
   vpc_id = dependency.vpc.outputs.vpc_id
-  nat_id = dependency.vpc.outputs.nat_id
+  secret = try(dependency.vpc.outputs.secret, "no-mock-for-secret")
 }

@@ -74,7 +74,7 @@ func NewFlags(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) clihe
 				Usage: flags.ExperimentUsage(
 					opts.Experiments,
 					experiment.OutputsBlock,
-					"Checks that each output a unit declares exists in its OpenTofu/Terraform module and that its dependents read only declared outputs.",
+					"Checks that each output a unit declares exists in its OpenTofu/Terraform module and that its dependents read and mock only declared outputs.",
 				),
 			},
 		),

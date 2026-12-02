@@ -2,6 +2,7 @@ package validate_test
 
 import (
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -103,6 +104,120 @@ func TestRunValidateOutputsMocked(t *testing.T) {
 
 			result := runValidate(t, &validateRun{
 				files:         fixtureFiles(t, tc.fixture),
+				experiments:   []string{experiment.OutputsBlock},
+				outputsMocked: true,
+			})
+
+			if len(tc.expected) == 0 {
+				require.NoError(t, result.err)
+				assert.Empty(t, result.diags)
+
+				return
+			}
+
+			require.Error(t, result.err)
+			require.Len(t, result.diags, len(tc.expected))
+
+			for i, expected := range tc.expected {
+				diag := result.diags[i]
+
+				assert.Equal(t, summaryUnmockedDependencyOutput, diag.Summary)
+				require.NotNil(t, diag.Range)
+				assert.Equal(t, filepath.Join(result.root, filepath.FromSlash(expected.file)), diag.Range.Filename)
+				require.NotNil(t, diag.Snippet)
+				assert.Equal(
+					t,
+					expected.reference,
+					diag.Snippet.Code[diag.Snippet.HighlightStartOffset:diag.Snippet.HighlightEndOffset],
+				)
+			}
+		})
+	}
+}
+
+func TestRunValidateOutputsMockedReadsTheUnitsOfAStack(t *testing.T) {
+	t.Parallel()
+
+	const (
+		unitWithMock    = "outputs {\n  output \"id\" {\n    mock_value = \"mock\"\n  }\n}\n"
+		unitWithoutMock = "outputs {\n  output \"id\" {}\n}\n"
+		vpcAndDB        = "unit \"vpc\" {\n  source = \"../units/vpc\"\n  path   = \"vpc\"\n}\n\n" +
+			"unit \"db\" {\n  source = \"../units/db\"\n  path   = \"db\"\n}\n"
+		vpcMock = "  mock_outputs = {\n    vpc = { id = \"mock\" }\n  }\n"
+	)
+
+	dbReference := []unmockedReference{{file: "app/terragrunt.hcl", reference: "dependency.stack.outputs.db"}}
+
+	testCases := []struct {
+		files    map[string]string
+		name     string
+		mocks    string
+		expected []unmockedReference
+	}{
+		{
+			name: "a unit with a mock_value mocks the reference to it",
+			files: map[string]string{
+				"stack/terragrunt.stack.hcl":                 vpcAndDB,
+				"stack/.terragrunt-stack/vpc/terragrunt.hcl": unitWithMock,
+				"stack/.terragrunt-stack/db/terragrunt.hcl":  unitWithoutMock,
+			},
+			expected: dbReference,
+		},
+		{
+			name: "mock_outputs mock a unit without a mock_value",
+			files: map[string]string{
+				"stack/terragrunt.stack.hcl":                 vpcAndDB,
+				"stack/.terragrunt-stack/vpc/terragrunt.hcl": unitWithoutMock,
+				"stack/.terragrunt-stack/db/terragrunt.hcl":  unitWithMock,
+			},
+			mocks: vpcMock,
+		},
+		{
+			name: "a stack without outputs blocks reads only mock_outputs",
+			files: map[string]string{
+				"stack/terragrunt.stack.hcl":                 vpcAndDB,
+				"stack/.terragrunt-stack/vpc/terragrunt.hcl": "",
+				"stack/.terragrunt-stack/db/terragrunt.hcl":  "",
+			},
+			mocks:    vpcMock,
+			expected: dbReference,
+		},
+		{
+			name: "a unit with a mock_value in a nested stack mocks the reference to the nested stack",
+			files: map[string]string{
+				"stack/terragrunt.stack.hcl": "stack \"vpc\" {\n  source = \"../stacks/vpc\"\n  path   = \"vpc\"\n}\n\n" +
+					"unit \"db\" {\n  source = \"../units/db\"\n  path   = \"db\"\n}\n",
+				"stack/.terragrunt-stack/vpc/terragrunt.stack.hcl": "unit \"subnet\" {\n  source = \"../units/subnet\"\n" +
+					"  path   = \"subnet\"\n}\n",
+				"stack/.terragrunt-stack/vpc/.terragrunt-stack/subnet/terragrunt.hcl": unitWithMock,
+				"stack/.terragrunt-stack/db/terragrunt.hcl":                           unitWithoutMock,
+			},
+			expected: dbReference,
+		},
+		{
+			name: "a disabled unit mocks no reference",
+			files: map[string]string{
+				"stack/terragrunt.stack.hcl": "unit \"vpc\" {\n  source  = \"../units/vpc\"\n  path    = \"vpc\"\n" +
+					"  enabled = false\n}\n\nunit \"db\" {\n  source = \"../units/db\"\n  path   = \"db\"\n}\n",
+				"stack/.terragrunt-stack/vpc/terragrunt.hcl": unitWithMock,
+				"stack/.terragrunt-stack/db/terragrunt.hcl":  unitWithMock,
+			},
+			expected: []unmockedReference{{file: "app/terragrunt.hcl", reference: "dependency.stack.outputs.vpc"}},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]string{
+				"app/terragrunt.hcl": "dependency \"stack\" {\n  config_path = \"../stack\"\n" + tc.mocks + "}\n\n" +
+					"inputs = {\n  vpc = dependency.stack.outputs.vpc\n  db  = dependency.stack.outputs.db\n}\n",
+			}
+			maps.Copy(files, tc.files)
+
+			result := runValidate(t, &validateRun{
+				files:         files,
 				experiments:   []string{experiment.OutputsBlock},
 				outputsMocked: true,
 			})

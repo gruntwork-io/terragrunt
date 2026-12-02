@@ -97,7 +97,7 @@ func (err RequiredOutputsMissingError) Error() string {
 	return fmt.Sprintf(
 		"%s declares outputs in its outputs block that its state does not have after apply: %s. "+
 			"OpenTofu/Terraform leaves an output with a null value out of the state. "+
-			"Set nullable = true on an output whose value can be null, "+
+			"Give each of these outputs a value that is not null in the module, "+
 			"or remove the declaration of an output that the module does not have.",
 		err.ConfigPath,
 		strings.Join(err.Names, ", "),

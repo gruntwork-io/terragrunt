@@ -1113,6 +1113,7 @@ func (err DuplicateOutputDeclarationError) Error() string {
 type InvalidOutputsMergeStrategyError struct {
 	ConfigPath string
 	Strategy   string
+	Output     string
 }
 
 func (err InvalidOutputsMergeStrategyError) Error() string {
@@ -1121,9 +1122,15 @@ func (err InvalidOutputsMergeStrategyError) Error() string {
 		valid = append(valid, string(strategy))
 	}
 
+	block := "the outputs block"
+	if err.Output != "" {
+		block = fmt.Sprintf("output %q of the outputs block", err.Output)
+	}
+
 	return fmt.Sprintf(
-		"merge_with_state %q in the outputs block of %s is unknown. Valid values are: %s.",
+		"merge_with_state %q in %s of %s is unknown. Valid values are: %s.",
 		err.Strategy,
+		block,
 		err.ConfigPath,
 		strings.Join(valid, ", "),
 	)
@@ -1140,7 +1147,7 @@ func (err DeclaredOutputMissingError) Error() string {
 		"%s declares output %q in its outputs block, but its state has no output %q. "+
 			"Apply %s after adding the output to its module, remove the declaration, "+
 			"or set merge_with_state = \"shallow\" in its mock_strategy block, with the command in allowed_commands, "+
-			"to fill it from mock_value. Set nullable = true on the output if its value can be null.",
+			"to fill it from mock_value.",
 		err.TargetConfig,
 		err.Output,
 		err.Output,
