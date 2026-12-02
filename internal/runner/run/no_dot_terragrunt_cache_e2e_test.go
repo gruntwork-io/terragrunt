@@ -13,10 +13,10 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
-	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +29,7 @@ func TestRunNoDotTerragruntCacheRunsInUnitDir(t *testing.T) {
 
 	s := setupRunE2EScaffold(t)
 	rec := &recorder{}
-	v := venvtest.New().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 
 	opts := newNoDotTerragruntCacheOpts(t, s, "plan")
 	cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}}
@@ -48,7 +48,7 @@ func TestRunNoDotTerragruntCacheWithoutExperimentReturnsError(t *testing.T) {
 
 	s := setupRunE2EScaffold(t)
 	rec := &recorder{}
-	v := venvtest.New().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 
 	opts := newRunE2EOpts(t, s, "plan")
 	cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}}
@@ -80,7 +80,7 @@ func TestRunNoDotTerragruntCacheWithSourceReturnsError(t *testing.T) {
 
 			s := setupRunE2EScaffold(t)
 			rec := &recorder{}
-			v := venvtest.New().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+			v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 
 			opts := newNoDotTerragruntCacheOpts(t, s, "plan")
 			opts.Source = tc.cliSource
@@ -115,7 +115,7 @@ func TestRunNoDotTerragruntCacheInitKeepsSymlinkedLockFile(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join("..", "shared-lock", tf.TerraformLockFile), lockPath))
 
 	rec := &recorder{}
-	v := venvtest.New().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 
 	opts := newNoDotTerragruntCacheOpts(t, s, "init")
 	cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}}
@@ -145,7 +145,7 @@ func TestRunNoDotTerragruntCacheNullInputIsWrittenForTheRun(t *testing.T) {
 
 		return vexec.Result{}
 	})
-	v := venvtest.New().WithExec(exec).WithFS(vfs.NewOSFS())
+	v := venv.MemVenv().WithExec(exec).WithFS(vfs.NewOSFS())
 
 	opts := newNoDotTerragruntCacheOpts(t, s, "plan")
 	cfg := &runcfg.RunConfig{
@@ -190,7 +190,7 @@ func TestRunNoDotTerragruntCacheNullInputKeepsExistingFile(t *testing.T) {
 			require.NoError(t, os.WriteFile(targetPath, []byte(tc.contents), 0o644))
 
 			rec := &recorder{}
-			v := venvtest.New().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+			v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 
 			opts := newNoDotTerragruntCacheOpts(t, s, "plan")
 			cfg := &runcfg.RunConfig{
@@ -200,7 +200,7 @@ func TestRunNoDotTerragruntCacheNullInputKeepsExistingFile(t *testing.T) {
 
 			err := run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter())
 
-			var exists run.NullVarsFileExists
+			var exists run.VarsFileExists
 
 			require.ErrorAs(t, err, &exists)
 			assert.Equal(t, nullVarsPath, exists.Path)
@@ -224,7 +224,7 @@ func TestRunNullInputReplacesLeftoverCacheFile(t *testing.T) {
 
 	s := setupRunE2EScaffold(t)
 	rec := &recorder{}
-	v := venvtest.New().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 	l := logger.CreateLogger()
 
 	opts := newRunE2EOpts(t, s, "plan")
@@ -242,6 +242,190 @@ func TestRunNullInputReplacesLeftoverCacheFile(t *testing.T) {
 	require.NoError(t, run.Run(t.Context(), l, v, opts, report.NewReport(), cfg, creds.NewGetter()))
 
 	assert.NoFileExists(t, leftover, "a leftover null-vars file in the cache must be replaced and removed")
+}
+
+func TestRunNoDotTerragruntCacheHooksRunInUnitDir(t *testing.T) {
+	t.Parallel()
+
+	s := setupRunE2EScaffold(t)
+	rec := &recorder{}
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+
+	opts := newNoDotTerragruntCacheOpts(t, s, "plan")
+	cfg := &runcfg.RunConfig{
+		Terraform: runcfg.TerraformConfig{
+			NoDotTerragruntCache: true,
+			BeforeHooks: []runcfg.Hook{
+				{Name: "before", Commands: []string{"plan"}, Execute: []string{"./scripts/before.sh"}, If: true},
+			},
+			AfterHooks: []runcfg.Hook{
+				{Name: "after", Commands: []string{"plan"}, Execute: []string{"./scripts/after.sh"}, If: true},
+			},
+		},
+	}
+
+	require.NoError(t, run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()))
+
+	calls := rec.snapshot()
+	require.Len(t, calls, 3)
+
+	for i, name := range []string{"./scripts/before.sh", "tofu", "./scripts/after.sh"} {
+		assert.Equal(t, name, calls[i].Name)
+		assert.Equal(t, s.dir, calls[i].Dir, "%s must run in the unit directory", name)
+	}
+}
+
+func TestRunNoDotTerragruntCacheSkipsInitFromModuleHooks(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		want    []string
+		inPlace bool
+	}{
+		{name: "in place", inPlace: true, want: []string{"tofu"}},
+		{name: "cache", want: []string{"before-source", "after-source", "tofu"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := setupRunE2EScaffold(t)
+			rec := &recorder{}
+			v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+
+			opts := newNoDotTerragruntCacheOpts(t, s, "plan")
+			sourceCommands := []string{tf.CommandNameInitFromModule}
+			cfg := &runcfg.RunConfig{
+				Terraform: runcfg.TerraformConfig{
+					NoDotTerragruntCache: tc.inPlace,
+					BeforeHooks: []runcfg.Hook{
+						{Name: "before-source", Commands: sourceCommands, Execute: []string{"before-source"}, If: true},
+					},
+					AfterHooks: []runcfg.Hook{
+						{Name: "after-source", Commands: sourceCommands, Execute: []string{"after-source"}, If: true},
+					},
+				},
+			}
+
+			require.NoError(
+				t,
+				run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()),
+			)
+
+			calls := rec.snapshot()
+			names := make([]string, 0, len(calls))
+
+			for _, call := range calls {
+				names = append(names, call.Name)
+			}
+
+			assert.Equal(t, tc.want, names)
+		})
+	}
+}
+
+func TestRunNoDotTerragruntCacheRunsInWorkingDirWhenConfigIsElsewhere(t *testing.T) {
+	t.Parallel()
+
+	s := setupRunE2EScaffold(t)
+	configPath := filepath.Join(t.TempDir(), "terragrunt.hcl")
+	require.NoError(t, os.WriteFile(configPath, nil, 0o644))
+
+	rec := &recorder{}
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+
+	opts := newNoDotTerragruntCacheOpts(t, s, "plan")
+	opts.TerragruntConfigPath = configPath
+	opts.OriginalTerragruntConfigPath = configPath
+
+	cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}}
+
+	require.NoError(t, run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()))
+
+	calls := rec.snapshot()
+	require.Len(t, calls, 1)
+	assert.Equal(t, s.dir, calls[0].Dir)
+	assert.NoDirExists(t, filepath.Join(s.dir, ".terragrunt-cache"))
+}
+
+func TestRunNoDotTerragruntCacheInitKeepsNullVarsFileWhenConfigIsElsewhere(t *testing.T) {
+	t.Parallel()
+
+	s := setupRunE2EScaffold(t)
+	nullVarsPath := filepath.Join(s.dir, run.NullTFVarsFile)
+	require.NoError(t, os.WriteFile(nullVarsPath, []byte(`{"keep": "original"}`), 0o644))
+
+	rec := &recorder{}
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+
+	cfg := &runcfg.RunConfig{
+		Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true},
+		Inputs:    map[string]any{"var1": nil},
+	}
+
+	err := run.Run(
+		t.Context(), logger.CreateLogger(), v, newAutoInitConfigElsewhereOpts(t, s), report.NewReport(), cfg,
+		creds.NewGetter(),
+	)
+
+	var exists run.VarsFileExists
+
+	require.ErrorAs(t, err, &exists)
+	assert.Equal(t, nullVarsPath, exists.Path)
+	assert.Empty(t, rec.snapshot(), "tofu must not run")
+
+	contents, err := os.ReadFile(nullVarsPath)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"keep": "original"}`, string(contents))
+}
+
+func TestRunNoDotTerragruntCacheInitKeepsFileOfUnusedKindWhenConfigIsElsewhere(t *testing.T) {
+	t.Parallel()
+
+	s := setupRunE2EScaffold(t)
+	jsonVars := filepath.Join(s.dir, run.JSONVarsFile)
+	require.NoError(t, os.WriteFile(jsonVars, []byte(`{"name": "mine"}`), 0o644))
+
+	rec := &recorder{}
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+
+	cfg := &runcfg.RunConfig{
+		Terraform:    runcfg.TerraformConfig{NoDotTerragruntCache: true},
+		TFVarsInputs: map[string]any{"name": "value"},
+	}
+
+	opts := newAutoInitConfigElsewhereOpts(t, s)
+	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
+
+	require.NoError(t, run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()))
+
+	calls := rec.snapshot()
+	require.Len(t, calls, 2)
+	assert.Contains(t, calls[0].Args, "init")
+	assert.NoFileExists(t, filepath.Join(s.dir, run.TFVarsFile))
+
+	contents, err := os.ReadFile(jsonVars)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"name": "mine"}`, string(contents))
+}
+
+// newAutoInitConfigElsewhereOpts returns in-place plan options with auto-init due and the config in another directory.
+func newAutoInitConfigElsewhereOpts(t *testing.T, s runE2EScaffold) *run.Options {
+	t.Helper()
+
+	require.NoError(t, os.Remove(filepath.Join(s.dir, tf.TerraformLockFile)))
+
+	configPath := filepath.Join(t.TempDir(), "terragrunt.hcl")
+	require.NoError(t, os.WriteFile(configPath, nil, 0o644))
+
+	opts := newNoDotTerragruntCacheOpts(t, s, "plan")
+	opts.TerragruntConfigPath = configPath
+	opts.OriginalTerragruntConfigPath = configPath
+	opts.AutoInit = true
+
+	return opts
 }
 
 // newNoDotTerragruntCacheOpts returns scaffold options with the no-dot-terragrunt-cache experiment enabled.

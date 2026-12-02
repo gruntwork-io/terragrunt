@@ -152,6 +152,7 @@ func TestScaffoldGitModule(t *testing.T) {
 		ctx,
 		createLogger(),
 		venv.OSVenv(),
+		new(config.Store),
 		opts,
 		moduleWithVariables.TerraformSourcePath(),
 		"",
@@ -204,12 +205,9 @@ func readConfig(t *testing.T, opts *options.TerragruntOptions) *config.Terragrun
 	v := venv.OSVenv()
 	ctx := config.WithCaches(t.Context())
 	pctx := configbridge.NewParsingContext(opts)
-	cfg, err := config.ReadTerragruntConfig(
-		ctx,
-		l,
-		v,
-		pctx,
-	)
+	s := new(config.Store)
+
+	cfg, err := s.ReadTerragruntConfig(ctx, l, v, pctx)
 	require.NoError(t, err)
 
 	return cfg
@@ -665,6 +663,37 @@ func catalogManyModulesFixture(t *testing.T, count int) string {
 `)
 
 	return workDir
+}
+
+// TestCatalogDotOnlyRepoNameIgnoresPlantedTempDir pins that a URL ending in `..` never lists what the temp dir holds.
+func TestCatalogDotOnlyRepoNameIgnoresPlantedTempDir(t *testing.T) {
+	t.Parallel()
+
+	v := venv.MemVenv()
+	tempDir := v.Platform.TempDir()
+
+	workDir, err := v.Platform.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, v.FS.MkdirAll(workDir, 0o755))
+
+	require.NoError(t, vfs.WriteFile(
+		v.FS,
+		filepath.Join(tempDir, module.CloneCompleteSentinel),
+		nil,
+		0o644,
+	))
+	require.NoError(t, vfs.WriteFile(
+		v.FS,
+		filepath.Join(tempDir, "some-module", "terragrunt.hcl"),
+		[]byte("terraform {\n  source = \".\"\n}\n"),
+		0o644,
+	))
+
+	stdout, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(t, v,
+		"terragrunt catalog --format jsonl --working-dir "+workDir+
+			" https://github.com/example/repo//..")
+	require.ErrorIs(t, err, module.ErrRemoteCloneFSNotOS)
+	assert.Empty(t, stdout)
 }
 
 // catalogFixture builds a repository holding one component of each kind

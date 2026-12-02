@@ -56,12 +56,29 @@ type Component interface {
 type Origin string
 
 const (
-	OriginUnknown               Origin = "unknown"
-	OriginWorktreeDiscovery     Origin = "worktree-discovery"
-	OriginGraphDiscovery        Origin = "graph-discovery"
-	OriginPathDiscovery         Origin = "path-discovery"
+	// OriginUnknown is the origin of a component with no discovery context or no origin set.
+	OriginUnknown Origin = "unknown"
+	// OriginWorktreeDiscovery marks a component found in a Git worktree checked out for a Git-based filter.
+	OriginWorktreeDiscovery Origin = "worktree-discovery"
+	// OriginGraphDiscovery marks a component reached by walking the dependency graph of another component.
+	OriginGraphDiscovery Origin = "graph-discovery"
+	// OriginPathDiscovery marks a component found by walking the filesystem for configuration files.
+	OriginPathDiscovery Origin = "path-discovery"
+	// OriginRelationshipDiscovery marks a component first seen as a dependency while building relationships
+	// between discovered components.
 	OriginRelationshipDiscovery Origin = "relationship-discovery"
 )
+
+// ReachedByTraversal reports whether c entered discovery by following the dependency graph rather than by being
+// walked to.
+//
+// Panics when c has no discovery context. Every component discovery returns has one, and the filter evaluation of
+// files, whose components have none, rejects the graph expressions that call this.
+func ReachedByTraversal(c Component) bool {
+	origin := c.DiscoveryContext().Origin()
+
+	return origin == OriginGraphDiscovery || origin == OriginRelationshipDiscovery
+}
 
 // DiscoveryContext is the context in which
 // a Component was discovered.

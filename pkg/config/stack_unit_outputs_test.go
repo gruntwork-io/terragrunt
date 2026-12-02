@@ -75,7 +75,7 @@ func newStackOutputsContext(
 ) (context.Context, *venv.Venv, *config.ParsingContext) {
 	t.Helper()
 
-	v := venvtest.New().WithFS(venvtest.NewFS(t, stackUnitOutputsRoot, files))
+	v := venv.MemVenv().WithFS(venvtest.NewFS(t, stackUnitOutputsRoot, files))
 
 	ctx, pctx := newTestParsingContext(t, filepath.Join(stackUnitOutputsRoot, "terragrunt.hcl"))
 
@@ -127,6 +127,7 @@ func TestCollectStackOutputsNestsExpandedElements(t *testing.T) {
 		ctx,
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		pctx,
 		stackUnitOutputsRoot,
 		&config.StackConfig{
@@ -173,6 +174,7 @@ func TestCollectStackOutputsNestsNestedStackUnits(t *testing.T) {
 		ctx,
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		pctx,
 		stackUnitOutputsRoot,
 		&config.StackConfig{
@@ -224,6 +226,7 @@ func TestCollectStackOutputsMocksNestedStackUnits(t *testing.T) {
 		ctx,
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		pctx,
 		stackUnitOutputsRoot,
 		&config.StackConfig{
@@ -265,6 +268,7 @@ func TestCollectStackOutputsRejectsUnitAndStackSharingAName(t *testing.T) {
 		ctx,
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		pctx,
 		stackUnitOutputsRoot,
 		&config.StackConfig{
@@ -307,6 +311,7 @@ stack "loop" {
 		ctx,
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		pctx,
 		stackUnitOutputsRoot,
 		&config.StackConfig{

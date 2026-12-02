@@ -1,0 +1,47 @@
+---
+name: slash-fns
+since: "v1.2.4"
+---
+
+Support for the `to_slash` and `from_slash` HCL functions, which convert the path separators of a string.
+
+This experiment is ongoing and disabled by default. The functions are not generally available while the experiment runs, and calling either without the experiment enabled returns an error. They become generally available once every item in the stabilization criteria below is met.
+
+### `slash-fns` - What it does
+
+When enabled, Terragrunt exposes two HCL functions:
+
+- [`to_slash(path)`](/reference/hcl/functions/to_slash) replaces each path separator of the operating system with a forward slash.
+- [`from_slash(path)`](/reference/hcl/functions/from_slash) replaces each forward slash with the path separator of the operating system.
+
+On Windows, the Terragrunt functions that return a path separate its parts with backslashes. Wrap a path in `to_slash` where a value built from it must be the same on every operating system, e.g. a state key:
+
+```hcl
+# root.hcl
+remote_state {
+  backend = "s3"
+  config = {
+    bucket = "my-tofu-state"
+    key    = "${to_slash(path_relative_to_include())}/tofu.tfstate"
+    region = "us-east-1"
+  }
+}
+```
+
+On Windows, `path_relative_to_include()` returns `prod\mysql` for `prod/mysql/terragrunt.hcl`, and the `key` is `prod/mysql/tofu.tfstate`. On Linux and macOS, both functions return `path` unchanged.
+
+```bash
+terragrunt run --all --experiment slash-fns -- plan
+```
+
+### `slash-fns` - How to provide feedback
+
+{/* TODO: link the experiment's GitHub Discussion once it exists. */}
+
+Provide your feedback in the [Terragrunt GitHub Discussions](https://github.com/gruntwork-io/terragrunt/discussions).
+
+### `slash-fns` - Criteria for stabilization
+
+To transition the `slash-fns` feature to a stable release, the following must be addressed:
+
+- [ ] Community feedback on real-world usage.

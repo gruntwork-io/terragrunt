@@ -13,8 +13,8 @@ permissions:
 # the registry is slow.
 #
 # Only the network half applies here. The wrapper confines writes and toolchain
-# execution through a seatbelt profile, which runs only on macOS, so this job
-# does not check either.
+# execution through a seatbelt profile, which runs only on macOS, so the `test`
+# job does not check either.
 jobs:
   test:
     name: Sandboxed Test
@@ -29,9 +29,9 @@ jobs:
           fetch-depth: 1
 
       - name: Use mise to install dependencies
-        uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
         with:
-          version: 2026.9.12
+          version: 2026.11.0
           cache_save: ${{ github.ref == 'refs/heads/main' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,4 +61,51 @@ jobs:
 
       - name: Run Tests
         run: ./.github/scripts/ci/sandbox-test.sh
+        shell: bash
+
+  # Run the offline cache suite, where Terragrunt runs with no network at all,
+  # loopback included. The test binary stays outside the sandbox to serve the
+  # loopback sources the store is filled from, and starts each offline run
+  # under `sandbox-exec.sh --no-network`. macOS runs it too, since the seatbelt
+  # profile is a second mechanism that can fail on its own.
+  offline_cache:
+    name: Offline Cache Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      GOGC: "400"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          fetch-depth: 1
+
+      - name: Use mise to install dependencies
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        with:
+          version: 2026.11.0
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          gocache-name: test
+
+      - name: Permit unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        shell: bash
+
+      - name: Verify the sandbox is in force
+        run: ./.github/scripts/ci/sandbox-exec.sh --check
+        shell: bash
+
+      - name: Run Tests
+        run: ./.github/scripts/ci/offline-cache-test.sh
         shell: bash

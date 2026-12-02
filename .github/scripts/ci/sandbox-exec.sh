@@ -19,6 +19,11 @@ set -euo pipefail
 # stay open in the temp dir, the Go caches and Terragrunt's user cache. A test
 # that needs a real toolchain belongs behind the `tf` build tag.
 #
+# --no-network closes loopback too, for a command that must run with no
+# network at all:
+#
+#   sandbox-exec.sh --no-network <command> [args...]
+#
 # How much of that holds depends on the platform:
 #
 # - macOS confines all of them through one seatbelt profile.
@@ -29,7 +34,12 @@ set -euo pipefail
 CURDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROFILE="$CURDIR/sandbox.sb"
 
+# run_sandboxed runs the command after its first argument, which is the
+# network the command keeps: `loopback` or `none`.
 run_sandboxed() {
+	local network="$1"
+	shift
+
 	case "$(uname -s)" in
 	Darwin)
 		# sandbox-exec(1) has been deprecated since macOS 10.8, but it is still
@@ -38,6 +48,7 @@ run_sandboxed() {
 		# reach spawned processes because a child inherits its parent's sandbox,
 		# per sandbox(7).
 		exec /usr/bin/sandbox-exec \
+			-D "NETWORK=$network" \
 			-D "TMP=$(cd "${TMPDIR:-/tmp}" && pwd -P)" \
 			-D "GOCACHE=$(go env GOCACHE)" \
 			-D "GOMODCACHE=$(go env GOMODCACHE)" \
@@ -46,10 +57,15 @@ run_sandboxed() {
 			"$@"
 		;;
 	Linux)
-		# A fresh network namespace starts with `lo` down, so bring it up before
-		# handing over to the real command. See network_namespaces(7) for what
-		# the namespace covers and user_namespaces(7) for what --map-root-user
-		# buys an unprivileged caller.
+		# A fresh network namespace holds `lo` alone, and it starts down, so
+		# without bringing it up the command has no interface to send through.
+		# See network_namespaces(7) for what the namespace covers and
+		# user_namespaces(7) for what --map-root-user buys an unprivileged
+		# caller.
+		if [[ "$network" == none ]]; then
+			exec unshare --map-root-user --net -- "$@"
+		fi
+
 		exec unshare --map-root-user --net -- \
 			sh -c 'ip link set lo up && exec "$@"' sh "$@"
 		;;
@@ -60,20 +76,25 @@ run_sandboxed() {
 	esac
 }
 
+# check_egress confirms the sandbox blocks a public HTTPS request. Arguments
+# after the script are sandbox flags, such as --no-network.
 check_egress() {
 	local script="$1"
+	shift
+
+	local mode="${*:-loopback only}"
 
 	if ! command -v curl >/dev/null 2>&1; then
 		echo "sandbox-exec.sh: --check needs curl" >&2
 		exit 1
 	fi
 
-	if "$script" curl --silent --show-error --max-time 15 --output /dev/null https://example.com; then
-		echo "sandbox-exec.sh: check failed, https://example.com is still reachable inside the sandbox" >&2
+	if "$script" "$@" curl --silent --show-error --max-time 15 --output /dev/null https://example.com; then
+		echo "sandbox-exec.sh: check failed, https://example.com is still reachable inside the sandbox ($mode)" >&2
 		exit 1
 	fi
 
-	echo "sandbox-exec.sh: egress is blocked"
+	echo "sandbox-exec.sh: egress is blocked ($mode)"
 }
 
 check_writes() {
@@ -129,6 +150,7 @@ run_check() {
 	fi
 
 	check_egress "$script"
+	check_egress "$script" --no-network
 
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "sandbox-exec.sh: writes and execution are NOT confined on $(uname -s)"
@@ -139,9 +161,19 @@ run_check() {
 	check_tf_exec "$script"
 }
 
-if [[ "${1:-}" == "--check" ]]; then
-	run_check
-	exit 0
-fi
+main() {
+	case "${1:-}" in
+	--check)
+		run_check
+		;;
+	--no-network)
+		shift
+		run_sandboxed none "$@"
+		;;
+	*)
+		run_sandboxed loopback "$@"
+		;;
+	esac
+}
 
-run_sandboxed "$@"
+main "$@"

@@ -319,9 +319,19 @@ func (s *GitServer) RequireSSH() {
 	require.NoError(s.t, os.WriteFile(keyPath, s.sshKeyPEM, sshKeyFilePerm), "write ssh key")
 
 	s.t.Setenv("GIT_SSH_COMMAND", fmt.Sprintf(
-		"ssh -i %q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes",
+		"ssh -F none -i %q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes",
 		filepath.ToSlash(keyPath),
 	))
+}
+
+// SSHPrivateKey returns the OpenSSH-format private key the SSH endpoint
+// accepts, for a test that authenticates some way other than the
+// `GIT_SSH_COMMAND` [GitServer.RequireSSH] sets. Call RequireSSH first.
+func (s *GitServer) SSHPrivateKey() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sshKeyPEM
 }
 
 // retagLocked points every tag and branch at s.headSHA in one git call; the caller holds s.mu.

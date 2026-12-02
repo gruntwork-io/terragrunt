@@ -11,7 +11,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -83,7 +82,7 @@ func (f *graphBoundaryFixture) discover(
 ) component.Components {
 	t.Helper()
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = f.stagingDir
 	opts.RootWorkingDir = f.stagingDir
 
@@ -92,7 +91,7 @@ func (f *graphBoundaryFixture) discover(
 
 	configs, err := discovery.NewDiscovery(f.stagingDir).
 		WithFilters(filters).
-		Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, opts)
+		Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 	require.NoError(t, err)
 
 	return configs
@@ -170,7 +169,7 @@ func TestDiscoveryGraphBoundary_ValidatesBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = f.stagingDir
 			opts.RootWorkingDir = f.stagingDir
 
@@ -179,7 +178,7 @@ func TestDiscoveryGraphBoundary_ValidatesBoundary(t *testing.T) {
 
 			_, err = discovery.NewDiscovery(f.stagingDir).
 				WithFilters(filters).
-				Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, opts)
+				Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 			require.ErrorAs(t, err, tc.errAs)
 		})
 	}
@@ -212,7 +211,7 @@ dependency "vpc" {
 	discover := func(query string) component.Components {
 		t.Helper()
 
-		opts := options.NewTerragruntOptions(vexec.NewOSExec())
+		opts := options.NewTerragruntOptions()
 		opts.WorkingDir = repoRoot
 		opts.RootWorkingDir = repoRoot
 
@@ -221,7 +220,7 @@ dependency "vpc" {
 
 		configs, err := discovery.NewDiscovery(repoRoot).
 			WithFilters(filters).
-			Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, opts)
+			Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 		require.NoError(t, err)
 
 		return configs
@@ -354,7 +353,7 @@ locals {
 			})
 			require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(elsewhereDir, ".keep"), nil, 0o644))
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = repoRoot
 			opts.RootWorkingDir = repoRoot
 
@@ -367,7 +366,7 @@ locals {
 				d = d.WithDiscoveryBoundary(tc.boundary)
 			}
 
-			configs, err := d.Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, opts)
+			configs, err := d.Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 
 			switch {
 			case tc.errAs != nil:

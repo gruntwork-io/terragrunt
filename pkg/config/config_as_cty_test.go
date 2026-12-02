@@ -143,6 +143,17 @@ func TestTerragruntConfigAsCtyDrift(t *testing.T) {
 			},
 		},
 		Exclude: &config.ExcludeConfig{},
+		Variables: []config.VariablesConfig{
+			{
+				Inputs: map[string]any{"name": "value"},
+				Kind:   config.VariablesKindTFVar,
+			},
+		},
+		Outputs: &config.OutputsConfig{
+			Outputs: []*config.OutputDeclaration{
+				{Name: "vpc_id", MockValue: &mockOutputs},
+			},
+		},
 	}
 	ctyVal, err := config.TerragruntConfigAsCty(&testConfig)
 	require.NoError(t, err)
@@ -316,6 +327,7 @@ func TestStackUnitCtyReading(t *testing.T) {
 		ctx,
 		l,
 		v,
+		new(config.Store),
 		pctx,
 		"../../test/fixtures/stacks/basic/live/terragrunt.stack.hcl",
 		nil,
@@ -349,6 +361,7 @@ func TestStackLocalsCtyReading(t *testing.T) {
 		ctx,
 		l,
 		v,
+		new(config.Store),
 		pctx,
 		"../../test/fixtures/stacks/locals/live/terragrunt.stack.hcl",
 		nil,
@@ -393,17 +406,19 @@ func terragruntConfigStructFieldToMapKey(t *testing.T, fieldName string) (string
 		return "iam_web_identity_token", true
 	case "Inputs":
 		return "inputs", true
+	case "Variables":
+		return "variables", true
 	case "Locals":
 		return "locals", true
 	case "TerragruntDependencies":
 		return "dependency", true
 	case "GenerateConfigs":
 		return "generate", true
-	case "IsPartial":
-		return "", false
 	case "ProcessedIncludes":
 		return "", false
 	case "FieldsMetadata":
+		return "", false
+	case "InputSources":
 		return "", false
 	case "Engine":
 		return "engine", true
@@ -413,6 +428,8 @@ func terragruntConfigStructFieldToMapKey(t *testing.T, fieldName string) (string
 		return "exclude", true
 	case "Errors":
 		return "errors", true
+	case "Outputs":
+		return "outputs", true
 	default:
 		require.FailNow(t, "Unknown struct property: "+fieldName)
 		// This should not execute

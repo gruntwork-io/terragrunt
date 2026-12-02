@@ -17,13 +17,13 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/os/signal"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/stretchr/testify/require"
 )
 
 const defaultDirPerms = 0o755
 
+// IsWindows reports whether the tests run on Windows.
 func IsWindows() bool {
 	return runtime.GOOS == "windows"
 }
@@ -54,6 +54,8 @@ func MustAbs(t *testing.T, rel string) string {
 	return abs
 }
 
+// ValidateHookTraceParent asserts that str has a line `<hook> {"traceparent": "..."}` whose value is a W3C
+// traceparent.
 func ValidateHookTraceParent(t *testing.T, hook, str string) {
 	t.Helper()
 
@@ -215,7 +217,7 @@ func MakeDiscoveryContext(
 
 // MakeOpts creates terragrunt options for a given directory.
 func MakeOpts(dir string) *options.TerragruntOptions {
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = dir
 	opts.RootWorkingDir = dir
 

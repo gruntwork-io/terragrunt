@@ -21,9 +21,9 @@ jobs:
           fetch-depth: 1
 
       - name: Use mise to install dependencies
-        uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
         with:
-          version: 2026.9.12
+          version: 2026.11.0
           cache_save: ${{ github.ref == 'refs/heads/main' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -42,6 +42,8 @@ jobs:
             ${{ runner.os }}-fuzz-corpus-
 
       - name: Run Fuzz Tests
+        env:
+          FUZZ_FAILED_FILE: ${{ runner.temp }}/fuzz-failed.txt
         run: make fuzz
 
       - name: Archive Fuzz Failures
@@ -51,3 +53,10 @@ jobs:
           name: fuzz-failures
           path: |
             **/testdata/fuzz/**
+
+      - name: Notify Slack
+        if: failure() && github.event_name == 'schedule' && env.COVERAGE_SLACK_WEBHOOK_URL != ''
+        env:
+          COVERAGE_SLACK_WEBHOOK_URL: ${{ secrets.COVERAGE_SLACK_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+        run: ./.github/scripts/ci/notify-fuzz-failure.sh "$RUNNER_TEMP/fuzz-failed.txt"

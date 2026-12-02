@@ -139,6 +139,29 @@ const (
 	// runs OpenTofu/Terraform directly from the unit directory when no source
 	// is configured.
 	NoDotTerragruntCache = "no-dot-terragrunt-cache"
+	// VariablesBlock gates the variables block, which sets OpenTofu/Terraform
+	// variables through TF_VAR_ environment variables or through auto-loaded
+	// .tfvars and .tfvars.json files.
+	VariablesBlock = "variables-block"
+	// OutputsBlock gates the outputs block, which declares the outputs of a unit and their mock values.
+	OutputsBlock = "outputs-block"
+	// EmptyDependencyOutputs resolves the outputs of a dependency block to an
+	// empty object when the dependency has no outputs or has not been applied
+	// and no mock outputs apply, where Terragrunt otherwise returns an error.
+	EmptyDependencyOutputs = "empty-dependency-outputs"
+	// AuthProviderCache gates the cache object of the --auth-provider-cmd
+	// response, which lets Terragrunt reuse the response for every unit whose
+	// directory matches its globs.
+	AuthProviderCache = "auth-provider-cache"
+	// ValuesBlock gates the values block, which declares the values a unit or stack accepts, each with an optional type,
+	// default, description, and nullable setting.
+	ValuesBlock = "values-block"
+	// PathVariable gates the `path` variable, which exposes the paths of a unit and of a stack by name.
+	PathVariable = "path-variable"
+	// CommandsVariable gates the `commands` variable, which exposes the lists of OpenTofu/Terraform commands by name.
+	CommandsVariable = "commands-variable"
+	// SlashFns enables the to_slash and from_slash HCL functions.
+	SlashFns = "slash-fns"
 )
 
 const (
@@ -148,6 +171,7 @@ const (
 	StatusCompleted
 )
 
+// Experiments is the set of known experiments with their enabled state and status.
 type Experiments []*Experiment
 
 // NewExperiments returns a new Experiments map with all experiments disabled.
@@ -282,6 +306,30 @@ func NewExperiments() Experiments {
 		},
 		{
 			Name: NoDotTerragruntCache,
+		},
+		{
+			Name: VariablesBlock,
+		},
+		{
+			Name: OutputsBlock,
+		},
+		{
+			Name: EmptyDependencyOutputs,
+		},
+		{
+			Name: AuthProviderCache,
+		},
+		{
+			Name: ValuesBlock,
+		},
+		{
+			Name: PathVariable,
+		},
+		{
+			Name: CommandsVariable,
+		},
+		{
+			Name: SlashFns,
 		},
 	}
 }

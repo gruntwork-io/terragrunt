@@ -81,6 +81,6 @@ func TestDiscovery_GraphConcurrentConfigAccessWithRacing(t *testing.T) {
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: repoRoot}).
 		WithFilters(filters)
 
-	_, err = d.Discover(config.WithCaches(t.Context()), l, v, opts)
+	_, err = d.Discover(config.WithCaches(t.Context()), l, v, new(config.Store), opts)
 	require.NoError(t, err)
 }

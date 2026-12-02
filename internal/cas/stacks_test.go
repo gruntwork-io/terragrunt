@@ -12,6 +12,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
 	"github.com/gruntwork-io/terragrunt/internal/git"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -156,7 +157,7 @@ func TestDeterministicTreeHash(t *testing.T) {
 func TestProcessStackComponent_RemoteSourceRejectsNonOSFilesystem(t *testing.T) {
 	t.Parallel()
 
-	v := venvtest.New().WithExec(newStubGitExec(func(context.Context, vexec.Invocation) vexec.Result {
+	v := venv.MemVenv().WithExec(newStubGitExec(func(context.Context, vexec.Invocation) vexec.Result {
 		return vexec.Result{}
 	}))
 
@@ -671,7 +672,12 @@ func TestProcessStackComponent_ShorthandSourceReachesClone(t *testing.T) {
 	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath), cas.WithCloneDepth(-1))
 	require.NoError(t, err)
 
-	v := venvtest.NewOSWithEmptyEnv().WithEnv(map[string]string{"GIT_TERMINAL_PROMPT": "0"})
+	v := venvtest.NewOSWithEmptyEnv().WithEnv(map[string]string{
+		"GIT_TERMINAL_PROMPT": "0",
+		"GIT_CONFIG_COUNT":    "1",
+		"GIT_CONFIG_KEY_0":    "credential.helper",
+		"GIT_CONFIG_VALUE_0":  "",
+	})
 
 	// Bogus org so the network call fails fast. The error shape proves the
 	// shorthand was rewritten and reached `git ls-remote`.
