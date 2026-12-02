@@ -527,14 +527,14 @@ func UnitsWithoutOutputs(
 	return slices.Compact(targets), nil
 }
 
-// checkDeclaredOutputs sets null for each nullable declared output stateOutputs lacks and reports each other one.
+// checkDeclaredOutputs reports each declared output that stateOutputs lacks and no mock value fills.
 func checkDeclaredOutputs(
 	pctx *ParsingContext,
 	declared *declaredOutputs,
 	targetConfig string,
 	stateOutputs map[string]cty.Value,
 ) error {
-	if declared == nil {
+	if declared == nil || isRenderJSONCommand(pctx) || isRenderCommand(pctx) {
 		return nil
 	}
 
@@ -545,17 +545,11 @@ func checkDeclaredOutputs(
 		_, inState := stateOutputs[output.Name]
 		_, isFilled := filled[output.Name]
 
-		switch {
-		case inState, isFilled:
-		case output.Nullable != nil && *output.Nullable:
-			stateOutputs[output.Name] = cty.NullVal(cty.DynamicPseudoType)
-		default:
-			errs = append(errs, DeclaredOutputMissingError{TargetConfig: targetConfig, Output: output.Name})
+		if inState || isFilled {
+			continue
 		}
-	}
 
-	if isRenderJSONCommand(pctx) || isRenderCommand(pctx) {
-		return nil
+		errs = append(errs, DeclaredOutputMissingError{TargetConfig: targetConfig, Output: output.Name})
 	}
 
 	return errors.Join(errs...)

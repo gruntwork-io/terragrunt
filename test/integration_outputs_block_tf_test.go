@@ -21,7 +21,6 @@ const (
 	testFixtureOutputsBlockVariables = "fixtures/outputs-block-variables"
 	testFixtureOutputsBlockMerge     = "fixtures/outputs-block-merge"
 	testFixtureOutputsBlockDefaults  = "fixtures/outputs-block-defaults"
-	testFixtureOutputsBlockNullable  = "fixtures/outputs-block-nullable"
 	testFixtureOutputsBlockNull      = "fixtures/outputs-block-null"
 	testFixtureOutputsBlockStrategy  = "fixtures/outputs-block-output-strategy"
 	testFixtureOutputsBlockStack     = "fixtures/outputs-block-stack"
@@ -283,33 +282,7 @@ func TestTFOutputsBlockDeclaredMocksReachEveryCommandWithoutAllowedCommands(t *t
 	}
 }
 
-func TestTFOutputsBlockNullableOutputReadsNull(t *testing.T) {
-	t.Parallel()
-
-	rootPath := filepath.Join(helpers.CopyEnvironment(t, testFixtureOutputsBlockNullable), testFixtureOutputsBlockNullable)
-
-	_, _, err := helpers.RunTerragruntCommandWithOutput(
-		t,
-		"terragrunt run --all apply --experiment outputs-block --non-interactive --working-dir "+rootPath,
-	)
-	require.NoError(t, err)
-
-	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
-		t,
-		"terragrunt output -json --experiment outputs-block --non-interactive --working-dir "+filepath.Join(rootPath, "app"),
-	)
-	require.NoError(t, err)
-
-	var outputs map[string]struct {
-		Value any `json:"value"`
-	}
-
-	require.NoError(t, json.Unmarshal([]byte(stdout), &outputs))
-	require.Equal(t, "vpc-real", outputs["vpc_id"].Value)
-	require.Equal(t, true, outputs["nat_is_null"].Value)
-}
-
-func TestTFOutputsBlockApplyFailsOnANullOutputThatIsNotNullable(t *testing.T) {
+func TestTFOutputsBlockApplyFailsOnANullOutput(t *testing.T) {
 	t.Parallel()
 
 	rootPath := filepath.Join(helpers.CopyEnvironment(t, testFixtureOutputsBlockNull), testFixtureOutputsBlockNull)

@@ -38,8 +38,6 @@ type OutputDeclaration struct {
 	MockValue *cty.Value `hcl:"mock_value,optional"`
 	// MockStrategy overrides the mock_strategy of the outputs block for this output, attribute by attribute.
 	MockStrategy *OutputsMockStrategy `hcl:"mock_strategy,block"`
-	// Nullable reports whether state can lack the output, or nil when the block does not set it.
-	Nullable *bool `hcl:"nullable,optional"`
 	// Name is the block label.
 	Name string `hcl:"name,label"`
 }
@@ -236,10 +234,6 @@ func (d *OutputDeclaration) Clone() *OutputDeclaration {
 
 	if d.MockValue != nil {
 		clone.MockValue = new(*d.MockValue)
-	}
-
-	if d.Nullable != nil {
-		clone.Nullable = new(*d.Nullable)
 	}
 
 	return clone

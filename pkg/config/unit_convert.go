@@ -257,7 +257,6 @@ func (d *OutputHCL) convert(mockValue **cty.Value) *OutputDeclaration {
 	return &OutputDeclaration{
 		MockValue:    clonePtr(*mockValue),
 		MockStrategy: d.MockStrategy.convert(),
-		Nullable:     clonePtr(d.Nullable),
 		Name:         d.Name,
 	}
 }

@@ -845,10 +845,6 @@ func outputsConfigAsCty(config *OutputsConfig) cty.Value {
 			values[MetadataMockStrategy] = mockStrategyAsCty(declared.MockStrategy)
 		}
 
-		if declared.Nullable != nil {
-			values["nullable"] = goboolToCty(*declared.Nullable)
-		}
-
 		declarations[declared.Name] = cty.ObjectVal(values)
 	}
 

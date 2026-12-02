@@ -772,10 +772,6 @@ func outputsBlock(outputs *OutputsConfig) *hclwrite.Block {
 			outputBlock.Body().SetAttributeRaw("mock_value", hclhelper.TokensForValue(mockValue))
 		}
 
-		if output.Nullable != nil {
-			outputBlock.Body().SetAttributeValue("nullable", cty.BoolVal(*output.Nullable))
-		}
-
 		if output.MockStrategy != nil {
 			outputBlock.Body().AppendBlock(mockStrategyBlock(output.MockStrategy))
 		}

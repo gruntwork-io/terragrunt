@@ -223,7 +223,7 @@ func TestOutputStrategyRender(t *testing.T) {
 	assert.Positive(t, n)
 
 	roundTrip := parseOutputsConfig(t, rendered.String(), true)
-	assert.Equal(t, cfg.Outputs, roundTrip.Outputs)
+	assert.Equal(t, *cfg.Outputs, *roundTrip.Outputs)
 
 	ctyVal, err := config.TerragruntConfigAsCty(cfg)
 	require.NoError(t, err)
