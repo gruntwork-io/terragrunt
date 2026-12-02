@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/errorconfig"
+	"github.com/gruntwork-io/terragrunt/internal/retry"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/stretchr/testify/assert"
@@ -156,6 +157,24 @@ func TestExtractErrorMessage_NonProcessError(t *testing.T) {
 	)
 }
 
+func TestExtractErrorMessage_JoinsWrappedDiagnosticAndKeepsPunctuation(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+	stderr.WriteString("╷\n│ Error: no file exists at ./missing_file.txt,\n│ skipping [module.app]\n╵\n")
+
+	err := &util.ProcessExecutionError{
+		Err:    errors.New("exit status 1"),
+		Output: util.CmdOutput{Stderr: stderr},
+	}
+
+	assert.Equal(
+		t,
+		"Error: no file exists at ./missing_file.txt, skipping [module.app] exit status 1",
+		errorconfig.ExtractErrorMessage(err),
+	)
+}
+
 func TestErrorCleanPattern_PreservesCharacters(t *testing.T) {
 	t.Parallel()
 
@@ -175,9 +194,29 @@ func TestErrorCleanPattern_PreservesCharacters(t *testing.T) {
 			expected: "-input=false",
 		},
 		{
+			name:     "preserves underscores",
+			input:    "ssh_exchange_identification",
+			expected: "ssh_exchange_identification",
+		},
+		{
+			name:     "preserves all printable ASCII punctuation",
+			input:    "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+			expected: "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+		},
+		{
+			name:     "preserves letters and digits in any script",
+			input:    "café ファイル ٣",
+			expected: "café ファイル ٣",
+		},
+		{
 			name:     "strips control chars",
 			input:    "error\x00here",
 			expected: "error here",
+		},
+		{
+			name:     "strips box-drawing chars",
+			input:    "╷\n│ Error: failed\n╵",
+			expected: "  Error: failed ",
 		},
 		{
 			name:     "preserves alphanumeric and standard punctuation",
@@ -532,4 +571,37 @@ func TestAttemptErrorRecoveryMaxAttemptsReached(t *testing.T) {
 	assert.Equal(t, 3, maxErr.MaxRetries)
 	require.ErrorIs(t, maxErr.Err, origErr)
 	assert.Equal(t, "max retry attempts (3) reached for error: transient", err.Error())
+}
+
+func TestAttemptErrorRecoveryRetriesDefaultSSHExchangeIdentificationError(t *testing.T) {
+	t.Parallel()
+
+	patterns := make([]*errorconfig.Pattern, 0, len(retry.DefaultRetryableRegexps))
+	for _, re := range retry.DefaultRetryableRegexps {
+		patterns = append(patterns, &errorconfig.Pattern{Pattern: re})
+	}
+
+	cfg := &errorconfig.Config{
+		Retry: []*errorconfig.RetryConfig{
+			{
+				Name:            "default",
+				RetryableErrors: patterns,
+				MaxAttempts:     retry.DefaultMaxAttempts,
+			},
+		},
+	}
+
+	var stderr bytes.Buffer
+	stderr.WriteString("Error: ssh_exchange_identification: Connection closed by remote host")
+
+	err := &util.ProcessExecutionError{
+		Err:    errors.New("exit status 1"),
+		Output: util.CmdOutput{Stderr: stderr},
+	}
+
+	action, recoveryErr := cfg.AttemptErrorRecovery(logger.CreateLogger(), err, 1)
+	require.NoError(t, recoveryErr)
+	require.NotNil(t, action)
+	assert.True(t, action.ShouldRetry)
+	assert.Equal(t, "default", action.RetryBlockName)
 }

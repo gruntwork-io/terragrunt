@@ -1,0 +1,16 @@
+---
+version: "v1.2.4"
+category: "bug-fixes"
+---
+
+#### `errors` block patterns match punctuation
+
+Terragrunt replaced `_`, `,`, `[`, `]`, most other punctuation, and every non-ASCII letter in an error message with a space before matching it against the patterns of an [`errors` block](/reference/hcl/blocks/errors), so a pattern containing one of those characters never matched. A run that failed with this error was not retried, although [`get_default_retryable_errors()`](/reference/hcl/functions/get_default_retryable_errors) lists a pattern for it:
+
+```text
+Error: ssh_exchange_identification: Connection closed by remote host
+```
+
+Terragrunt now keeps printable ASCII characters, letters, and digits in any script. It still removes the `│` that OpenTofu draws beside each line of an error.
+
+A pattern written against the old text no longer matches, e.g. `missing file` for an error that mentions `missing_file.txt`, or `exists skipping` for one that reads `exists, skipping`. Write the characters as they appear in the error, and escape any that have a meaning in a regular expression. See [Matching errors](/reference/hcl/blocks/errors#matching-errors).

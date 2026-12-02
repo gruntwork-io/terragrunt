@@ -14,8 +14,11 @@ import (
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 )
 
-// ErrorCleanPattern is used to clean error messages when looking for retry and ignore patterns.
-var ErrorCleanPattern = regexp.MustCompile(`[^a-zA-Z0-9./'"():=\- ]+`)
+// ErrorCleanPattern matches the runs of characters that [ExtractErrorMessage] replaces with a space: anything other
+// than printable ASCII characters, letters, and digits in any script. It removes control characters and the box-drawing
+// characters OpenTofu draws beside each line of a diagnostic, so a pattern can match a message that OpenTofu wrapped
+// across lines.
+var ErrorCleanPattern = regexp.MustCompile(`[^\x20-\x7E\p{L}\p{N}]+`)
 
 // Config is the extracted errors handling configuration.
 type Config struct {
