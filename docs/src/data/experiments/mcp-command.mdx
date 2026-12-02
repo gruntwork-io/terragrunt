@@ -64,6 +64,6 @@ To transition the `mcp-command` feature to a stable release, the following must 
 - [x] A default that passes none of the server's environment variables to tool calls, with a capability that grants them.
 - [x] A boundary between the commands Terragrunt runs and the programs a configuration names that holds when a configuration names `tofu`, `terraform`, or `git` itself, so pointing the server at a repository does not hand it those programs.
 - [x] An approval step in front of every mutating run, carried by the protocol's own elicitation rather than left to the operator.
-- [ ] Whether serving mutating tools at all is the right call, given that the client draws the approval and Terragrunt cannot verify a person answered it.
-- [ ] A transport other than stdio, for clients that cannot launch a local process.
+- [x] A decision on serving mutating tools, given that the client draws the approval and Terragrunt cannot verify a person answered it: they stay, opt-in through `--dangerously-allow-apply`.
+- [x] A decision on a transport other than stdio, for clients that cannot launch a local process: stdio ships alone, and another transport can be added later without breaking it.
 - [x] Feedback from agents driving the tool set against real estates.
