@@ -419,32 +419,37 @@ func (a *IacArgs) CommandName(cmd string) string {
 	return cmd
 }
 
-// HasDestroyFlag reports whether args set the destroy flag to true.
-//
-// It reads the flag as tofu does. `-destroy` and `--destroy` are the same flag,
-// a value is parsed with [strconv.ParseBool], and the last occurrence wins.
+// HasDestroyFlag reports whether args set the destroy flag to true, as [HasBoolFlag] reads it.
 func HasDestroyFlag(args []string) bool {
-	destroy := false
-
-	for _, arg := range args {
-		if value, ok := destroyFlagValue(arg); ok {
-			destroy = value
-		}
-	}
-
-	return destroy
+	return HasBoolFlag(args, destroyFlagName)
 }
 
 // IsDestroyFlag reports whether arg is the destroy flag, with one dash or two and with any value.
 func IsDestroyFlag(arg string) bool {
-	_, ok := destroyFlagValue(arg)
+	_, ok := boolFlagValue(arg, destroyFlagName)
 
 	return ok
 }
 
-func destroyFlagValue(arg string) (value, ok bool) {
-	name, raw, hasValue := strings.Cut(arg, "=")
-	if name != destroyFlagName && name != "-"+destroyFlagName {
+// HasBoolFlag reports whether args set the boolean flag name to true.
+//
+// name is the single-dash spelling, such as `-detailed-exitcode`. It reads the flag as tofu does:
+// the double-dash spelling is the same flag, a value is parsed with [strconv.ParseBool], and the last occurrence wins.
+func HasBoolFlag(args []string, name string) bool {
+	set := false
+
+	for _, arg := range args {
+		if value, ok := boolFlagValue(arg, name); ok {
+			set = value
+		}
+	}
+
+	return set
+}
+
+func boolFlagValue(arg, name string) (value, ok bool) {
+	argName, raw, hasValue := strings.Cut(arg, "=")
+	if argName != name && argName != "-"+name {
 		return false, false
 	}
 

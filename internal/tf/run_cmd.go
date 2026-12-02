@@ -107,7 +107,7 @@ func RunCommandWithOutput(
 		runOpts.ShellOptions.TFPath,
 		args...)
 
-	hasDetailedExitCode := slices.Contains(args, FlagNameDetailedExitCode)
+	hasDetailedExitCode := iacargs.HasBoolFlag(args, FlagNameDetailedExitCode)
 	if hasDetailedExitCode {
 		code := 0
 
