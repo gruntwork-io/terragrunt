@@ -885,7 +885,7 @@ func TestFormValuesReferencesPromotesBoolDefaults(t *testing.T) {
 	t.Parallel()
 
 	refs := component.ValuesReferences{
-		Required: []string{"region"},
+		Required: []component.RequiredValue{{Name: "region"}},
 		Optional: []component.OptionalValue{
 			{Name: "enable_dns", Default: cty.True},
 			{Name: "delete_on_destroy", Default: cty.False},

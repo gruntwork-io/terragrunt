@@ -487,20 +487,17 @@ func parseBoolDefault(raw string) bool {
 	return b
 }
 
-// FieldsFromValuesReferences maps Unit/Stack `values.*` discovery onto the
+// FieldsFromValuesReferences maps the values a unit or stack takes onto the
 // form's field shape. Required entries come first; optional entries are
-// seeded with the HCL-formatted try() fallback. Optionals whose fallback
-// is a known string default are flagged literal so the user edits the raw
-// value the same way they would for a module string variable.
+// seeded with the HCL-formatted default. A value declared as a string, or an
+// optional one whose default is a known string, is flagged literal so the
+// user edits the raw value the same way they would for a module string
+// variable.
 func FieldsFromValuesReferences(refs component.ValuesReferences) []Field {
 	fields := make([]Field, 0, len(refs.Required)+len(refs.Optional))
 
-	for _, name := range refs.Required {
-		fields = append(fields, Field{
-			Name:     name,
-			Required: true,
-			TypeStr:  "any",
-		})
+	for _, r := range refs.Required {
+		fields = append(fields, newRequiredValuesField(r))
 	}
 
 	for _, o := range refs.Optional {
@@ -510,34 +507,65 @@ func FieldsFromValuesReferences(refs component.ValuesReferences) []Field {
 	return fields
 }
 
-// newValuesField builds a form field for an optional unit/stack values.*
-// reference. Known-string defaults become literal-mode (the user edits the
-// raw value); known-bool defaults become checkbox-mode; everything else
-// stays raw HCL with the default pre-formatted.
+// newRequiredValuesField builds a form field for a required unit/stack value.
+// A declared string becomes literal-mode and a declared bool checkbox-mode, as
+// for a module variable; any other value stays raw HCL.
+func newRequiredValuesField(r component.RequiredValue) Field {
+	return Field{
+		Name:        r.Name,
+		Description: viewtui.SanitizeText(r.Description),
+		TypeStr:     valuesTypeStr(r.Type, "any"),
+		Required:    true,
+		Literal:     r.Type == cty.String,
+		Checkbox:    r.Type == cty.Bool,
+	}
+}
+
+// newValuesField builds a form field for an optional unit/stack value.
+// Known-string defaults become literal-mode (the user edits the raw value);
+// known-bool defaults become checkbox-mode; everything else, a null default
+// included, stays raw HCL with the default pre-formatted.
 func newValuesField(o component.OptionalValue) Field {
-	switch o.Default.Type() {
-	case cty.String:
-		return Field{
-			Name:    o.Name,
-			TypeStr: "string",
-			Initial: o.Default.AsString(),
-			Literal: true,
-		}
-	case cty.Bool:
-		return Field{
-			Name:        o.Name,
-			TypeStr:     "bool",
-			Checkbox:    true,
-			Bool:        o.Default.True(),
-			BoolInitial: o.Default.True(),
+	description := viewtui.SanitizeText(o.Description)
+
+	if !o.Default.IsNull() {
+		switch o.Default.Type() {
+		case cty.String:
+			return Field{
+				Name:        o.Name,
+				Description: description,
+				TypeStr:     valuesTypeStr(o.Type, "string"),
+				Initial:     o.Default.AsString(),
+				Literal:     true,
+			}
+		case cty.Bool:
+			return Field{
+				Name:        o.Name,
+				Description: description,
+				TypeStr:     valuesTypeStr(o.Type, "bool"),
+				Checkbox:    true,
+				Bool:        o.Default.True(),
+				BoolInitial: o.Default.True(),
+			}
 		}
 	}
 
 	return Field{
-		Name:    o.Name,
-		TypeStr: "any",
-		Initial: CtyValueAsHCL(o.Default),
+		Name:        o.Name,
+		Description: description,
+		TypeStr:     valuesTypeStr(o.Type, "any"),
+		Initial:     CtyValueAsHCL(o.Default),
 	}
+}
+
+// valuesTypeStr returns the declared type of a value in type constraint
+// syntax, or inferred when nothing constrains it.
+func valuesTypeStr(declared cty.Type, inferred string) string {
+	if label := component.TypeLabel(declared); label != "" {
+		return label
+	}
+
+	return inferred
 }
 
 // decodeStringDefault unwraps the JSON-encoded form of a ParsedVariable's
