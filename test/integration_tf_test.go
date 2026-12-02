@@ -5157,14 +5157,9 @@ func TestTFLogStreaming(t *testing.T) {
 					continue
 				}
 
-				dateTimestampStr, _, _ := strings.Cut(line, " ")
-				// The dateTimestampStr looks like this:
-				// time=2025-01-09EST15:47:04-05:00
-				//
-				// We just need the timestamp
-				timestampStr := dateTimestampStr[18:26]
+				timeField, _, _ := strings.Cut(line, " ")
 
-				timestamp, err := time.Parse("15:04:05.999", timestampStr)
+				timestamp, err := time.Parse(time.RFC3339, strings.TrimPrefix(timeField, "time="))
 				require.NoError(t, err)
 
 				if !firstTimestamp.IsZero() {
