@@ -76,8 +76,10 @@ func StackDirArgs(
 	opts *options.TerragruntOptions,
 ) *inthclparse.StackDirArgs {
 	return &inthclparse.StackDirArgs{
-		FuncsFor: StackFuncFactory(ctx, l, v, s, opts),
-		VarsFor:  StackVarFactory(ctx, l, NewParsingContext(opts)),
+		FuncsFor:        StackFuncFactory(ctx, l, v, s, opts),
+		VarsFor:         StackVarFactory(ctx, l, NewParsingContext(opts)),
+		RootWorkingDir:  opts.RootWorkingDir,
+		LogShowAbsPaths: opts.LogShowAbsPaths,
 	}
 }
 

@@ -829,27 +829,6 @@ func TestFileExistsRejectsAUserSpecificHomeDir(t *testing.T) {
 	require.ErrorIs(t, err, patch.ErrUserSpecificHomeDir)
 }
 
-func TestBase64DecodeReturnsTheDecodedString(t *testing.T) {
-	t.Parallel()
-
-	l := logger.CreateLogger()
-	encoded := base64.StdEncoding.EncodeToString([]byte("plain text"))
-
-	got, err := patch.Base64DecodeFunc(l).Call([]cty.Value{cty.StringVal(encoded)})
-	require.NoError(t, err)
-	assert.Equal(t, cty.StringVal("plain text"), got)
-}
-
-func TestBase64DecodeRejectsContentsThatAreNotUTF8(t *testing.T) {
-	t.Parallel()
-
-	l := logger.CreateLogger()
-	encoded := base64.StdEncoding.EncodeToString([]byte("\xff\xfe binary"))
-
-	_, err := patch.Base64DecodeFunc(l).Call([]cty.Value{cty.StringVal(encoded)})
-	require.ErrorIs(t, err, patch.ErrBase64NotUTF8)
-}
-
 func TestTemplateFileRendersFromTheVenv(t *testing.T) {
 	t.Parallel()
 

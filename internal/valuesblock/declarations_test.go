@@ -180,7 +180,7 @@ value "b" {}`,
 			name: "unexpected block in value",
 			src: `values {
   value "a" {
-    validation {}
+    lifecycle {}
   }
 }`,
 			want: []wantDiag{{summary: "Unsupported block type", line: 3}},
