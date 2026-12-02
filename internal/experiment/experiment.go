@@ -160,6 +160,8 @@ const (
 	PathVariable = "path-variable"
 	// CommandsVariable gates the `commands` variable, which exposes the lists of OpenTofu/Terraform commands by name.
 	CommandsVariable = "commands-variable"
+	// SlashFns enables the to_slash and from_slash HCL functions.
+	SlashFns = "slash-fns"
 )
 
 const (
@@ -325,6 +327,9 @@ func NewExperiments() Experiments {
 		},
 		{
 			Name: CommandsVariable,
+		},
+		{
+			Name: SlashFns,
 		},
 	}
 }

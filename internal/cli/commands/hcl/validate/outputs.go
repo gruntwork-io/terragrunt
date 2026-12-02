@@ -41,6 +41,7 @@ const (
 	summaryUndeclaredDependencyOutput = "Undeclared dependency output"
 	summaryUndeclaredMockOutput       = "Undeclared mock output"
 	summaryUnknownMockValue           = "Unknown mock value"
+	summaryUnmockedDependencyOutput   = "Unmocked dependency output"
 )
 
 var (
@@ -127,7 +128,7 @@ func validateOutputsContractsPrepared(
 	return errors.Join(errs...)
 }
 
-// outputsContractChecks returns the outputs contract diagnostics of the unit by file, none without --outputs.
+// outputsContractChecks returns the outputs contract diagnostics of the unit by file, none without an outputs flag.
 func outputsContractChecks(
 	ctx context.Context,
 	l log.Logger,
@@ -138,12 +139,12 @@ func outputsContractChecks(
 	cfg *config.TerragruntConfig,
 	load moduleLoader,
 ) ([]contractDiagnostics, error) {
-	if !opts.HCLValidateOutputs {
+	if !opts.HCLValidateOutputs && !opts.HCLValidateOutputsMocked {
 		return nil, nil
 	}
 
-	if !opts.Experiments.Evaluate(experiment.OutputsBlock) {
-		return nil, ErrOutputsExperimentRequired
+	if err := outputsExperimentErr(opts); err != nil {
+		return nil, err
 	}
 
 	declared, err := declaredOutputsChecks(ctx, l, v, s, opts, pctx, cfg, load)
@@ -159,7 +160,7 @@ func outputsContractChecks(
 	return slices.Concat(declared, references), nil
 }
 
-// referenceChecks reports each reference of the unit and its includes to an output its dependency does not declare.
+// referenceChecks reports each reference of the unit and its includes that the selected outputs checks reject.
 func referenceChecks(
 	ctx context.Context,
 	l log.Logger,
@@ -169,8 +170,8 @@ func referenceChecks(
 	pctx *config.ParsingContext,
 	cfg *config.TerragruntConfig,
 ) ([]contractDiagnostics, error) {
-	contracts := readDependencyContracts(ctx, l, v, s, pctx, cfg)
-	if !contracts.bind() {
+	contracts := readDependencyContracts(ctx, l, v, s, opts, pctx, cfg)
+	if !opts.HCLValidateOutputsMocked && !contracts.bind() {
 		return nil, nil
 	}
 
@@ -204,10 +205,10 @@ func referenceChecks(
 	errs := make([]error, len(included)+1)
 
 	unit := includedFile{path: configPath, replaced: replaced}
-	checks[0], errs[0] = fileReferenceCheck(ctx, l, v, s, pctx, cfg, contracts, unit)
+	checks[0], errs[0] = fileReferenceCheck(ctx, l, v, s, opts, pctx, cfg, contracts, unit)
 
 	for i, file := range included {
-		checks[i+1], errs[i+1] = fileReferenceCheck(ctx, l, v, s, pctx, cfg, contracts, file)
+		checks[i+1], errs[i+1] = fileReferenceCheck(ctx, l, v, s, opts, pctx, cfg, contracts, file)
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -217,12 +218,13 @@ func referenceChecks(
 	return checks, nil
 }
 
-// fileReferenceCheck reports each reference in the config of included to an output its dependency does not declare.
+// fileReferenceCheck reports each reference in the config of included that the selected outputs checks reject.
 func fileReferenceCheck(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
 	s *config.Store,
+	opts *options.TerragruntOptions,
 	pctx *config.ParsingContext,
 	cfg *config.TerragruntConfig,
 	contracts dependencyContracts,
@@ -233,12 +235,12 @@ func fileReferenceCheck(
 		return contractDiagnostics{}, OutputsContractError{ConfigPath: included.path, Err: err}
 	}
 
-	diags, err := dependencyOutputReferenceDiagnostics(cfg, contracts, file, included.replaced)
+	diags, err := dependencyOutputReferenceDiagnostics(opts, cfg, contracts, file, included.replaced)
 	if err != nil {
 		return contractDiagnostics{}, contractErrors(included.path, err)
 	}
 
-	if !included.unmerged {
+	if opts.HCLValidateOutputs && !included.unmerged {
 		diags = append(diags, mockOutputDiagnostics(cfg, contracts, file, included)...)
 	}
 
@@ -595,7 +597,7 @@ func declaredOutputsChecks(
 	cfg *config.TerragruntConfig,
 	load moduleLoader,
 ) ([]contractDiagnostics, error) {
-	if cfg.Outputs == nil {
+	if cfg.Outputs == nil || !opts.HCLValidateOutputs {
 		return nil, nil
 	}
 
@@ -1113,8 +1115,9 @@ func declarationSubject(file *hclparse.File, ranges map[string]hcl.Range, name s
 	return &rng
 }
 
-// dependencyOutputReferenceDiagnostics reports each reference in file to an output its dependency does not declare.
+// dependencyOutputReferenceDiagnostics reports each reference in file that the selected outputs checks reject.
 func dependencyOutputReferenceDiagnostics(
+	opts *options.TerragruntOptions,
 	cfg *config.TerragruntConfig,
 	contracts dependencyContracts,
 	file *hclparse.File,
@@ -1139,23 +1142,13 @@ func dependencyOutputReferenceDiagnostics(
 			continue
 		}
 
-		if contract.declared == nil || contract.declared.Declares(reference.Output) {
-			continue
+		if opts.HCLValidateOutputs && contract.declared != nil && !contract.declared.Declares(reference.Output) {
+			diags = append(diags, undeclaredOutputDiagnostic(address, contract.declared, &reference))
 		}
 
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError,
-			Summary:  summaryUndeclaredDependencyOutput,
-			Detail: fmt.Sprintf(
-				"dependency %q declares its outputs, and %q is not one of them. Declared outputs: %s. "+
-					"Fix the reference or add output %q to the outputs block of the dependency.",
-				address,
-				reference.Output,
-				cmp.Or(strings.Join(contract.declared.Names(), ", "), "none"),
-				reference.Output,
-			),
-			Subject: &reference.Range,
-		})
+		if opts.HCLValidateOutputsMocked && contract.dep != nil && !contract.mocks(reference.Output) {
+			diags = append(diags, unmockedOutputDiagnostic(address, &reference))
+		}
 	}
 
 	errs := make([]error, 0, len(unread))
@@ -1254,27 +1247,26 @@ func mockOutputDiagnostic(
 	}
 }
 
-// keepsMockOutput reports whether the mock_outputs of dep keep output after the include merge.
-func keepsMockOutput(dep *config.Dependency, output string) bool {
-	if dep.MockOutputs == nil {
-		return false
-	}
-
-	mocks, _ := dep.MockOutputs.Unmark()
-	if mocks.IsNull() || !mocks.IsKnown() {
-		return false
-	}
-
-	if mocks.Type().IsObjectType() {
-		return mocks.Type().HasAttribute(output)
-	}
-
-	return mocks.Type().IsMapType() && mocks.HasIndex(cty.StringVal(output)).True()
-}
-
 type dependencyContract struct {
 	declared *config.OutputsConfig
+	dep      *config.Dependency
+	stack    map[string]struct{}
 	err      error
+}
+
+// mocks reports whether the dependency of the contract or the outputs block it reads sets a mock value for output.
+func (contract dependencyContract) mocks(output string) bool {
+	if keepsMockOutput(contract.dep, output) {
+		return true
+	}
+
+	if _, ok := contract.stack[output]; ok {
+		return true
+	}
+
+	declaredMocks := contract.declared.MockValues()
+
+	return declaredMocks != nil && declaredMocks.Type().HasAttribute(output)
 }
 
 type dependencyContracts map[string]dependencyContract
@@ -1296,6 +1288,7 @@ func readDependencyContracts(
 	l log.Logger,
 	v *venv.Venv,
 	s *config.Store,
+	opts *options.TerragruntOptions,
 	pctx *config.ParsingContext,
 	cfg *config.TerragruntConfig,
 ) dependencyContracts {
@@ -1310,7 +1303,13 @@ func readDependencyContracts(
 		}
 
 		declared, err := dep.DeclaredOutputs(ctx, l, v, s, pctx)
-		contracts[address] = dependencyContract{declared: declared, err: err}
+		contract := dependencyContract{declared: declared, dep: dep, err: err}
+
+		if opts.HCLValidateOutputsMocked && declared == nil && err == nil {
+			contract.stack, contract.err = dep.MockedStackComponents(ctx, l, v, s, pctx)
+		}
+
+		contracts[address] = contract
 	}
 
 	return contracts
@@ -1375,6 +1374,12 @@ var ErrOutputsExperimentRequired = errors.New(
 		" (set --experiment " + experiment.OutputsBlock + " or TG_EXPERIMENT=" + experiment.OutputsBlock + ")",
 )
 
+// ErrOutputsMockedExperimentRequired is returned when --outputs-mocked is set without the outputs-block experiment.
+var ErrOutputsMockedExperimentRequired = errors.New(
+	"the '--" + OutputsMockedFlagName + "' flag requires the '" + experiment.OutputsBlock + "' experiment to be enabled" +
+		" (set --experiment " + experiment.OutputsBlock + " or TG_EXPERIMENT=" + experiment.OutputsBlock + ")",
+)
+
 // OutputsContractError reports that checking the outputs contracts of ConfigPath failed with Err.
 type OutputsContractError struct {
 	Err        error
@@ -1387,4 +1392,75 @@ func (err OutputsContractError) Error() string {
 
 func (err OutputsContractError) Unwrap() error {
 	return err.Err
+}
+
+// outputsExperimentErr returns the error of an outputs flag set without the outputs-block experiment, or nil.
+func outputsExperimentErr(opts *options.TerragruntOptions) error {
+	if opts.Experiments.Evaluate(experiment.OutputsBlock) {
+		return nil
+	}
+
+	if opts.HCLValidateOutputs {
+		return ErrOutputsExperimentRequired
+	}
+
+	if opts.HCLValidateOutputsMocked {
+		return ErrOutputsMockedExperimentRequired
+	}
+
+	return nil
+}
+
+func undeclaredOutputDiagnostic(
+	address string,
+	declared *config.OutputsConfig,
+	reference *config.DependencyOutputReference,
+) *hcl.Diagnostic {
+	return &hcl.Diagnostic{
+		Severity: hcl.DiagError,
+		Summary:  summaryUndeclaredDependencyOutput,
+		Detail: fmt.Sprintf(
+			"dependency %q declares its outputs, and %q is not one of them. Declared outputs: %s. "+
+				"Fix the reference or add output %q to the outputs block of the dependency.",
+			address,
+			reference.Output,
+			cmp.Or(strings.Join(declared.Names(), ", "), "none"),
+			reference.Output,
+		),
+		Subject: &reference.Range,
+	}
+}
+
+func unmockedOutputDiagnostic(address string, reference *config.DependencyOutputReference) *hcl.Diagnostic {
+	return &hcl.Diagnostic{
+		Severity: hcl.DiagError,
+		Summary:  summaryUnmockedDependencyOutput,
+		Detail: fmt.Sprintf(
+			"dependency %q sets no mock value for output %q. Add %q to the mock_outputs of the dependency block, "+
+				"or set mock_value on output %q in the outputs block of the unit that the dependency reads.",
+			address,
+			reference.Output,
+			reference.Output,
+			reference.Output,
+		),
+		Subject: &reference.Range,
+	}
+}
+
+// keepsMockOutput reports whether the mock_outputs of dep keep output after the include merge.
+func keepsMockOutput(dep *config.Dependency, output string) bool {
+	if dep.MockOutputs == nil {
+		return false
+	}
+
+	mocks, _ := dep.MockOutputs.Unmark()
+	if mocks.IsNull() || !mocks.IsKnown() {
+		return false
+	}
+
+	if mocks.Type().IsObjectType() {
+		return mocks.Type().HasAttribute(output)
+	}
+
+	return mocks.Type().IsMapType() && mocks.HasIndex(cty.StringVal(output)).True()
 }

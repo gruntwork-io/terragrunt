@@ -370,6 +370,7 @@ func TestRunValidateOutputsContractsMockOutputs(t *testing.T) {
 		expectedCode    string
 		expectedLine    int
 		withoutFlag     bool
+		outputsMocked   bool
 	}{
 		{
 			name: "a mock of a declared output passes",
@@ -500,6 +501,22 @@ dependency "vpc" {
 			},
 			withoutFlag: true,
 		},
+		{
+			name: "nothing is reported with only the outputs-mocked flag",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+			withoutFlag:   true,
+			outputsMocked: true,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -507,9 +524,10 @@ dependency "vpc" {
 			t.Parallel()
 
 			result := runValidate(t, &validateRun{
-				files:       withFiles(outputsContractFiles, tc.overrides),
-				experiments: []string{experiment.OutputsBlock},
-				outputs:     !tc.withoutFlag,
+				files:         withFiles(outputsContractFiles, tc.overrides),
+				experiments:   []string{experiment.OutputsBlock},
+				outputs:       !tc.withoutFlag,
+				outputsMocked: tc.outputsMocked,
 			})
 
 			if tc.expectedSummary == "" {

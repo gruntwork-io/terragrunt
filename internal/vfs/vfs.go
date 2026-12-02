@@ -1358,6 +1358,10 @@ const defaultZipDirMode os.FileMode = 0755
 // maxSymlinkTargetSize bounds a symlink target read, far above any real path.
 const maxSymlinkTargetSize = 4096
 
+// maxZipPathDepth bounds the components of an entry's path and of a symlink's target. Extraction calls lstat on
+// each one, and the kernel walks the whole prefix every time.
+const maxZipPathDepth = 128
+
 // Default bounds [NewZipDecompressor] applies.
 const (
 	DefaultZipFileSizeLimit int64 = 1 << 30 // 1 GiB
@@ -1410,6 +1414,13 @@ func NewZipDecompressor(opts ...ZipDecompressorOption) *ZipDecompressor {
 
 // Unzip extracts a zip archive from src to dst directory on the given filesystem.
 // The umask parameter is applied to file permissions (use 0 to preserve original permissions).
+//
+// Returns [ErrZipCrossesSymlink] when an entry's path, or a symlink entry's target, passes through a symlink, and
+// when an entry's path is already a symlink.
+//
+// Returns [ErrSymlinkEscapes] when a symlink entry's target is absolute or climbs above dst.
+//
+// Returns [ErrZipPathTooDeep] when an entry's path, or a symlink entry's target, has more than 128 components.
 func (z *ZipDecompressor) Unzip(l log.Logger, fsys FS, dst, src string, umask os.FileMode) error {
 	file, err := fsys.Open(src)
 	if err != nil {
@@ -1452,7 +1463,7 @@ func (z *ZipDecompressor) Unzip(l log.Logger, fsys FS, dst, src string, umask os
 		}
 	}
 
-	return nil
+	return checkZipSymlinkTargets(fsys, dst, zipReader.File)
 }
 
 // extractZipFile extracts a single file from a zip archive.
@@ -1461,6 +1472,10 @@ func (z *ZipDecompressor) extractZipFile(
 ) error {
 	destPath, err := sanitizeZipPath(dst, zipFile.Name)
 	if err != nil {
+		return err
+	}
+
+	if err := checkZipEntryPath(fsys, dst, destPath); err != nil {
 		return err
 	}
 
@@ -1986,6 +2001,146 @@ func sanitizeZipPath(dst, name string) (string, error) {
 	}
 
 	return destPath, nil
+}
+
+// checkZipEntryPath returns [ErrZipCrossesSymlink] when destPath, an entry's path under dst, has a symlink among its
+// parent directories or is itself one.
+func checkZipEntryPath(fsys FS, dst, destPath string) error {
+	rel, err := filepath.Rel(dst, destPath)
+	if err != nil {
+		return err
+	}
+
+	if strings.Count(rel, string(filepath.Separator)) >= maxZipPathDepth {
+		return fmt.Errorf("%w: %s", ErrZipPathTooDeep, rel)
+	}
+
+	viaLink, err := ParentPathHasSymlink(fsys, dst, rel)
+	if err != nil {
+		return err
+	}
+
+	if viaLink {
+		return fmt.Errorf("%w: %s", ErrZipCrossesSymlink, rel)
+	}
+
+	info, err := Lstat(fsys, destPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrZipCrossesSymlink, rel)
+	}
+
+	return nil
+}
+
+// checkZipSymlinkTargets checks every symlink extracted from files with checkZipSymlink, and removes the first one
+// that fails before returning its error.
+//
+// It runs after every entry is extracted, because a target can pass through a symlink a later entry creates.
+func checkZipSymlinkTargets(fsys FS, dst string, files []*zip.File) error {
+	for _, zipFile := range files {
+		mode := zipFile.Mode()
+		if mode.IsDir() || mode&os.ModeSymlink == 0 {
+			continue
+		}
+
+		destPath, err := sanitizeZipPath(dst, zipFile.Name)
+		if err != nil {
+			return err
+		}
+
+		if err := checkZipSymlink(fsys, dst, destPath); err != nil {
+			return errors.Join(
+				fmt.Errorf("failed to extract file %q: %w", zipFile.Name, err),
+				fsys.Remove(destPath),
+			)
+		}
+	}
+
+	return nil
+}
+
+// checkZipSymlink returns an error unless the symlink at linkPath passes checkZipSymlinkTarget and its whole chain
+// lands inside dst. A chain that cannot be followed, because it dangles or loops, passes.
+func checkZipSymlink(fsys FS, dst, linkPath string) error {
+	if err := checkZipSymlinkTarget(fsys, dst, linkPath); err != nil {
+		return err
+	}
+
+	// A link dst held before extraction can end the chain, and no entry's check covers its target.
+	if err := ValidateResolvedSymlinkTarget(fsys, dst, linkPath); errors.Is(err, ErrSymlinkEscapes) {
+		return err
+	}
+
+	return nil
+}
+
+// checkZipSymlinkTarget walks the target of the symlink at linkPath one component at a time. It returns
+// [ErrSymlinkEscapes] when the target is absolute or climbs above dst, and [ErrZipCrossesSymlink] when any component
+// but the last is a symlink.
+func checkZipSymlinkTarget(fsys FS, dst, linkPath string) error {
+	target, err := Readlink(fsys, linkPath)
+	if err != nil {
+		return err
+	}
+
+	separator := string(filepath.Separator)
+	local := filepath.FromSlash(target)
+
+	if filepath.IsAbs(local) || filepath.VolumeName(local) != "" || strings.HasPrefix(local, separator) {
+		return fmt.Errorf("%w: %s -> %s", ErrSymlinkEscapes, linkPath, target)
+	}
+
+	root := filepath.Clean(dst)
+	current := filepath.Dir(linkPath)
+	parts := strings.Split(local, separator)
+
+	if len(parts) > maxZipPathDepth {
+		return fmt.Errorf("%w: %s -> %s", ErrZipPathTooDeep, linkPath, target)
+	}
+
+	for i, part := range parts {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if current == root {
+				return fmt.Errorf("%w: %s -> %s", ErrSymlinkEscapes, linkPath, target)
+			}
+
+			current = filepath.Dir(current)
+
+			continue
+		}
+
+		current = filepath.Join(current, part)
+
+		if i == len(parts)-1 {
+			return nil
+		}
+
+		info, err := Lstat(fsys, current)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s -> %s", ErrZipCrossesSymlink, linkPath, target)
+		}
+	}
+
+	return nil
 }
 
 // ValidateSymlinkTarget returns an error unless a symbolic link whose path is

@@ -1,0 +1,42 @@
+---
+name: from_slash
+description: Replaces each forward slash with the path separator of the operating system.
+configs: [unit, stack]
+since: v1.2.4
+experiment: slash-fns
+params:
+  - name: path
+    type: string
+    description: The path to convert.
+returns: string
+examples:
+  - code: |
+      # terragrunt.hcl
+
+      locals {
+        script = from_slash("scripts/setup.bat") # "scripts\setup.bat" on Windows
+      }
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="tip" title="Experimental">
+`from_slash` needs the [`slash-fns`](/reference/experiments/active#slash-fns) experiment. Enable it with `--experiment=slash-fns` or `TG_EXPERIMENT=slash-fns`. Calling it without the experiment is an error. Its behavior may change while the experiment runs.
+</Aside>
+
+Some Windows programs read a forward slash as the start of an option, so a path written with forward slashes fails when passed to them. Wrap the path in `from_slash` to pass it with the separator of the operating system:
+
+```hcl
+# terragrunt.hcl
+
+terraform {
+  before_hook "setup" {
+    commands = ["apply", "plan"]
+    execute  = ["cmd", "/c", from_slash("${get_terragrunt_dir()}/scripts/setup.bat")]
+  }
+}
+```
+
+On Windows, `cmd` runs `C:\work\live\app\scripts\setup.bat` for a unit in `C:\work\live\app`.
+
+On Linux and macOS, `from_slash` returns `path` unchanged. To go the other way, use [`to_slash`](/reference/hcl/functions/to_slash).

@@ -26,9 +26,10 @@ type declaredDependency struct {
 	stack   *declaredStack
 }
 
-// declaredStack is a dependency on a stack, as written, with its units without an outputs block and its walk errors.
+// declaredStack is a dependency on a stack, as written, with what the walk of its units found and its walk errors.
 type declaredStack struct {
 	dep        *Dependency
+	mocked     map[string]struct{}
 	unitErr    error
 	mockErr    error
 	undeclared []stackOutputAddress
@@ -232,7 +233,7 @@ func (dep *Dependency) withDeclaredStackMocks(
 		return declaredDependency{dep: dep}, nil
 	}
 
-	stack := &declaredStack{dep: dep}
+	stack := &declaredStack{dep: dep, mocked: map[string]struct{}{}}
 	mocks := stack.mocks(ctx, l, v, s, pctx, 0, stackFile, nil)
 
 	if stack.unitErr != nil {
@@ -312,6 +313,10 @@ func (d *declaredStack) mocks(
 		}
 
 		d.declares = d.declares || read.outputs != nil
+
+		if read.outputs != nil && read.outputs.config.MockValues() != nil {
+			d.mocked[unitAddress[0].name] = struct{}{}
+		}
 
 		mock, ok, err := d.unitMock(pctx, read, unitAddress)
 		if err != nil {
@@ -399,6 +404,22 @@ func (dep *Dependency) DeclaredOutputs(
 	}
 
 	return target.outputs.Clone(), nil
+}
+
+// MockedStackComponents returns the components of the stack dep reads with a unit that sets a mock_value, nil for none.
+func (dep *Dependency) MockedStackComponents(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *Store,
+	pctx *ParsingContext,
+) (map[string]struct{}, error) {
+	declared, err := dep.withDeclaredStackMocks(ctx, l, v, s, pctx)
+	if err != nil || declared.stack == nil {
+		return nil, err
+	}
+
+	return declared.stack.mocked, nil
 }
 
 type dependencyTarget struct {

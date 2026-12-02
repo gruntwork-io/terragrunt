@@ -52,6 +52,8 @@ An `output` block can also set its own `mock_strategy` block. A `dependency` blo
 
 `terragrunt hcl validate --outputs` checks that every declared output exists in the OpenTofu/Terraform module the unit runs, and that every `dependency.<name>.outputs.<output>` reference and every key of an object written directly as `mock_outputs` names an output the dependency declares. See the [`outputs` block reference](/reference/hcl/blocks/outputs/).
 
+`terragrunt hcl validate --outputs-mocked` reports every `dependency.<name>.outputs.<output>` reference that has no mock value. See [`--outputs-mocked`](/reference/cli/commands/hcl/validate#outputs-mocked).
+
 ### `outputs-block` - How to provide feedback
 
 Provide your feedback on the [`outputs-block` GitHub discussion](https://github.com/gruntwork-io/terragrunt/discussions/7322).

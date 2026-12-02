@@ -899,6 +899,23 @@ func (err Base64GzipCompatRequiresExperimentError) Error() string {
 	)
 }
 
+// SlashFnsRequiresExperimentError is returned when a config calls to_slash or from_slash while their experiment is
+// disabled.
+type SlashFnsRequiresExperimentError struct {
+	Func       string
+	ConfigPath string
+}
+
+func (err SlashFnsRequiresExperimentError) Error() string {
+	return fmt.Sprintf(
+		"%s in %s requires the '%s' experiment; enable it with --experiment %s",
+		err.Func,
+		err.ConfigPath,
+		experiment.SlashFns,
+		experiment.SlashFns,
+	)
+}
+
 // VersionAttributeNonRegistrySourceError is returned when the terraform block sets the
 // version attribute but its source is not a tfr:// registry URL, where a version
 // constraint has no meaning.

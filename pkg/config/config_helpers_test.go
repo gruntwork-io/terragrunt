@@ -1586,6 +1586,132 @@ func TestBase64GzipCompatRequiresExperiment(t *testing.T) {
 	require.ErrorAs(t, err, &config.Base64GzipCompatRequiresExperimentError{})
 }
 
+func TestSlashFunctions(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name            string
+		funcName        string
+		path            string
+		expected        string
+		expectedWindows string
+	}{
+		{
+			name:            "to_slash replaces the separators of a joined path",
+			funcName:        config.FuncNameToSlash,
+			path:            filepath.Join("live", "prod", "app"),
+			expected:        "live/prod/app",
+			expectedWindows: "live/prod/app",
+		},
+		{
+			name:            "to_slash replaces backslashes only on Windows",
+			funcName:        config.FuncNameToSlash,
+			path:            `C:\live\prod/app`,
+			expected:        `C:\live\prod/app`,
+			expectedWindows: "C:/live/prod/app",
+		},
+		{
+			name:            "to_slash keeps an empty path",
+			funcName:        config.FuncNameToSlash,
+			expected:        "",
+			expectedWindows: "",
+		},
+		{
+			name:            "from_slash returns the joined path",
+			funcName:        config.FuncNameFromSlash,
+			path:            "live/prod/app",
+			expected:        filepath.Join("live", "prod", "app"),
+			expectedWindows: filepath.Join("live", "prod", "app"),
+		},
+		{
+			name:            "from_slash replaces slashes only on Windows",
+			funcName:        config.FuncNameFromSlash,
+			path:            `C:/live/prod\app`,
+			expected:        `C:/live/prod\app`,
+			expectedWindows: `C:\live\prod\app`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			venv, rootDir := newMemTestDir(t)
+			cfgPath := filepath.Join(rootDir, config.DefaultTerragruntConfigPath)
+			ctx, pctx := newTestParsingContext(t, cfgPath)
+			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.SlashFns))
+
+			actual, err := resolveRunConfigString(
+				t,
+				ctx,
+				logger.CreateLogger(),
+				venv,
+				new(config.Store),
+				pctx,
+				cfgPath,
+				fmt.Sprintf("inputs = { test = %s(%s) }", tc.funcName, strconv.Quote(tc.path)),
+			)
+			require.NoError(t, err)
+
+			expected := tc.expected
+			if filepath.Separator == '\\' {
+				expected = tc.expectedWindows
+			}
+
+			assert.Equal(t, expected, actual.Inputs["test"])
+		})
+	}
+}
+
+func TestSlashFunctionsInStackRequireExperiment(t *testing.T) {
+	t.Parallel()
+
+	for _, funcName := range []string{config.FuncNameToSlash, config.FuncNameFromSlash} {
+		t.Run(funcName, func(t *testing.T) {
+			t.Parallel()
+
+			venv, rootDir := newMemTestDir(t)
+			ctx, pctx := newTestParsingContext(t, filepath.Join(rootDir, config.DefaultTerragruntConfigPath))
+
+			funcs, err := config.EarlyStackParseFunctions(ctx, logger.CreateLogger(), venv, new(config.Store), pctx, rootDir)
+			require.NoError(t, err)
+
+			_, err = funcs[funcName].Call([]cty.Value{cty.StringVal("live/app")})
+			require.ErrorAs(t, err, &config.SlashFnsRequiresExperimentError{})
+		})
+	}
+}
+
+func TestSlashFunctionsInStack(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		funcName string
+		path     string
+		expected string
+	}{
+		{funcName: config.FuncNameToSlash, path: filepath.Join("live", "app"), expected: "live/app"},
+		{funcName: config.FuncNameFromSlash, path: "live/app", expected: filepath.Join("live", "app")},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.funcName, func(t *testing.T) {
+			t.Parallel()
+
+			venv, rootDir := newMemTestDir(t)
+			ctx, pctx := newTestParsingContext(t, filepath.Join(rootDir, config.DefaultTerragruntConfigPath))
+			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.SlashFns))
+
+			funcs, err := config.EarlyStackParseFunctions(ctx, logger.CreateLogger(), venv, new(config.Store), pctx, rootDir)
+			require.NoError(t, err)
+
+			actual, err := funcs[tc.funcName].Call([]cty.Value{cty.StringVal(tc.path)})
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, actual.AsString())
+		})
+	}
+}
+
 func TestTerragruntDeepMergeFunction(t *testing.T) {
 	t.Parallel()
 
