@@ -1312,7 +1312,7 @@ dependency "dep" {
 			ctx, pctx := newTestParsingContext(t, unitPath)
 			pctx = pctx.WithDecodeList(config.TerraformSource, config.DependencyBlock).WithSkipOutputsResolution()
 
-			cfg, err := config.PartialParseConfigFile(ctx, logger.CreateLogger(), v, pctx, unitPath, nil)
+			cfg, err := new(config.Store).ResolvePartialConfig(ctx, logger.CreateLogger(), v, pctx, unitPath)
 			require.NoError(t, err)
 
 			require.NotNil(t, cfg.Terraform)
