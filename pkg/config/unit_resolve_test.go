@@ -542,7 +542,7 @@ func TestResolveRunDownloadDir(t *testing.T) {
 
 			got, err := new(config.Store).ResolveRunDownloadDir(ctx, logger.CreateLogger(), v, pctx)
 			require.NoError(t, err)
-			assert.Equal(t, filepath.Join(root, filepath.FromSlash(tc.want)), got)
+			assert.Equal(t, filepath.ToSlash(root)+"/"+tc.want, filepath.ToSlash(got))
 		})
 	}
 }
