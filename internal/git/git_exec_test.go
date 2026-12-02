@@ -460,6 +460,58 @@ func worktreeFiles(t *testing.T, dir string) []string {
 	return files
 }
 
+// TestExecGitRunner_DiffRefNamedLikePath diffs from a branch that has the
+// same name as a directory in the work tree.
+func TestExecGitRunner_DiffRefNamedLikePath(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	dir := helpers.TmpDirWOSymlinks(t)
+
+	runner, err := git.NewGitRunner(venv.OSVenv())
+	require.NoError(t, err)
+
+	runner = runner.WithWorkDir(dir)
+	require.NoError(t, runner.Init(ctx))
+
+	require.NoError(t, runner.ConfigSet(ctx, "user.email", "test@example.com"))
+	require.NoError(t, runner.ConfigSet(ctx, "user.name", "Terragrunt Test"))
+
+	for _, env := range []string{"prod", "dev"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, env), 0o755))
+		require.NoError(
+			t,
+			os.WriteFile(filepath.Join(dir, env, "terragrunt.hcl"), []byte("inputs = {}\n"), 0o600),
+		)
+	}
+
+	require.NoError(t, runner.Add(ctx, "."))
+	require.NoError(t, runner.Commit(ctx, "initial commit"))
+
+	require.NoError(t, runner.Checkout(ctx, "prod", true))
+	require.NoError(t, runner.Checkout(ctx, "feature", true))
+
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "dev", "terragrunt.hcl"), []byte("inputs = { a = 1 }\n"), 0o600),
+	)
+	require.NoError(t, runner.Add(ctx, "."))
+	require.NoError(t, runner.Commit(ctx, "change dev"))
+
+	diffs, err := runner.Diff(ctx, "prod", "HEAD")
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		&git.Diffs{
+			Added:   []string{},
+			Removed: []string{},
+			Changed: []string{"dev/terragrunt.hcl"},
+		},
+		diffs,
+	)
+}
+
 // TestExecGitRunner_SubmoduleURLs exercises the `git config --blob` path
 // against a real repository: the .gitmodules blob committed by the test
 // server is located through ls-tree and parsed by git itself.
