@@ -72,7 +72,7 @@ const (
 	OutputsBlockMessage = "A `dependency` block reads a unit that declares no `outputs` block. " + outputsBlockFix
 
 	outputsBlockFix = "Declare its outputs and their mock values there once, so every dependent shares them. " +
-		"See https://docs.terragrunt.com/reference/experiments/active#outputs-block"
+		"See https://docs.terragrunt.com/reference/hcl/blocks/outputs"
 
 	// ValuesBlock is the tip shown when stack generation writes values for a config that declares no values block and
 	// reads a value inside try().

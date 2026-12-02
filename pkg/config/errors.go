@@ -1078,22 +1078,6 @@ func (err ValuesBlockInIncludeError) Error() string {
 	)
 }
 
-// OutputsBlockRequiresExperimentError reports an outputs block declared without the outputs-block experiment.
-type OutputsBlockRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err OutputsBlockRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"%s declares an outputs block, which needs the %s experiment. "+
-			"Enable it with --experiment %s or TG_EXPERIMENT=%s, or remove the block.",
-		err.ConfigPath,
-		experiment.OutputsBlock,
-		experiment.OutputsBlock,
-		experiment.OutputsBlock,
-	)
-}
-
 // DuplicateOutputDeclarationError reports an output declared more than once in an outputs block.
 type DuplicateOutputDeclarationError struct {
 	ConfigPath string

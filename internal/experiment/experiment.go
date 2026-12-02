@@ -143,7 +143,7 @@ const (
 	// variables through TF_VAR_ environment variables or through auto-loaded
 	// .tfvars and .tfvars.json files.
 	VariablesBlock = "variables-block"
-	// OutputsBlock gates the outputs block, which declares the outputs of a unit and their mock values.
+	// OutputsBlock names the now-stable outputs block, which declares the outputs of a unit and their mock values.
 	OutputsBlock = "outputs-block"
 	// EmptyDependencyOutputs resolves the outputs of a dependency block to an
 	// empty object when the dependency has no outputs or has not been applied
@@ -311,7 +311,8 @@ func NewExperiments() Experiments {
 			Name: VariablesBlock,
 		},
 		{
-			Name: OutputsBlock,
+			Name:   OutputsBlock,
+			Status: StatusCompleted,
 		},
 		{
 			Name: EmptyDependencyOutputs,

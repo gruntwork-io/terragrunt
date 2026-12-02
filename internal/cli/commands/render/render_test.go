@@ -587,7 +587,6 @@ func TestRenderSensitiveMockValue(t *testing.T) {
 			t.Parallel()
 
 			opts, _ := setupTest(t, testSensitiveMockValueFixture)
-			require.NoError(t, opts.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			opts.Format = tc.format
 			opts.Write = false
@@ -801,13 +800,11 @@ func TestRenderHCLWithKeywordKeysRendersBack(t *testing.T) {
 	)
 }
 
-// renderConfig returns cfg rendered in format, with the outputs-block and variables-block experiments on and a
-// ./dep unit beside it.
+// renderConfig returns cfg rendered in format, with the variables-block experiment on and a ./dep unit beside it.
 func renderConfig(t *testing.T, cfg, format string) string {
 	t.Helper()
 
 	opts, configPath := setupTest(t, cfg)
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.OutputsBlock))
 	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	depDir := filepath.Join(filepath.Dir(configPath), "dep")

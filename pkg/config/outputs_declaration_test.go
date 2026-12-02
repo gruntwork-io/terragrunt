@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -123,7 +122,7 @@ const stateWithoutNewAttribute = `{
 func TestParseOutputMockStrategy(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, outputStrategyConfig, true)
+	cfg := parseOutputsConfig(t, outputStrategyConfig)
 
 	port := cfg.Outputs.Declaration("port")
 	require.NotNil(t, port)
@@ -193,7 +192,6 @@ outputs {
 			l := createLogger()
 			v := venv.MemVenv()
 			ctx, pctx := newTestParsingContext(t, config.DefaultTerragruntConfigPath)
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			_, err := resolveRunConfigString(
 				t,
@@ -214,7 +212,7 @@ outputs {
 func TestOutputStrategyRender(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, outputStrategyConfig, true)
+	cfg := parseOutputsConfig(t, outputStrategyConfig)
 
 	var rendered bytes.Buffer
 
@@ -222,7 +220,7 @@ func TestOutputStrategyRender(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, n)
 
-	roundTrip := parseOutputsConfig(t, rendered.String(), true)
+	roundTrip := parseOutputsConfig(t, rendered.String())
 	assert.Equal(t, *cfg.Outputs, *roundTrip.Outputs)
 
 	ctyVal, err := config.TerragruntConfigAsCty(cfg)
@@ -1081,7 +1079,6 @@ func resolveDependent(t *testing.T, run *dependentRun) (*config.TerragruntConfig
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, run.command)
 	pctx.SkipOutput = run.skipOutput
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	return new(config.Store).ResolveRunConfig(ctx, l, v, pctx, appConfigPath)
 }

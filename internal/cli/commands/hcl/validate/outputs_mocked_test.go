@@ -12,7 +12,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/hcl/validate"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -104,7 +103,6 @@ func TestRunValidateOutputsMocked(t *testing.T) {
 
 			result := runValidate(t, &validateRun{
 				files:         fixtureFiles(t, tc.fixture),
-				experiments:   []string{experiment.OutputsBlock},
 				outputsMocked: true,
 			})
 
@@ -218,7 +216,6 @@ func TestRunValidateOutputsMockedReadsTheUnitsOfAStack(t *testing.T) {
 
 			result := runValidate(t, &validateRun{
 				files:         files,
-				experiments:   []string{experiment.OutputsBlock},
 				outputsMocked: true,
 			})
 
@@ -265,9 +262,8 @@ func TestRunValidateOutputsMockedOnlyWithTheFlag(t *testing.T) {
 			t.Parallel()
 
 			result := runValidate(t, &validateRun{
-				files:       fixtureFiles(t, "no-mock"),
-				experiments: []string{experiment.OutputsBlock},
-				outputs:     tc.outputs,
+				files:   fixtureFiles(t, "no-mock"),
+				outputs: tc.outputs,
 			})
 
 			require.NoError(t, result.err)
@@ -281,7 +277,6 @@ func TestRunValidateOutputsMockedWithOutputs(t *testing.T) {
 
 	result := runValidate(t, &validateRun{
 		files:         fixtureFiles(t, "declared-without-mock-value"),
-		experiments:   []string{experiment.OutputsBlock},
 		outputs:       true,
 		outputsMocked: true,
 	})
@@ -294,32 +289,6 @@ func TestRunValidateOutputsMockedWithOutputs(t *testing.T) {
 	}
 
 	assert.Contains(t, summaries, summaryUnmockedDependencyOutput)
-}
-
-func TestRunOutputsMockedFlagRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name   string
-		inputs bool
-	}{
-		{name: "the command fails before it reads a unit", inputs: true},
-		{name: "the check of a unit fails when it is reached directly"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			result := runValidate(t, &validateRun{
-				files:         map[string]string{"app/terragrunt.hcl": "\n"},
-				inputs:        tc.inputs,
-				outputsMocked: true,
-			})
-
-			require.ErrorIs(t, result.err, validate.ErrOutputsMockedExperimentRequired)
-		})
-	}
 }
 
 func TestNewFlagsMapsOutputsMockedEnvVar(t *testing.T) {

@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -74,7 +73,6 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 		dependencyBody string
 		command        string
 		unitState      string
-		experimentOff  bool
 	}{
 		{
 			name:       "a unit without state gives its declared mocks",
@@ -199,19 +197,6 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 			},
 		},
 		{
-			name:           "without the experiment the dependent reads its own mock",
-			unitConfig:     ``,
-			dependencyBody: `mock_outputs = { vpc = { vpc_id = "app-mock" } }`,
-			command:        "plan",
-			experimentOff:  true,
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				assert.Equal(t, "app-mock", cfg.Inputs["vpc_id"])
-			},
-		},
-		{
 			name:           "a unit without an outputs block keeps the mock of the dependent",
 			unitConfig:     ``,
 			dependencyBody: `mock_outputs = { vpc = { vpc_id = "app-mock" } }`,
@@ -255,10 +240,6 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 			l := createLogger()
 			v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
 			ctx, pctx := newDependentParsingContext(t, appConfigPath, tc.command)
-
-			if !tc.experimentOff {
-				require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
-			}
 
 			cfg, err := new(config.Store).ResolveRunConfig(ctx, l, v, pctx, appConfigPath)
 			tc.check(t, cfg, err)
@@ -311,7 +292,6 @@ func TestDependencyOnPartlyAppliedStackFollowsUnitStrategies(t *testing.T) {
 
 			v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
 			ctx, pctx := newDependentParsingContext(t, appConfigPath, tc.command)
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			cfg, err := new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, appConfigPath)
 			require.NoError(t, err)
@@ -399,7 +379,6 @@ remote_state {
 			ctx, pctx := newDependentParsingContext(t, appConfigPath, tc.command)
 			ctx = config.WithCaches(ctx)
 			pctx.OriginalTerragruntConfigPath = appConfigPath
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			cfg, err := new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, appConfigPath)
 			tc.check(t, cfg, err)
@@ -586,10 +565,9 @@ func TestCollectStackOutputsMocksExpandedUnitElementsByTheUnitName(t *testing.T)
 	})
 
 	testCases := []struct {
-		mocks      cty.Value
-		expected   map[string]string
-		name       string
-		experiment bool
+		mocks    cty.Value
+		expected map[string]string
+		name     string
 	}{
 		{
 			name:     "a mock under the unit name",
@@ -602,21 +580,9 @@ func TestCollectStackOutputsMocksExpandedUnitElementsByTheUnitName(t *testing.T)
 			expected: map[string]string{"role": "aurora-mock", "api": "aurora-mock"},
 		},
 		{
-			name:     "a mock under an element key without the experiment",
+			name:     "a mock under an element key with no outputs block",
 			mocks:    byNameAndKey,
 			expected: map[string]string{"web": "aurora-mock", "api": "aurora-mock"},
-		},
-		{
-			name:       "a mock under an element key with the experiment and no outputs block",
-			mocks:      byNameAndKey,
-			expected:   map[string]string{"web": "aurora-mock", "api": "aurora-mock"},
-			experiment: true,
-		},
-		{
-			name:       "a mock under the unit name with an output named as an element key with the experiment",
-			mocks:      byName,
-			expected:   map[string]string{"role": "aurora-mock", "api": "aurora-mock"},
-			experiment: true,
 		},
 	}
 
@@ -634,10 +600,6 @@ func TestCollectStackOutputsMocksExpandedUnitElementsByTheUnitName(t *testing.T)
 
 			ctx, v, pctx := newStackOutputsContext(t, withConfigFiles(map[string]string{}, configs...), nil)
 			pctx.TerraformCliArgs = iacargs.New("render")
-
-			if tc.experiment {
-				require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
-			}
 
 			collected, err := config.CollectStackOutputs(
 				ctx,
@@ -968,29 +930,14 @@ inputs = {
 	}
 
 	testCases := []struct {
-		state             map[string]string
-		name              string
-		command           string
-		expected          string
-		skipOutput        bool
-		withoutExperiment bool
+		state      map[string]string
+		name       string
+		command    string
+		expected   string
+		skipOutput bool
 	}{
 		{name: "an applied stack", state: applied, command: "plan", expected: "vpc-real"},
-		{
-			name:              "an applied stack without the experiment",
-			state:             applied,
-			command:           "plan",
-			expected:          "vpc-real",
-			withoutExperiment: true,
-		},
 		{name: "a validate", command: "validate", expected: "placeholder", skipOutput: true},
-		{
-			name:              "a validate without the experiment",
-			command:           "validate",
-			expected:          "placeholder",
-			skipOutput:        true,
-			withoutExperiment: true,
-		},
 	}
 
 	for _, tc := range testCases {
@@ -998,12 +945,11 @@ inputs = {
 			t.Parallel()
 
 			cfg, err := resolveStackDependent(t, &stackDependentRun{
-				files:             files,
-				state:             tc.state,
-				appConfig:         appConfig,
-				command:           tc.command,
-				skipOutput:        tc.skipOutput,
-				withoutExperiment: tc.withoutExperiment,
+				files:      files,
+				state:      tc.state,
+				appConfig:  appConfig,
+				command:    tc.command,
+				skipOutput: tc.skipOutput,
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, cfg.Inputs["net"])
@@ -1090,33 +1036,18 @@ inputs = {
 }
 `
 
-	testCases := []struct {
-		name              string
-		withoutExperiment bool
-	}{
-		{name: "with the experiment"},
-		{name: "without the experiment", withoutExperiment: true},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := resolveStackDependent(t, &stackDependentRun{
-				files: map[string]string{
-					"stack/" + config.DefaultStackFile:                  stackConfig,
-					"stack/.terragrunt-stack/aurora/web/terragrunt.hcl": ``,
-					"stack/.terragrunt-stack/aurora/api/terragrunt.hcl": ``,
-				},
-				appConfig:         appConfig,
-				command:           "render",
-				withoutExperiment: tc.withoutExperiment,
-				failOutputs:       true,
-			})
-			require.NoError(t, err)
-			assert.Equal(t, "aurora-mock", cfg.Inputs["web_role"])
-		})
-	}
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files: map[string]string{
+			"stack/" + config.DefaultStackFile:                  stackConfig,
+			"stack/.terragrunt-stack/aurora/web/terragrunt.hcl": ``,
+			"stack/.terragrunt-stack/aurora/api/terragrunt.hcl": ``,
+		},
+		appConfig:   appConfig,
+		command:     "render",
+		failOutputs: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "aurora-mock", cfg.Inputs["web_role"])
 }
 
 func TestDependencyOnStackWithoutOutputsBlocksAllowsAUnitAndAStackOfOneName(t *testing.T) {
@@ -1160,28 +1091,13 @@ inputs = {
 		"stack/.terragrunt-stack/network/.terragrunt-stack/subnet/terragrunt.hcl": ``,
 	}
 
-	testCases := []struct {
-		name              string
-		withoutExperiment bool
-	}{
-		{name: "with the experiment"},
-		{name: "without the experiment", withoutExperiment: true},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := resolveStackDependent(t, &stackDependentRun{
-				files:             files,
-				appConfig:         appConfig,
-				command:           "plan",
-				withoutExperiment: tc.withoutExperiment,
-			})
-			require.NoError(t, err)
-			assert.Equal(t, "mock", cfg.Inputs["id"])
-		})
-	}
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files:     files,
+		appConfig: appConfig,
+		command:   "plan",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "mock", cfg.Inputs["id"])
 }
 
 func TestDependencyOnStackGivesNoEmptyMockToACommandTheUnitExcludes(t *testing.T) {
@@ -1528,33 +1444,18 @@ inputs = {
 }
 `
 
-	testCases := []struct {
-		name              string
-		withoutExperiment bool
-	}{
-		{name: "with the experiment"},
-		{name: "without the experiment", withoutExperiment: true},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := resolveStackDependent(t, &stackDependentRun{
-				files: map[string]string{
-					"stack/" + config.DefaultStackFile:                                      stackConfig,
-					"stack/.terragrunt-stack/env/prod/" + config.DefaultStackFile:           envStack,
-					"stack/.terragrunt-stack/env/prod/.terragrunt-stack/vpc/terragrunt.hcl": ``,
-				},
-				appConfig:         appConfig,
-				command:           "render",
-				withoutExperiment: tc.withoutExperiment,
-				failOutputs:       true,
-			})
-			require.NoError(t, err)
-			assert.Equal(t, "plain-mock", cfg.Inputs["id"])
-		})
-	}
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files: map[string]string{
+			"stack/" + config.DefaultStackFile:                                      stackConfig,
+			"stack/.terragrunt-stack/env/prod/" + config.DefaultStackFile:           envStack,
+			"stack/.terragrunt-stack/env/prod/.terragrunt-stack/vpc/terragrunt.hcl": ``,
+		},
+		appConfig:   appConfig,
+		command:     "render",
+		failOutputs: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "plain-mock", cfg.Inputs["id"])
 }
 
 func TestDependencyOnStackLeavesOutANestedStackWithoutMocks(t *testing.T) {
@@ -1613,31 +1514,16 @@ inputs = {
 }
 `
 
-	testCases := []struct {
-		name              string
-		withoutExperiment bool
-	}{
-		{name: "with the experiment"},
-		{name: "without the experiment", withoutExperiment: true},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg, err := resolveStackDependent(t, &stackDependentRun{
-				files: map[string]string{
-					"stack/" + config.DefaultStackFile:           "unit \"vpc\" {\n",
-					"stack/.terragrunt-stack/vpc/terragrunt.hcl": ``,
-				},
-				appConfig:         appConfig,
-				command:           "plan",
-				withoutExperiment: tc.withoutExperiment,
-			})
-			require.NoError(t, err)
-			assert.Equal(t, "app-mock", cfg.Inputs["vpc_id"])
-		})
-	}
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
+		files: map[string]string{
+			"stack/" + config.DefaultStackFile:           "unit \"vpc\" {\n",
+			"stack/.terragrunt-stack/vpc/terragrunt.hcl": ``,
+		},
+		appConfig: appConfig,
+		command:   "plan",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "app-mock", cfg.Inputs["vpc_id"])
 }
 
 func TestDependencyOnStackWithAnOutputsBlockDropsAMockOfNoComponent(t *testing.T) {
@@ -1660,14 +1546,12 @@ inputs = {
 `
 
 	testCases := []struct {
-		name              string
-		vpcConfig         string
-		legacy            string
-		withoutExperiment bool
+		name      string
+		vpcConfig string
+		legacy    string
 	}{
-		{name: "without the experiment", legacy: "legacy-mock", withoutExperiment: true},
-		{name: "with the experiment and no outputs block", legacy: "legacy-mock"},
-		{name: "with the experiment and an outputs block", vpcConfig: outputsBlockConfig, legacy: "absent"},
+		{name: "no outputs block", legacy: "legacy-mock"},
+		{name: "an outputs block", vpcConfig: outputsBlockConfig, legacy: "absent"},
 	}
 
 	for _, tc := range testCases {
@@ -1680,9 +1564,8 @@ inputs = {
 					"stack/.terragrunt-stack/vpc/terragrunt.hcl": tc.vpcConfig,
 					"stack/.terragrunt-stack/vpc/main.tf":        vpcModule,
 				},
-				appConfig:         appConfig,
-				command:           "plan",
-				withoutExperiment: tc.withoutExperiment,
+				appConfig: appConfig,
+				command:   "plan",
 			})
 			require.NoError(t, err)
 			assert.Equal(t, "app-mock", cfg.Inputs["vpc_id"])
@@ -2194,16 +2077,15 @@ inputs = {
 
 // stackDependentRun is a unit app that reads a stack, with files and state by path from the root of the run.
 type stackDependentRun struct {
-	files             map[string]string
-	state             map[string]string
-	appConfig         string
-	command           string
-	skipOutput        bool
-	withoutExperiment bool
-	failOutputs       bool
+	files       map[string]string
+	state       map[string]string
+	appConfig   string
+	command     string
+	skipOutput  bool
+	failOutputs bool
 }
 
-// resolveStackDependent resolves the run config of the app unit of run, by default with the outputs-block experiment.
+// resolveStackDependent resolves the run config of the app unit of run.
 func resolveStackDependent(t *testing.T, run *stackDependentRun) (*config.TerragruntConfig, error) {
 	t.Helper()
 
@@ -2233,10 +2115,6 @@ func resolveStackDependent(t *testing.T, run *stackDependentRun) (*config.Terrag
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(handler))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, run.command)
 	pctx.SkipOutput = run.skipOutput
-
-	if !run.withoutExperiment {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
-	}
 
 	return new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, appConfigPath)
 }

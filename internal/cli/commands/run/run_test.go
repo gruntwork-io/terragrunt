@@ -13,7 +13,6 @@ import (
 
 	runcommand "github.com/gruntwork-io/terragrunt/internal/cli/commands/run"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
@@ -508,34 +507,26 @@ outputs {
 `
 
 	testCases := []struct {
-		name        string
-		vpcConfig   string
-		workDir     string
-		experiments []string
-		all         bool
-		tipped      bool
+		name      string
+		vpcConfig string
+		workDir   string
+		all       bool
+		tipped    bool
 	}{
 		{
-			name:        "a unit run",
-			workDir:     "app",
-			experiments: []string{experiment.OutputsBlock},
-			tipped:      true,
-		},
-		{
-			name:        "a run of every unit",
-			experiments: []string{experiment.OutputsBlock},
-			all:         true,
-			tipped:      true,
-		},
-		{
-			name:        "a dependency that declares its outputs",
-			vpcConfig:   declaring,
-			workDir:     "app",
-			experiments: []string{experiment.OutputsBlock},
-		},
-		{
-			name:    "without the experiment",
+			name:    "a unit run",
 			workDir: "app",
+			tipped:  true,
+		},
+		{
+			name:   "a run of every unit",
+			all:    true,
+			tipped: true,
+		},
+		{
+			name:      "a dependency that declares its outputs",
+			vpcConfig: declaring,
+			workDir:   "app",
 		},
 	}
 
@@ -553,10 +544,6 @@ outputs {
 
 			opts := newOpts(t, v, tc.workDir, tf.CommandNamePlan)
 			opts.RunAll = tc.all
-
-			for _, name := range tc.experiments {
-				require.NoError(t, opts.Experiments.EnableExperiment(name))
-			}
 
 			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 
