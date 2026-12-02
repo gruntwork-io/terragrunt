@@ -248,6 +248,8 @@ type TerragruntOptions struct {
 	HCLValidateInputs bool
 	// HCLValidateOutputs checks the outputs each unit declares against its module and what its dependents read.
 	HCLValidateOutputs bool
+	// HCLValidateOutputsMocked reports each reference to a dependency output that has no mock value.
+	HCLValidateOutputsMocked bool
 	// HCLValidateShowConfigPath shows the paths of the hcl invalid configs.
 	HCLValidateShowConfigPath bool
 	// HCLValidateJSONOutput outputs the hcl validate result as a JSON string.

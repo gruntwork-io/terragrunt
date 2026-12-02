@@ -209,3 +209,9 @@ error: Undeclared dependency output
 ```
 
 To make it pass, declare `subnet_ids` in the `outputs` block of `vpc`, or remove the reference from `eks`.
+
+### Checking mock values with hcl validate
+
+[`terragrunt hcl validate --outputs-mocked`](/reference/cli/commands/hcl/validate#outputs-mocked) reports each `dependency.<name>.outputs.<output>` reference that has no mock value. A reference has a mock value when the `mock_outputs` of the `dependency` block has the output, or when the `outputs` block of the dependency sets `mock_value` on it. The check does not read `mock_outputs_allowed_terraform_commands` or the `allowed_commands` of `mock_strategy`. A mock value counts even when these lists leave out the command that you run, such as `plan`.
+
+The check reads the same references as `--outputs`, and it skips a reference inside `try()` or `can()`. It does not need `--outputs`.

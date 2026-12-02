@@ -39,6 +39,7 @@ type validateRun struct {
 	tfCLIArgs       []string
 	inputs          bool
 	outputs         bool
+	outputsMocked   bool
 }
 
 // runValidate runs hcl validate as run describes over an in-memory repository and decodes its diagnostics.
@@ -74,6 +75,7 @@ func runValidateIn(t *testing.T, v *venv.Venv, root string, run *validateRun) va
 	opts.HCLValidateJSONOutput = !run.inputs
 	opts.HCLValidateInputs = run.inputs
 	opts.HCLValidateOutputs = run.outputs
+	opts.HCLValidateOutputsMocked = run.outputsMocked
 	opts.AuthProviderCmd = run.authProviderCmd
 	opts.AppendTerraformCliArgs(run.tfCLIArgs...)
 

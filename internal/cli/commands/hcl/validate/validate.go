@@ -15,7 +15,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worktrees"
@@ -40,8 +39,8 @@ import (
 // Returns an error when --inputs is combined with --show-config-path or
 // --json, or when --strict is set without --inputs.
 func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *config.Store, opts *options.TerragruntOptions) error {
-	if opts.HCLValidateOutputs && !opts.Experiments.Evaluate(experiment.OutputsBlock) {
-		return ErrOutputsExperimentRequired
+	if err := outputsExperimentErr(opts); err != nil {
+		return err
 	}
 
 	if opts.HCLValidateInputs {
