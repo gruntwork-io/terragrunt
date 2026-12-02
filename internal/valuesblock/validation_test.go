@@ -18,6 +18,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/patch"
 	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/lang"
+	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/lang/marks"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -471,6 +472,90 @@ func TestResolveValidationReadsMarkedValues(t *testing.T) {
 		summary: `Invalid value "name"`,
 		detail:  "Not web." + checkedBy("./test.hcl:3,5-15"),
 	}}, diags)
+}
+
+func TestResolveValidationHidesSensitiveValues(t *testing.T) {
+	t.Parallel()
+
+	secret := cty.StringVal("fake-secret").Mark(marks.Sensitive)
+	hiddenMessage := "The value fails the condition. " +
+		"The error message is not shown because it includes a sensitive value."
+
+	testCases := []struct {
+		supplied     cty.Value
+		name         string
+		condition    string
+		errorMessage string
+		want         string
+	}{
+		{
+			name:         "error message that reads the value",
+			condition:    `values.db == "fake-other"`,
+			errorMessage: `"Not ${values.db}."`,
+			supplied:     cty.ObjectVal(map[string]cty.Value{"db": secret}),
+			want:         hiddenMessage,
+		},
+		{
+			name:         "error message that does not read the value",
+			condition:    `values.db == "fake-other"`,
+			errorMessage: `"Not the expected password."`,
+			supplied:     cty.ObjectVal(map[string]cty.Value{"db": secret}),
+			want:         "Not the expected password.",
+		},
+		{
+			name:         "condition that fails to evaluate",
+			condition:    `parseint(values.db, 10) > 0`,
+			errorMessage: `"Not a number."`,
+			supplied:     cty.ObjectVal(map[string]cty.Value{"db": secret}),
+			want:         "The condition failed to evaluate. The error is not shown because the value is sensitive.",
+		},
+		{
+			name:         "error message that fails to evaluate",
+			condition:    `values.db == "fake-other"`,
+			errorMessage: `"Not ${parseint(values.db, 10)}."`,
+			supplied:     cty.ObjectVal(map[string]cty.Value{"db": secret}),
+			want: "The value fails the condition, and the error message failed to evaluate. " +
+				"The error is not shown because the value is sensitive.",
+		},
+		{
+			name:         "values that are sensitive as a whole",
+			condition:    `values.db == "fake-other"`,
+			errorMessage: `"Not ${values.db}."`,
+			supplied:     cty.ObjectVal(map[string]cty.Value{"db": cty.StringVal("fake-secret")}).Mark(marks.Sensitive),
+			want:         hiddenMessage,
+		},
+		{
+			name:         "error message that reads a part that is not sensitive",
+			condition:    `values.db.user == "fake-admin"`,
+			errorMessage: `"Not ${values.db.user}."`,
+			supplied: cty.ObjectVal(map[string]cty.Value{"db": cty.ObjectVal(map[string]cty.Value{
+				"user":     cty.StringVal("fake-user"),
+				"password": secret,
+			})}),
+			want: "Not fake-user.",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			decls := decode(t, fmt.Sprintf(`values {
+  value "db" {
+    validation {
+      condition     = %s
+      error_message = %s
+    }
+  }
+}`, tc.condition, tc.errorMessage))
+
+			_, diags := decls.Resolve(valuesblock.SuppliedByAttributes(tc.supplied, nil, hcl.Range{}), reading)
+			assertDiags(t, []wantDiag{{
+				summary: `Invalid value "db"`,
+				detail:  tc.want + checkedBy("./test.hcl:3,5-15"),
+			}}, diags)
+		})
+	}
 }
 
 func TestResolveValidationShowsRulePath(t *testing.T) {

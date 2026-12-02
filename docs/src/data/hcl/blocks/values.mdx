@@ -103,7 +103,7 @@ blocks:
       - name: error_message
         type: string
         required: true
-        description: The message Terragrunt reports when `condition` returns `false`. It can read the value and call functions the same way `condition` can.
+        description: The message Terragrunt reports when `condition` returns `false`. It can read the value and call functions the same way `condition` can. If it reads a sensitive value, e.g. one from `sensitive()`, Terragrunt reports that the value failed without showing the message.
     example: |
       # terragrunt.hcl
 

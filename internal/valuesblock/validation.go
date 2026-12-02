@@ -13,6 +13,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
 	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/lang"
+	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/lang/marks"
 	"github.com/gruntwork-io/terragrunt/internal/view/tui"
 )
 
@@ -48,6 +49,16 @@ type Validation struct {
 	// DefRange is the header of the validation block.
 	DefRange hcl.Range
 }
+
+// disclosure says whether a failed validation rule may show errors from evaluating it.
+type disclosure int
+
+const (
+	// showErrors shows the errors.
+	showErrors disclosure = iota
+	// hideErrors hides the errors, which can quote the sensitive value the rule checks.
+	hideErrors
+)
 
 // ruleFailure is a validation rule that a value fails.
 type ruleFailure struct {
@@ -166,7 +177,8 @@ func (d *Declaration) evaluateUnknown(rule *Validation) hcl.Diagnostics {
 }
 
 // failures returns the validation rules of d that val fails, in source order. A rule whose condition is unknown for
-// val passes.
+// val passes. When val holds a sensitive value, a failure hides errors from evaluating its rule, and an error message
+// that reads a sensitive value.
 func (d *Declaration) failures(val cty.Value) []ruleFailure {
 	if len(d.Validations) == 0 {
 		return nil
@@ -174,12 +186,17 @@ func (d *Declaration) failures(val cty.Value) []ruleFailure {
 
 	evalCtx := d.evalContext(val)
 
+	errs := showErrors
+	if marks.Contains(val, marks.Sensitive) {
+		errs = hideErrors
+	}
+
 	var failures []ruleFailure
 
 	for i := range d.Validations {
 		rule := &d.Validations[i]
 
-		message, ok := rule.check(evalCtx)
+		message, ok := rule.check(evalCtx, errs)
 		if ok {
 			continue
 		}
@@ -205,8 +222,12 @@ func (d *Declaration) evalContext(val cty.Value) *hcl.EvalContext {
 
 // check evaluates v in evalCtx. It returns true when the condition holds or is unknown, and otherwise the message that
 // explains the failure.
-func (v *Validation) check(evalCtx *hcl.EvalContext) (string, bool) {
+func (v *Validation) check(evalCtx *hcl.EvalContext, errs disclosure) (string, bool) {
 	result, diags := v.Condition.Value(evalCtx)
+	if diags.HasErrors() && errs == hideErrors {
+		return "The condition failed to evaluate. The error is not shown because the value is sensitive.", false
+	}
+
 	if diags.HasErrors() {
 		return "The condition failed to evaluate: " + describe(diags), false
 	}
@@ -230,14 +251,24 @@ func (v *Validation) check(evalCtx *hcl.EvalContext) (string, bool) {
 		return "", true
 	}
 
-	return v.message(evalCtx), false
+	return v.message(evalCtx, errs), false
 }
 
-// message evaluates the error message of v in evalCtx, or explains why it does not evaluate to a string.
-func (v *Validation) message(evalCtx *hcl.EvalContext) string {
+// message evaluates the error message of v in evalCtx, or explains why it does not evaluate to a string. It withholds
+// an error message that reads a sensitive value.
+func (v *Validation) message(evalCtx *hcl.EvalContext, errs disclosure) string {
 	val, diags := v.ErrorMessage.Value(evalCtx)
+	if diags.HasErrors() && errs == hideErrors {
+		return "The value fails the condition, and the error message failed to evaluate. " +
+			"The error is not shown because the value is sensitive."
+	}
+
 	if diags.HasErrors() {
 		return "The value fails the condition, and the error message failed to evaluate: " + describe(diags)
+	}
+
+	if marks.Contains(val, marks.Sensitive) {
+		return "The value fails the condition. The error message is not shown because it includes a sensitive value."
 	}
 
 	val, _ = val.UnmarkDeep()

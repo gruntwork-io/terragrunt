@@ -91,7 +91,7 @@ func (d *Declarations) Resolve(s *Supplied, c Component) (cty.Value, hcl.Diagnos
 			diags = append(diags, decl.nullDiagnostic(s, c))
 			out[decl.Name] = decl.placeholder()
 		case set && !dropped:
-			converted, declDiags := decl.resolve(val, s, c)
+			converted, declDiags := decl.resolve(val, marks, s, c)
 			diags = append(diags, declDiags...)
 			out[decl.Name] = converted
 		case decl.Default != nil:
@@ -141,7 +141,13 @@ func (d *Declarations) resolvedType() cty.Type {
 }
 
 // resolve returns val, the value s sets for d, converted to the type of d and checked against its validation rules.
-func (d *Declaration) resolve(val cty.Value, s *Supplied, c Component) (cty.Value, hcl.Diagnostics) {
+// The rules see val with the marks of the object that holds it, outer, which the returned value does not carry.
+func (d *Declaration) resolve(
+	val cty.Value,
+	outer cty.ValueMarks,
+	s *Supplied,
+	c Component,
+) (cty.Value, hcl.Diagnostics) {
 	converted, err := d.convert(val)
 	if err != nil {
 		return d.placeholder(), hcl.Diagnostics{{
@@ -157,7 +163,7 @@ func (d *Declaration) resolve(val cty.Value, s *Supplied, c Component) (cty.Valu
 		}}
 	}
 
-	failures := d.failures(converted)
+	failures := d.failures(converted.WithMarks(outer))
 	if len(failures) == 0 {
 		return converted, nil
 	}
