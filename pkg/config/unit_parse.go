@@ -164,6 +164,30 @@ func (s *Store) ResolvePartialConfig(
 	return cfg, errors.Join(append([]error{err}, readers...)...)
 }
 
+// ResolveRunDownloadDir returns the directory a run of the unit at pc.TerragruntConfigPath downloads its source into:
+// the unit's download_dir attribute when pc.DownloadDir is the default for that path, and pc.DownloadDir otherwise.
+// It parses the unit only to read the attribute, fetching no outputs.
+//
+// Returns the error of [Store.ResolvePartialConfig] when that parse fails.
+func (s *Store) ResolveRunDownloadDir(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	pc *ParsingContext,
+) (string, error) {
+	_, defaultDownloadDir := util.DefaultWorkingAndDownloadDirs(pc.TerragruntConfigPath)
+	if pc.DownloadDir != defaultDownloadDir {
+		return pc.DownloadDir, nil
+	}
+
+	cfg, err := s.ResolvePartialConfig(ctx, l, v, pc.WithDecodeList(moduleDirAttributes), pc.TerragruntConfigPath)
+	if err != nil {
+		return "", err
+	}
+
+	return unitDownloadDir(pc, cfg), nil
+}
+
 // ResolveRunConfig fetches the dependency outputs of the file at cfgPath and returns its merged config with the run
 // parts, as [UnitConfig.ResolveRunConfig] does, resolving the file as [Store.ResolveUnitConfig] does.
 //

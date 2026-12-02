@@ -421,6 +421,12 @@ func (rnr *Runner) Run(
 		}
 	}
 
+	if stackOpts.CASOffline && !stackOpts.NoCAS {
+		if err := rnr.checkOfflineSources(ctx, l, v, s, stackOpts); err != nil {
+			return err
+		}
+	}
+
 	withDependents := UnitsWithDependents(rnr.queue)
 
 	var localStateWarning sync.Once
