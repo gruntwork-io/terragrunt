@@ -3,6 +3,7 @@ package browse_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,7 @@ func TestRunUnwindsCleanlyWhenContextCancelledWithRacing(t *testing.T) {
 		StderrIsTTY: func() bool { return true },
 		Width:       func() int { return 0 },
 	}
+	v.Stdin = strings.NewReader("")
 
 	done := make(chan error, 1)
 

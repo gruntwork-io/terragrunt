@@ -2,6 +2,7 @@ package tui_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/browse/tui"
@@ -34,6 +35,7 @@ func TestRunTreatsCancelledContextAsCleanExit(t *testing.T) {
 	err := tui.Run(
 		ctx,
 		l,
+		strings.NewReader(""),
 		vfs.NewMemMapFS(),
 		stubHomeDir,
 		tui.NewRoot(repoRoot),

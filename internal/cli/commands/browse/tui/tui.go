@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"io"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -20,6 +21,7 @@ import (
 func Run(
 	ctx context.Context,
 	l log.Logger,
+	stdin io.Reader,
 	fsys vfs.FS,
 	userHomeDir func() (string, error),
 	root *Node,
@@ -30,6 +32,7 @@ func Run(
 	_, err := tea.NewProgram(
 		NewModel(l, fsys, userHomeDir, root, color, resultCh, warnCh),
 		tea.WithContext(ctx),
+		tea.WithInput(stdin),
 	).Run()
 	if err == nil {
 		return nil

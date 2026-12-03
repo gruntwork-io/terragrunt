@@ -82,8 +82,9 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *config.Store, opts 
 	}
 
 	v.RequireUserHomeDir()
+	v.RequireStdin()
 
-	err = tui.Run(ctx, l, v.FS, v.Platform.UserHomeDir, root, color, resultCh, warnCh)
+	err = tui.Run(ctx, l, v.Stdin, v.FS, v.Platform.UserHomeDir, root, color, resultCh, warnCh)
 
 	cancel()
 	<-done
