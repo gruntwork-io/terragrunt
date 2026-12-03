@@ -112,7 +112,8 @@ with whatever credentials it can reach.
 
 - An `--allow-cmd` pattern bounds the arguments a command runs with, not what the program does with them.
 
-- Under `--allow=env`, any environment variable the server has can come back in a tool result.
+- Under `--allow=env`, any environment variable the server has can come back in a tool result. To pass only some of
+  them, [filter the environment the server starts with](#env).
 
 - Without `--allow=fs-rw`, a program the tools run still writes to disk. Only Terragrunt's own writes stay in memory.
 
@@ -387,6 +388,28 @@ every other Terragrunt command does. That can include cloud credentials.
 Without it, the server also points `HOME` at an empty directory, so nothing reads `~/.aws/credentials`,
 `~/.gitconfig`, or an age key file. A direct state read under `http` and a decrypt under `sops` both need `env` to find
 credentials in the environment or your home directory.
+
+To pass some variables and withhold the rest, grant `env` and have the client start the server with only the ones you
+choose:
+
+```json
+// .mcp.json
+{
+  "mcpServers": {
+    "terragrunt": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec env -i PATH=\"$PATH\" HOME=\"$HOME\" AWS_PROFILE=\"$AWS_PROFILE\" TG_EXPERIMENT=mcp-command terragrunt mcp --allow=env"
+      ]
+    }
+  }
+}
+```
+
+`env -i` runs `terragrunt mcp` with the variables named after it and no others. `env` needs `PATH` to find
+`terragrunt`, and Terragrunt needs it to find `tofu`. Set `TG_EXPERIMENT` in the command, because `env -i` drops the
+variables in the client's `env` block too.
 
 ### fs-rw
 
