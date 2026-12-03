@@ -251,6 +251,9 @@ type RunSettings struct {
 	// NoDependencyFetchOutputFromState stops dependencies reading their outputs straight from state.
 	NoDependencyFetchOutputFromState bool
 
+	// NoHooks skips the before, after, and error hooks of a dependency's output run.
+	NoHooks bool
+
 	// NoStackValidate skips validating generated stacks.
 	NoStackValidate bool
 

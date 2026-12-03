@@ -56,6 +56,7 @@ func TestRunOptionsFromParsingContextCopiesEveryOption(t *testing.T) {
 	assert.True(t, runOpts.BackendBootstrap)
 	assert.Same(t, pctx.Telemetry, runOpts.Telemetry)
 	assert.Equal(t, pctx.AuthProviderCmd, runOpts.AuthProviderCmd)
+	assert.True(t, runOpts.NoHooks, "--no-hooks must skip the hooks of a unit read through a dependency block")
 	assert.True(t, runOpts.NoCAS, "--no-cas must keep the CAS disabled for a dependency's source")
 	assert.Equal(t, pctx.CASCloneDepth, runOpts.CASCloneDepth)
 	assert.True(t, runOpts.CASOffline, "--cas-offline must still forbid fetching a dependency's source")
@@ -96,6 +97,7 @@ func parsingContextWithDistinctValues(t *testing.T) *config.ParsingContext {
 	pctx.BackendBootstrap = true
 	pctx.Telemetry = &telemetry.Options{}
 	pctx.AuthProviderCmd = "/usr/local/bin/auth"
+	pctx.NoHooks = true
 	pctx.NoCAS = true
 	pctx.CASCloneDepth = 7
 	pctx.CASOffline = true
