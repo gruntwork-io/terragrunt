@@ -83,6 +83,22 @@ func TestRun_SummaryFollowsOutputMode(t *testing.T) {
 			command: "plan",
 			args:    []string{"-json"},
 		},
+		{
+			name:    "json output set to true skips the summary",
+			command: "plan",
+			args:    []string{"-json=true"},
+		},
+		{
+			name:    "double-dash json output set to 1 skips the summary",
+			command: "plan",
+			args:    []string{"--json=1"},
+		},
+		{
+			name:        "json output set to false prints a summary",
+			command:     "plan",
+			args:        []string{"-json=false"},
+			wantSummary: true,
+		},
 	}
 
 	for _, tc := range testCases {
