@@ -135,6 +135,14 @@ func (dep *Dependency) DeepMerge(sourceDepConfig *Dependency) error {
 		dep.SkipOutputs = sourceDepConfig.SkipOutputs
 	}
 
+	if sourceDepConfig.MockOutputsMergeWithState != nil {
+		dep.MockOutputsMergeWithState = sourceDepConfig.MockOutputsMergeWithState
+	}
+
+	if sourceDepConfig.MockOutputsMergeStrategyWithState != nil {
+		dep.MockOutputsMergeStrategyWithState = sourceDepConfig.MockOutputsMergeStrategyWithState
+	}
+
 	if err := dep.mergeMockOutputs(sourceDepConfig); err != nil {
 		return err
 	}

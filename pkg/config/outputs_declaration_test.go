@@ -443,6 +443,18 @@ dependency "vpc" {
 }
 `
 
+	const dependencyMocksInclude = `
+dependency "vpc" {
+  config_path = "${get_terragrunt_dir()}/../vpc"
+
+  mock_outputs = {
+    vpc_id = "vpc-mock"
+    secret = "secret-mock"
+  }
+  mock_outputs_allowed_terraform_commands = ["plan"]
+}
+`
+
 	strict := `mock_strategy {
       allowed_commands = ["validate"]
     }`
@@ -582,6 +594,28 @@ outputs {
 			},
 			vpcID:  "vpc-mock",
 			secret: "absent",
+		},
+		{
+			name: "the merge strategy of the dependent applies to the mocks of a dependency block of a deep include",
+			run: dependentRun{
+				files:          map[string]string{"root.hcl": dependencyMocksInclude},
+				appInclude:     includeOf("root", "deep"),
+				dependencyBody: `mock_outputs_merge_strategy_with_state = "shallow"`,
+				vpcState:       vpcStateWithOnlyVPCID,
+			},
+			vpcID:  "vpc-real",
+			secret: "secret-mock",
+		},
+		{
+			name: "the deprecated merge bool of the dependent applies to the mocks of a dependency block of a deep include",
+			run: dependentRun{
+				files:          map[string]string{"root.hcl": dependencyMocksInclude},
+				appInclude:     includeOf("root", "deep"),
+				dependencyBody: `mock_outputs_merge_with_state = true`,
+				vpcState:       vpcStateWithOnlyVPCID,
+			},
+			vpcID:  "vpc-real",
+			secret: "secret-mock",
 		},
 	}
 
