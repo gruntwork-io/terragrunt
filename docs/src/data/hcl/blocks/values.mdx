@@ -121,7 +121,6 @@ blocks:
 
 import { Aside } from '@astrojs/starlight/components';
 import SideBySide from '@components/SideBySide.astro';
-import Since from '@components/Since.astro';
 
 <Aside type="tip" title="Experimental">
   The `values` block needs the [`values-block`](/reference/experiments/active#values-block) experiment. Enable it with `--experiment values-block` or `TG_EXPERIMENT=values-block`. Without the experiment, a config that has the block fails with an error.
@@ -141,11 +140,7 @@ Before Terragrunt evaluates the rest of the config, it resolves `values` from `t
 - With `nullable = true`, a value set to `null` stays `null`.
 - Each value converts to its `type` by the same rules as an OpenTofu variable, so `"2"` becomes the number `2` for a `number` value. The `optional()` attributes of an object type take their defaults.
 
-<Since version="v1.2.4">
-
 - Each value has to pass the `condition` of every `validation` block in its declaration, or Terragrunt reports the block's `error_message`. A `default` that fails is an error too.
-
-</Since>
 
 A unit or stack with no `terragrunt.values.hcl` gets only its defaults. If it declares a required value, reading its config fails. That includes the catalog's own copy: `terragrunt hcl validate` on a catalog unit fails, and so do `stack generate` and `run --all` from a directory that contains a catalog stack. Give every value a default to read the config without a values file.
 
@@ -205,8 +200,6 @@ Generation fails at the `tag` key and suggests the `tags` value the unit declare
 
 Terragrunt checks the values again when it reads the unit or stack config, so the same errors point at the line of a `terragrunt.values.hcl` file you edit by hand.
 
-<Since version="v1.2.4">
-
 A value that fails a `validation` block stops generation in the same way:
 
 <SideBySide>
@@ -246,8 +239,6 @@ The error points at the `name` key, shows the `error_message`, and names where t
 18:10:44.033 ERROR  The name must be lowercase letters and dashes, not "Payments".
 18:10:44.033 ERROR  This was checked by the validation rule at ./.terragrunt-stack/app/terragrunt.hcl:5,5-15.
 ```
-
-</Since>
 
 ### Checking references with hcl validate
 

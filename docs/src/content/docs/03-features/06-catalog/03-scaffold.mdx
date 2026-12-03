@@ -7,7 +7,6 @@ sidebar:
 ---
 
 import StatefulTabs from '@components/StatefulTabs.astro';
-import Since from '@components/Since.astro';
 
 Terragrunt scaffolding can generate files for you automatically using [boilerplate](https://github.com/gruntwork-io/boilerplate) templates.
 
@@ -111,8 +110,6 @@ condition_operator = "StringEquals"
 
 Required entries are the references used directly, and are yours to fill in. Optional entries are the ones wrapped in `try(...)`, pre-filled with the fallback that call supplies. An existing `terragrunt.values.hcl` is never overwritten.
 
-<Since version="v1.2.4">
-
 With the [`values-block`](/reference/experiments/active#values-block) experiment enabled, a component whose configuration has a [`values` block](/reference/hcl/blocks/values) gets its `terragrunt.values.hcl` from that block. A value declared without a default is required. A value with a default is commented out, since Terragrunt applies the default when the file leaves the value unset; uncomment it to override the default. Each entry shows its declared description and type:
 
 ```hcl
@@ -132,8 +129,6 @@ name = "TODO"
 ```
 
 The form lists the same values, with their descriptions and types.
-
-</Since>
 
 Copying refuses to overwrite anything. A file that would land on a path that already exists stops the command before it writes, so a collision cannot leave you with a half-scaffolded component.
 
