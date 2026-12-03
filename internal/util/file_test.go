@@ -1057,6 +1057,64 @@ func TestExcludeFromCopyTrailingSlash(t *testing.T) {
 	}
 }
 
+func TestExcludeFromCopyKeepsSiblingsSharingNamePrefix(t *testing.T) {
+	t.Parallel()
+
+	excludeFromCopy := []string{"tmp", "module/cache"}
+
+	cases := []copyCase{
+		{path: "/main.tf", copyExpected: true},
+		{path: "/tmp/inner.tf", copyExpected: false},
+		{path: "/tmp/nested/inner.tf", copyExpected: false},
+		{path: "/tmp.txt", copyExpected: true},
+		{path: "/tmpother.tf", copyExpected: true},
+		{path: "/tmp2/a.tf", copyExpected: true},
+		{path: "/tmpdir/a.tf", copyExpected: true},
+		{path: "/module/cache/entry.txt", copyExpected: false},
+		{path: "/module/cache.tf", copyExpected: true},
+		{path: "/module/cached/entry.txt", copyExpected: true},
+	}
+
+	for _, mode := range []struct {
+		name     string
+		fastCopy bool
+	}{{"slow", false}, {"fast", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			runCopyFolderContentsCase(t, nil, excludeFromCopy, mode.fastCopy, cases)
+		})
+	}
+}
+
+func TestIncludeInCopySkipsHiddenSiblingsSharingNamePrefix(t *testing.T) {
+	t.Parallel()
+
+	includeInCopy := []string{".xyz", ".envrc", "module/.config/keep"}
+
+	cases := []copyCase{
+		{path: "/main.tf", copyExpected: true},
+		{path: "/.xyz", copyExpected: true},
+		{path: "/.x", copyExpected: false},
+		{path: "/.xy", copyExpected: false},
+		{path: "/.envrc", copyExpected: true},
+		{path: "/.env", copyExpected: false},
+		{path: "/module/.config/keep/settings.txt", copyExpected: true},
+		{path: "/module/.config/other.txt", copyExpected: false},
+		{path: "/module/.conf", copyExpected: false},
+		{path: "/module/.c/settings.txt", copyExpected: false},
+	}
+
+	for _, mode := range []struct {
+		name     string
+		fastCopy bool
+	}{{"slow", false}, {"fast", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			runCopyFolderContentsCase(t, includeInCopy, nil, mode.fastCopy, cases)
+		})
+	}
+}
+
 func TestExcludeIncludeBehaviourPriority(t *testing.T) {
 	t.Parallel()
 
