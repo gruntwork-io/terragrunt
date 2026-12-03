@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/report"
@@ -384,7 +385,7 @@ resource "null_resource" "this" {
 
 			for i := range autoInitPlanRuns {
 				if i == 1 {
-					writeUnitFiles(t, fsys, dir, tc.editAfterFirstRun)
+					editUnitFiles(t, fsys, dir, tc.editAfterFirstRun)
 
 					for _, name := range tc.removeAfterFirstRun {
 						require.NoError(t, fsys.RemoveAll(filepath.Join(dir, name)))
@@ -542,6 +543,20 @@ func writeUnitFiles(t *testing.T, fsys vfs.FS, dir string, files map[string]stri
 		path := filepath.Join(dir, name)
 		require.NoError(t, fsys.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, vfs.WriteFile(fsys, path, []byte(content), 0o644))
+	}
+}
+
+// editUnitFiles writes files into dir and sets their modification time a minute ahead.
+// [tf.Source.EncodeSourceVersion] hashes modification times, and a file system with coarse
+// timestamps gives an edit made right after the first write the same modification time.
+func editUnitFiles(t *testing.T, fsys vfs.FS, dir string, files map[string]string) {
+	t.Helper()
+
+	writeUnitFiles(t, fsys, dir, files)
+
+	later := time.Now().Add(time.Minute)
+	for name := range files {
+		require.NoError(t, fsys.Chtimes(filepath.Join(dir, name), later, later))
 	}
 }
 
