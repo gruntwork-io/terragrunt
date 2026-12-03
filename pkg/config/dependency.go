@@ -2779,6 +2779,7 @@ func RunOptionsFromParsingContext(pctx *ParsingContext, impl tfimpl.Type) *run.O
 	runOpts.BackendBootstrap = pctx.BackendBootstrap
 	runOpts.Telemetry = pctx.Telemetry
 	runOpts.AuthProviderCmd = pctx.AuthProviderCmd
+	runOpts.NoHooks = pctx.NoHooks
 	runOpts.NoCAS = pctx.NoCAS
 	runOpts.CASCloneDepth = pctx.CASCloneDepth
 	runOpts.CASOffline = pctx.CASOffline
