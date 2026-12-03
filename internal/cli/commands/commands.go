@@ -167,8 +167,8 @@ const telemetryShutdownTimeout = 30 * time.Second
 // context setting and labels. If telemetry is disabled, just runs the command.
 //
 // The telemeter is created here rather than at app startup because command
-// actions run after the full CLI parse, so telemetry options and experiments
-// (such as otel-logs) are honored whether they were set via flags or env vars.
+// actions run after the full CLI parse, so telemetry options are honored
+// whether they were set via flags or env vars.
 func WrapWithTelemetry(
 	l log.Logger,
 	opts *options.TerragruntOptions,
@@ -179,12 +179,6 @@ func WrapWithTelemetry(
 		cliCtx *clihelper.Context,
 		action clihelper.ActionFunc,
 	) error {
-		var tlmOpts []telemetry.TelemeterOption
-
-		if opts.Experiments.Evaluate(experiment.OtelLogs) {
-			tlmOpts = append(tlmOpts, telemetry.WithLogs(v.Env))
-		}
-
 		telemeter, err := telemetry.NewTelemeter(
 			ctx,
 			l,
@@ -192,7 +186,7 @@ func WrapWithTelemetry(
 			cliCtx.App.Version,
 			cliCtx.App.Writer,
 			opts.Telemetry,
-			tlmOpts...,
+			v.Env,
 		)
 		if err != nil {
 			return err

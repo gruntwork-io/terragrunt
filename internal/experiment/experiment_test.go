@@ -101,6 +101,22 @@ func TestVersionAttributeIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "version-attribute must be enabled by default")
 }
 
+func TestOtelLogsIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.OtelLogs)
+	require.NotNil(t, got, "otel-logs experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "otel-logs must be completed")
+	assert.True(t, got.Evaluate(), "otel-logs must be enabled by default")
+
+	require.NoError(t, exps.EnableExperiment(experiment.OtelLogs))
+
+	logger, output := newTestLogger()
+	exps.NotifyCompletedExperiments(logger)
+	assert.Contains(t, output.String(), "The following experiment(s) are already completed: "+experiment.OtelLogs)
+}
+
 func TestMutableGenerateIsCompleted(t *testing.T) {
 	t.Parallel()
 

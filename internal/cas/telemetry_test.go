@@ -202,6 +202,7 @@ func newConsoleTelemeter(t *testing.T, l log.Logger) (*bytes.Buffer, *telemetry.
 		&telemetry.Options{
 			TraceExporter: "console",
 		},
+		map[string]string{},
 	)
 	require.NoError(t, err)
 	require.NotNil(t, tlm)
