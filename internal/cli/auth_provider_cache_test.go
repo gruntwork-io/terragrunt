@@ -95,7 +95,6 @@ inputs = {
 	_, err := runCLI(t, v,
 		"run", "--all", "--non-interactive",
 		"--working-dir", authProviderCacheRoot,
-		"--experiment", "auth-provider-cache",
 		"--auth-provider-cmd", authProviderCmd,
 		"--", "plan",
 	)
@@ -227,7 +226,6 @@ func TestAuthProviderCacheReachedFromEveryCommand(t *testing.T) {
 
 			args := append(slices.Clone(tc.args),
 				"--non-interactive",
-				"--experiment", "auth-provider-cache",
 				"--auth-provider-cmd", authProviderCmd,
 			)
 

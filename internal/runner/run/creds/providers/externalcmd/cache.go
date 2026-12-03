@@ -21,12 +21,11 @@ import (
 
 const (
 	// EnvSchema is the environment variable that tells an auth provider command which response schema Terragrunt
-	// reads. Terragrunt sets it to [SchemaVersion] on every invocation that honors the cache object.
+	// reads. Terragrunt sets it to [SchemaVersion] on every invocation.
 	EnvSchema = "TG_CTX_AUTH_PROVIDER_SCHEMA"
 
 	// EnvCacheKey is the environment variable that Terragrunt sets to the resolved cache key, as JSON, on the
-	// request that follows a preflight. Terragrunt removes it from every other invocation that honors the cache
-	// object.
+	// request that follows a preflight. Terragrunt removes it from every other invocation.
 	EnvCacheKey = "TG_CTX_AUTH_PROVIDER_CACHE_KEY"
 
 	// SchemaVersion is the response schema version Terragrunt announces in [EnvSchema].

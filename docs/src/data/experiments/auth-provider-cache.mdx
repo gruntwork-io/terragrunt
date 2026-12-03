@@ -1,15 +1,29 @@
 ---
 name: auth-provider-cache
 since: "v1.2.3"
+completedSince: "v1.3.0"
 ---
+
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 
 Reuse of one [`--auth-provider-cmd`](/reference/cli/commands/run#auth-provider-cmd) response across the units that share its credentials.
 
-This experiment is ongoing and disabled by default. Without it, Terragrunt ignores the `cache` object in the response and runs the command for every unit.
-
 ### `auth-provider-cache` - What it does
 
-Terragrunt runs the auth provider command several times for every unit. With this experiment enabled, the command can return a `cache` object with a list of glob patterns and a `ttl`. Terragrunt reuses the response for every unit whose directory matches one of the patterns, until the `ttl` expires.
+<Before version="v1.3.0">
+
+This experiment is ongoing and disabled by default. Without it, Terragrunt ignores the `cache` object in the response and runs the command for every unit.
+
+</Before>
+
+<Since version="v1.3.0">
+
+This experiment flag is no longer needed, as Terragrunt now reads the `cache` object of every response by default. See [Reusing auth provider responses](/features/units/authentication/response-cache).
+
+</Since>
+
+Terragrunt runs the auth provider command several times for every unit. The command can return a `cache` object with a list of glob patterns and a `ttl`. Terragrunt reuses the response for every unit whose directory matches one of the patterns, until the `ttl` expires.
 
 ```json
 {
@@ -26,9 +40,21 @@ Terragrunt runs the auth provider command several times for every unit. With thi
 }
 ```
 
+<Before version="v1.3.0">
+
 ```bash
 terragrunt run --all --experiment auth-provider-cache --auth-provider-cmd /path/to/auth-script.sh -- plan
 ```
+
+</Before>
+
+<Since version="v1.3.0">
+
+```bash
+terragrunt run --all --auth-provider-cmd /path/to/auth-script.sh -- plan
+```
+
+</Since>
 
 - `root` is the directory the globs are relative to. The only value is `repo`, the top level of the git repository that contains the unit, as returned by [`get_repo_root()`](/reference/hcl/functions/get_repo_root/).
 - `globs` is a list of patterns matched against the unit directory relative to `root`, with forward slashes. They use the glob syntax of a [`--filter`](/features/filter/path) path: `*` matches within one path segment, `**` matches across segments, and `{a,b}` matches either alternative, so `dev/**` matches every directory under `dev`. The response is reused for a unit that matches any pattern. At least one pattern must match the unit the command ran for, and the list can have up to 256 patterns.
@@ -100,10 +126,10 @@ jq -n \
 
 ### `auth-provider-cache` - How to provide feedback
 
-Provide your feedback in the [`auth-provider-cache` GitHub Discussion](https://github.com/gruntwork-io/terragrunt/discussions/7440).
+Now that the `auth-provider-cache` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
 
 ### `auth-provider-cache` - Criteria for stabilization
 
-To transition the `auth-provider-cache` feature to a stable release, the following must be addressed:
+To transition the `auth-provider-cache` feature to a stable release, the following were completed:
 
-- [ ] Community feedback on real-world usage.
+- [x] Community feedback on real-world usage.

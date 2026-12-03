@@ -7,6 +7,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/shell"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -206,7 +207,9 @@ func TestObtainCredsForParsingPopulatesEnvBeforeParsing(t *testing.T) {
 				return vexec.Result{Stdout: []byte(tc.stdout)}
 			})
 
-			getter, err := creds.ObtainCredsForParsing(t.Context(), l, v, "auth-cmd", shell.NewShellOptions(map[string]string{}))
+			ctx := externalcmd.ContextWithResponseCache(t.Context())
+
+			getter, err := creds.ObtainCredsForParsing(ctx, l, v, "auth-cmd", shell.NewShellOptions(map[string]string{}))
 			require.NoError(t, err)
 			assert.NotNil(t, getter)
 			assert.Equal(t, tc.wantEnv, v.Env)
@@ -225,7 +228,9 @@ func TestObtainCredsForParsingReportsCommandFailure(t *testing.T) {
 	})
 	v.Env["UNRELATED"] = "kept"
 
-	getter, err := creds.ObtainCredsForParsing(t.Context(), l, v, "auth-cmd", shell.NewShellOptions(map[string]string{}))
+	ctx := externalcmd.ContextWithResponseCache(t.Context())
+
+	getter, err := creds.ObtainCredsForParsing(ctx, l, v, "auth-cmd", shell.NewShellOptions(map[string]string{}))
 	require.Error(t, err)
 	assert.Nil(t, getter)
 
