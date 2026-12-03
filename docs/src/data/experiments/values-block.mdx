@@ -43,12 +43,12 @@ Now that the `values-block` experiment is complete, please provide feedback in t
 
 Criteria for moving `values-block` to a stable release:
 
-- [ ] Decide whether a key that the `values` block doesn't declare stays an error, or becomes a warning that a setting can raise to an error.
+- [x] Decide whether a key that the `values` block doesn't declare stays an error, or becomes a warning that a setting can raise to an error.
 - [x] Support `validation` blocks inside `value` blocks.
-- [ ] Decide how a unit or stack with a required value and no `terragrunt.values.hcl` runs, e.g. in a catalog.
-- [ ] Decide whether to deprecate `values.<name>` reads in a config without a `values` block.
+- [x] Decide how a unit or stack with a required value and no `terragrunt.values.hcl` runs, e.g. in a catalog.
+- [x] Decide whether to deprecate `values.<name>` reads in a config without a `values` block.
 - [x] Support the `values` block in [`terragrunt-ls`](https://github.com/gruntwork-io/terragrunt-ls).
 - [x] Read the declared values in [`terragrunt scaffold`](/reference/cli/commands/scaffold).
 - [x] Measure the cost of the check in `terragrunt stack generate` on large stacks.
-- [ ] Decide how to handle a stale `terragrunt.values.hcl` left by an earlier `stack generate`.
+- [x] Decide how to handle a stale `terragrunt.values.hcl` left by an earlier `stack generate`.
 - [x] Community feedback on real-world usage.
