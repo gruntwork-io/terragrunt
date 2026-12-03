@@ -995,8 +995,8 @@ func shipsValuesFile(fsys vfs.FS, dest string) (bool, error) {
 	return !bytes.HasPrefix(content, []byte(generatedValuesHeader)), nil
 }
 
-// generatedConfig parses the config generated to dest, one parse at a time across the generation. It returns nil when
-// dest has no config, or has one that does not parse, which declares nothing.
+// generatedConfig parses the config generated to dest. It returns nil when dest has no config, or has one that does not
+// parse, which declares nothing.
 func generatedConfig(
 	l log.Logger,
 	v *venv.Venv,
@@ -1012,9 +1012,6 @@ func generatedConfig(
 	if !vfs.IsFile(v.FS, target) {
 		return nil
 	}
-
-	opts.diagsMu.Lock()
-	defer opts.diagsMu.Unlock()
 
 	file, err := hclparse.NewParser(opts.quietParserOpts...).ParseFromFile(v.FS, target)
 	if err != nil {
