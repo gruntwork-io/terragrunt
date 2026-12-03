@@ -3,8 +3,6 @@ name: variables-block
 since: "v1.2.2"
 ---
 
-import Since from '@components/Since.astro';
-
 Support for the `variables` block, which sets OpenTofu/Terraform variables like the `inputs` attribute and also chooses how Terragrunt passes them.
 
 This experiment is ongoing and disabled by default. A configuration with a `variables` block returns an error unless the experiment is enabled.
@@ -30,11 +28,7 @@ terragrunt run --experiment variables-block -- plan
 
 To move a unit from the `inputs` attribute, wrap its map in a `variables` block. Add `nullable = true` if the module relies on `null` values from the map.
 
-<Since version="v1.2.4">
-
 With the experiment enabled, Terragrunt shows the `variables-block` tip before it runs OpenTofu/Terraform when the `TF_VAR_` environment variable for one input is over 32 KiB, or the variables for all inputs together are over 512 KiB. Move those inputs to a `variables` block with `kind = "tfvar"`, or suppress the tip with `--no-tip variables-block`.
-
-</Since>
 
 See the [`variables` block reference](/reference/hcl/blocks/variables) for its attributes, how blocks combine, and where Terragrunt writes the variables files.
 
