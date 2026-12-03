@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 )
 
@@ -105,10 +104,9 @@ type Result struct {
 // values supplies HCL fragments for the generated terragrunt.values.hcl,
 // keyed by the bare value name (`name`, not `values.name`). Values with no
 // entry fall back to `"TODO"` or to their default, as they do when nothing is
-// supplied. exps decides which values the component takes, as [Values] does.
+// supplied.
 func Scaffold(
 	fsys vfs.FS,
-	exps experiment.Experiments,
 	kind Kind,
 	paths Paths,
 	values map[string]string,
@@ -121,7 +119,7 @@ func Scaffold(
 		return Result{}, err
 	}
 
-	refs, err := Values(fsys, exps, kind, paths.Src)
+	refs, err := Values(fsys, kind, paths.Src)
 	if err != nil {
 		return Result{}, err
 	}
@@ -158,20 +156,19 @@ func Scaffold(
 }
 
 // Values reports the values the component of the given kind at dir takes,
-// which is what [Scaffold] writes its terragrunt.values.hcl from. When exps
-// enables the values block and the configuration declares one, the values are
-// its declarations. Otherwise they are the `values.<name>` reads the
+// which is what [Scaffold] writes its terragrunt.values.hcl from. When the
+// configuration declares a values block, the values are its declarations. Otherwise they are the `values.<name>` reads the
 // configuration makes. A kind with no configuration file of its own takes
 // none.
 //
 // Returns the diagnostics of the values block when it fails to decode.
-func Values(fsys vfs.FS, exps experiment.Experiments, kind Kind, dir string) (ValuesReferences, error) {
+func Values(fsys vfs.FS, kind Kind, dir string) (ValuesReferences, error) {
 	configFile := kind.ConfigFile()
 	if configFile == "" {
 		return ValuesReferences{}, nil
 	}
 
-	return collectValues(fsys, exps, filepath.Join(dir, configFile))
+	return collectValues(fsys, filepath.Join(dir, configFile))
 }
 
 // skipDuringCopy reports whether a directory name should be excluded from the

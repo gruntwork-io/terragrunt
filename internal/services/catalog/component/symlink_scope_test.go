@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -48,7 +47,6 @@ func TestScaffoldRejectsAbsoluteEscapingSymlink(t *testing.T) {
 	dst := t.TempDir()
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: clone, Src: src, Dst: dst},
 		nil,
@@ -71,7 +69,6 @@ func TestScaffoldRejectsRelativeEscapingSymlink(t *testing.T) {
 	dst := t.TempDir()
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: clone, Src: src, Dst: dst},
 		nil,
@@ -94,7 +91,6 @@ func TestScaffoldRejectsChainedEscapeInsideComponent(t *testing.T) {
 	dst := t.TempDir()
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: clone, Src: src, Dst: dst},
 		nil,
@@ -120,7 +116,6 @@ func TestScaffoldRejectsChainedEscapeOutsideComponent(t *testing.T) {
 	dst := t.TempDir()
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: clone, Src: src, Dst: dst},
 		nil,
@@ -148,7 +143,6 @@ func TestScaffoldRejectsDanglingEscapingSymlink(t *testing.T) {
 	dst := t.TempDir()
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: clone, Src: src, Dst: dst},
 		nil,
@@ -170,7 +164,6 @@ func TestScaffoldMaterializesLinkElsewhereUnderRoot(t *testing.T) {
 	dst := t.TempDir()
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: clone, Src: src, Dst: dst},
 		nil,
