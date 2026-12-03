@@ -17,8 +17,8 @@ const (
 	// SummaryPerUnitFlagName is the flag name for `--summary-per-unit`, which adds each unit's duration to
 	// the run summary.
 	SummaryPerUnitFlagName = "summary-per-unit"
-	// ReportFileFlagName is the flag name for `--report-file`, the path of the run report. A .csv or
-	// .json extension also sets the report format when `--report-format` is unset.
+	// ReportFileFlagName is the flag name for `--report-file`, the path of the run report. When
+	// `--report-format` is unset, a .json extension sets the JSON format and any other path sets CSV.
 	ReportFileFlagName = "report-file"
 	// ReportFormatFlagName is the flag name for `--report-format`, the run report format: csv or json.
 	ReportFormatFlagName = "report-format"
@@ -57,18 +57,17 @@ func NewReportFlags(opts *options.TerragruntOptions) clihelper.Flags {
 
 				opts.ReportFile = value
 
-				ext := filepath.Ext(value)
-				if ext == "" {
-					ext = ".csv"
-				}
-
-				if ext != ".csv" && ext != ".json" {
+				if opts.ReportFormat != "" {
 					return nil
 				}
 
-				if opts.ReportFormat == "" {
-					opts.ReportFormat = report.Format(ext[1:])
+				if filepath.Ext(value) == ".json" {
+					opts.ReportFormat = report.FormatJSON
+
+					return nil
 				}
+
+				opts.ReportFormat = report.FormatCSV
 
 				return nil
 			},
@@ -79,8 +78,10 @@ func NewReportFlags(opts *options.TerragruntOptions) clihelper.Flags {
 			EnvVars: tgPrefix.EnvVars(ReportFormatFlagName),
 			Usage:   `Format of the report file.`,
 			Setter: func(value string) error {
-				if value == "" && opts.ReportFormat == "" {
-					opts.ReportFormat = report.FormatCSV
+				if value == "" {
+					if opts.ReportFormat == "" {
+						opts.ReportFormat = report.FormatCSV
+					}
 
 					return nil
 				}

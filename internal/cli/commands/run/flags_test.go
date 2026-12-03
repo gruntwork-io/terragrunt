@@ -236,9 +236,16 @@ func TestNewFlagsReportFlagsSetTheReportFormat(t *testing.T) {
 			wantFormat: report.FormatCSV,
 		},
 		{
-			name:     "unknown extension picks no format",
-			args:     clihelper.Args{"--report-file", "report.txt"},
-			wantFile: "report.txt",
+			name:       "unknown extension picks csv",
+			args:       clihelper.Args{"--report-file", "report.txt"},
+			wantFile:   "report.txt",
+			wantFormat: report.FormatCSV,
+		},
+		{
+			name:       "explicit format wins over an unknown extension",
+			args:       clihelper.Args{"--report-format=json", "--report-file=report.txt"},
+			wantFile:   "report.txt",
+			wantFormat: report.FormatJSON,
 		},
 		{
 			name:       "explicit format wins over the extension",
@@ -249,6 +256,24 @@ func TestNewFlagsReportFlagsSetTheReportFormat(t *testing.T) {
 		{
 			name:       "empty format defaults to csv",
 			args:       clihelper.Args{"--report-format="},
+			wantFormat: report.FormatCSV,
+		},
+		{
+			name:       "empty format keeps csv for an unknown extension",
+			args:       clihelper.Args{"--report-file=report.txt", "--report-format="},
+			wantFile:   "report.txt",
+			wantFormat: report.FormatCSV,
+		},
+		{
+			name:       "empty format keeps json for a json extension",
+			args:       clihelper.Args{"--report-file=report.json", "--report-format="},
+			wantFile:   "report.json",
+			wantFormat: report.FormatJSON,
+		},
+		{
+			name:       "empty format before the report file keeps csv for an unknown extension",
+			args:       clihelper.Args{"--report-format=", "--report-file=report.txt"},
+			wantFile:   "report.txt",
 			wantFormat: report.FormatCSV,
 		},
 		{
