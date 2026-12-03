@@ -137,7 +137,7 @@ Terragrunt checks the blocks of each kind in the order they are declared. When a
 
 A block matches when the error matches at least one of its patterns and none of its `!` patterns, wherever the `!` pattern sits in the list. Patterns are [regular expressions](https://pkg.go.dev/regexp/syntax) and match anywhere in the error, so they need no leading or trailing `.*`.
 
-<Before version="v1.2.4">
+<Before version="v1.2.5">
 
 For a failed OpenTofu/Terraform command, the error is the command's stderr. Before matching, Terragrunt replaces every character other than letters, digits, spaces, and `. / ' " ( ) : = -` with a space, and joins the lines with single spaces. Write patterns against that text. An error that mentions `missing_file.txt` matches `missing file` but not `missing_file`:
 
@@ -153,7 +153,7 @@ errors {
 
 </Before>
 
-<Since version="v1.2.4">
+<Since version="v1.2.5">
 
 For a failed OpenTofu/Terraform command, the error is the command's stderr. Before matching, Terragrunt keeps printable ASCII characters, letters, and digits in any script, and replaces each run of other characters with a space, e.g. the `│` that OpenTofu draws beside each line of an error. It then collapses all whitespace, line breaks included, into single spaces. Write patterns against the result. To match a character that has a meaning in a regular expression, e.g. `.`, `(`, `[`, or `?`, escape it with a backslash, which an HCL string writes as `\\`.
 
