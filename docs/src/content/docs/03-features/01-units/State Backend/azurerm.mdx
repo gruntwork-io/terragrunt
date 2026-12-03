@@ -8,7 +8,6 @@ sidebar:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
-import Since from '@components/Since.astro';
 
 Example configuration:
 
@@ -109,8 +108,6 @@ to any values not set in the config:
 5. OIDC / workload identity (`use_oidc`, `oidc_token_file_path`)
 6. Azure AD (`use_azuread_auth`, or the default credential chain, which honors `az login`)
 
-<Since version="v1.2.4">
-
 With `use_oidc`, Terragrunt uses the first of these token sources that is set, as OpenTofu does:
 
 1. Azure DevOps service connection (`ado_service_connection_id`, with `SYSTEM_OIDCREQUESTURI` and a request token)
@@ -121,8 +118,6 @@ With `use_oidc`, Terragrunt uses the first of these token sources that is set, a
 If a token and a token file are both set, the file must be empty or hold the same token.
 
 With `use_aks_workload_identity`, Terragrunt signs in as the identity that the AKS workload identity webhook injects. The SAS token, the access key, the service principal, the managed identity and `use_oidc = true` come before it. Without that identity, the setting has no effect.
-
-</Since>
 
 For Azure Government, set `environment = "usgovernment"` (or `ARM_ENVIRONMENT=usgovernment`) so Terragrunt
 talks to the Government endpoints for auth, ARM, and blob storage. Credentials must come from that partition

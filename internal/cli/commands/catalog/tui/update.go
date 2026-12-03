@@ -516,6 +516,12 @@ func formatCopyValuesMessage(r component.Result, interactive bool) string {
 			"Optional defaults are pre-populated; edit or delete lines as needed\n" +
 			"before running terragrunt."
 
+		if r.References.Origin == component.OriginDeclarations {
+			body = "Open the file and replace each \"TODO\" with a real value.\n" +
+				"Optional defaults are commented out; uncomment any you want to\n" +
+				"override before running terragrunt."
+		}
+
 		if interactive {
 			body = "Values you filled in the form are populated.\n" +
 				"Any line still set to \"TODO\" (or any default you want to override)\n" +
@@ -703,9 +709,9 @@ func enterFormState(m Model, c *Component, priorState sessionState) (tea.Model, 
 // discoverFormCmd runs the kind-appropriate variable discovery off the UI
 // thread. For module/template that means downloading the source and
 // parsing variables via scaffold.Prepare; for unit/stack it means reading
-// the source HCL and walking it via component.CollectValuesReferences. ctx is the
-// model's cancellable context so a Ctrl+C during discovery aborts the
-// download instead of running it to completion.
+// the source HCL via component.Values. ctx is the model's cancellable context
+// so a Ctrl+C during discovery aborts the download instead of running it to
+// completion.
 func discoverFormCmd(
 	ctx context.Context,
 	l log.Logger,
@@ -716,7 +722,7 @@ func discoverFormCmd(
 ) tea.Cmd {
 	return func() tea.Msg {
 		if c.Kind.IsCopyable() {
-			return discoverValuesFields(v, c)
+			return discoverValuesFields(v, opts, c)
 		}
 
 		return discoverModuleFields(ctx, l, v, s, opts, c)
@@ -756,20 +762,21 @@ func discoverModuleFields(
 	}
 }
 
-// discoverValuesFields walks the unit/stack's HCL for `values.*` refs and
-// returns a formReadyMsg. CollectValuesReferences operates on the already
-// cloned local copy, so there's no download.
-func discoverValuesFields(v *venv.Venv, c *Component) tea.Msg {
-	configName := c.Kind.ConfigFile()
-	if configName == "" {
+// discoverValuesFields reads the values the unit/stack takes and returns a
+// formReadyMsg. component.Values operates on the already cloned local copy,
+// so there's no download.
+func discoverValuesFields(v *venv.Venv, opts *options.TerragruntOptions, c *Component) tea.Msg {
+	if c.Kind.ConfigFile() == "" {
 		return formDiscoveryErrMsg{
 			err: fmt.Errorf("component kind %q has no associated HCL file", c.Kind),
 		}
 	}
 
-	refs, err := component.CollectValuesReferences(
+	refs, err := component.Values(
 		v.FS,
-		filepath.Join(c.Repo.Path(), c.Dir, configName),
+		opts.Experiments,
+		c.Kind,
+		filepath.Join(c.Repo.Path(), c.Dir),
 	)
 	if err != nil {
 		return formDiscoveryErrMsg{err: err}

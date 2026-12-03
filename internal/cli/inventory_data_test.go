@@ -317,6 +317,7 @@ var cliInventory = cliCommand{
 							deprecatedEnvVars: []string{"TG_HCLVALIDATE_JSON", "TERRAGRUNT_HCLVALIDATE_JSON"},
 						},
 						{names: []string{"outputs"}, envVars: []string{"TG_OUTPUTS"}},
+						{names: []string{"outputs-mocked"}, envVars: []string{"TG_OUTPUTS_MOCKED"}},
 						{
 							names:             []string{"show-config-path"},
 							envVars:           []string{"TG_SHOW_CONFIG_PATH"},

@@ -57,7 +57,13 @@ Two flags change how the recorded answers are used:
 - [`--cas-offline`](/reference/cli/commands/run#cas-offline) never contacts a remote. Every source is resolved from its recorded answer, however old, and linked from the store. A source with no recorded answer, or whose content is not in the store, fails with an error naming it rather than being fetched. Run once without the flag to fill the store first.
 - [`--cas-refresh`](/reference/cli/commands/run#cas-refresh) ignores the recorded answers and asks every remote again, then records what it learns. Use it when a version tag has been moved and the cache still remembers the previous revision.
 
-The two flags cannot be combined, and both need the experiment. A source with no cheap probe, such as an SMB share or a local path, has no answer to record and is fetched on every run, `--cas-offline` included. Recorded answers that have expired stay on disk until the store is deleted.
+The two flags cannot be combined, and both need the experiment. A local path has no cheap probe and is copied on every run, `--cas-offline` included. An SMB share has no cheap probe either, so nothing is recorded for it and `--cas-offline` fails on it, unless it is an archive pinned with a literal `checksum=`. Recorded answers that have expired stay on disk until the store is deleted.
+
+### Copying a store to another host
+
+A host with no network can run with `--cas-offline` from a store populated on a connected host. Run the configurations on the connected host with the experiment enabled, then copy the `store` directory inside its [CAS directory](#storage) to the CAS directory on the other host while no Terragrunt process is using either. Both hosts must use the same source URLs, since recorded answers are keyed by URL.
+
+Keep file permissions in the copy, e.g. with `cp -a` or `tar -p`. Terragrunt hard links a stored file into a unit only when the file has the permissions it was stored with, and copies it otherwise.
 
 ## Usage
 

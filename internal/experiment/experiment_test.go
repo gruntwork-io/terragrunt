@@ -388,3 +388,16 @@ func TestCommandsVariableIsOngoing(t *testing.T) {
 	require.NoError(t, exps.EnableExperiment(experiment.CommandsVariable))
 	require.True(t, got.Evaluate(), "commands-variable must be enabled once explicitly requested")
 }
+
+func TestSlashFnsIsOngoing(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.SlashFns)
+	require.NotNil(t, got, "slash-fns experiment must be registered in NewExperiments()")
+	require.Equal(t, experiment.StatusOngoing, got.Status, "slash-fns must be ongoing")
+	require.False(t, got.Evaluate(), "slash-fns must be disabled by default")
+
+	require.NoError(t, exps.EnableExperiment(experiment.SlashFns))
+	require.True(t, got.Evaluate(), "slash-fns must be enabled once explicitly requested")
+}

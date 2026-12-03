@@ -25,6 +25,8 @@ const (
 	InputsFlagName = "inputs"
 	// OutputsFlagName is the name of the flag that checks the outputs contracts of each unit.
 	OutputsFlagName = "outputs"
+	// OutputsMockedFlagName is the name of the flag that reports dependency output references without a mock value.
+	OutputsMockedFlagName = "outputs-mocked"
 	// ShowConfigPathFlagName is the name of the flag that prints the paths of
 	// the files with invalid configuration.
 	ShowConfigPathFlagName = "show-config-path"
@@ -72,7 +74,20 @@ func NewFlags(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) clihe
 				Usage: flags.ExperimentUsage(
 					opts.Experiments,
 					experiment.OutputsBlock,
-					"Checks that each output a unit declares exists in its OpenTofu/Terraform module and that its dependents read only declared outputs.",
+					"Checks that each output a unit declares exists in its OpenTofu/Terraform module and that its dependents read and mock only declared outputs.",
+				),
+			},
+		),
+
+		flags.NewFlag(
+			&clihelper.BoolFlag{
+				Name:        OutputsMockedFlagName,
+				EnvVars:     tgPrefix.EnvVars(OutputsMockedFlagName),
+				Destination: &opts.HCLValidateOutputsMocked,
+				Usage: flags.ExperimentUsage(
+					opts.Experiments,
+					experiment.OutputsBlock,
+					"Checks that each dependency output a unit reads has a mock value, in mock_outputs or in the outputs block of the dependency.",
 				),
 			},
 		),

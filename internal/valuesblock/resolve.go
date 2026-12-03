@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/tfdiags"
 )
 
@@ -24,7 +25,7 @@ const (
 	KindStack Kind = "stack"
 )
 
-// Component names the declaring component in diagnostics.
+// Component names the declaring component in diagnostics, and sets how they show config paths.
 type Component struct {
 	// Kind is the kind of the component.
 	Kind Kind
@@ -33,17 +34,22 @@ type Component struct {
 	Address string
 	// Location is where the component is, such as its config path or its source.
 	Location string
+	// BaseDir is the directory that diagnostics show config paths relative to.
+	BaseDir string
+	// ShowAbsPaths shows absolute config paths in diagnostics in place of paths relative to BaseDir.
+	ShowAbsPaths bool
 }
 
 // Resolve returns the values of the component c given s: an object with one attribute per declared value.
 //
-// Reports a diagnostic for a key that d does not declare, a value that does not convert to its type, a required value
-// that s does not set, a null for a required value that is not nullable, and a supply that is not an object or map.
-// Each value that fails becomes an unknown value of its type. One diagnostic names every required value that s does
-// not set. Every diagnostic has a subject within the ranges s was built from.
+// Reports a diagnostic for a key that d does not declare, a value that does not convert to its type, a value that fails
+// a validation rule of its declaration, a required value that s does not set, a null for a required value that is not
+// nullable, and a supply that is not an object or map. Each value that fails becomes an unknown value of its type. One
+// diagnostic names every required value that s does not set. Every diagnostic has a subject within the ranges s was
+// built from.
 //
 // A value that s does not set takes its default. A null that s sets stays null for a nullable value, and takes the
-// default otherwise.
+// default otherwise. Validation rules check each value s sets, while [Decode] checks each default.
 func (d *Declarations) Resolve(s *Supplied, c Component) (cty.Value, hcl.Diagnostics) {
 	supplied, marks := s.value.Unmark()
 
@@ -85,7 +91,7 @@ func (d *Declarations) Resolve(s *Supplied, c Component) (cty.Value, hcl.Diagnos
 			diags = append(diags, decl.nullDiagnostic(s, c))
 			out[decl.Name] = decl.placeholder()
 		case set && !dropped:
-			converted, declDiags := decl.resolve(val, s, c)
+			converted, declDiags := decl.resolve(val, marks, s, c)
 			diags = append(diags, declDiags...)
 			out[decl.Name] = converted
 		case decl.Default != nil:
@@ -134,8 +140,14 @@ func (d *Declarations) resolvedType() cty.Type {
 	return cty.Object(attrs)
 }
 
-// resolve returns val, the value s sets for d, converted to the type of d.
-func (d *Declaration) resolve(val cty.Value, s *Supplied, c Component) (cty.Value, hcl.Diagnostics) {
+// resolve returns val, the value s sets for d, converted to the type of d and checked against its validation rules.
+// The rules see val with the marks of the object that holds it, outer, which the returned value does not carry.
+func (d *Declaration) resolve(
+	val cty.Value,
+	outer cty.ValueMarks,
+	s *Supplied,
+	c Component,
+) (cty.Value, hcl.Diagnostics) {
 	converted, err := d.convert(val)
 	if err != nil {
 		return d.placeholder(), hcl.Diagnostics{{
@@ -151,7 +163,23 @@ func (d *Declaration) resolve(val cty.Value, s *Supplied, c Component) (cty.Valu
 		}}
 	}
 
-	return converted, nil
+	failures := d.failures(converted.WithMarks(outer))
+	if len(failures) == 0 {
+		return converted, nil
+	}
+
+	diags := make(hcl.Diagnostics, 0, len(failures))
+
+	for _, failure := range failures {
+		diags = append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  fmt.Sprintf("Invalid value %q%s", d.Name, c.suffix()),
+			Detail:   failure.message + "\n\nThis was checked by the validation rule at " + c.position(failure.rule) + ".",
+			Subject:  s.valueRange(d.Name).Ptr(),
+		})
+	}
+
+	return d.placeholder(), diags
 }
 
 // placeholder is the value of d when it fails to resolve.
@@ -224,6 +252,13 @@ func (c Component) suffix() string {
 	}
 
 	return fmt.Sprintf(" for %s %q", c.Kind, c.Address)
+}
+
+// position renders rng as path:line,column-column, with its path relative to c.BaseDir unless c.ShowAbsPaths is set.
+func (c Component) position(rng hcl.Range) string {
+	rng.Filename = util.RelPathForLog(c.BaseDir, rng.Filename, c.ShowAbsPaths)
+
+	return rng.String()
 }
 
 // formatConversionError renders err with the path of a [cty.PathError] before its message, as in

@@ -23,6 +23,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
@@ -1397,7 +1398,7 @@ func generatePathStackFrom(t *testing.T, v *venv.Venv, stackDir, originalPath st
 		require.NoError(t, pctx.Experiments.EnableExperiment(name))
 	}
 
-	pool := worker.NewWorkerPool(1)
+	pool := worker.NewWorkerPool(options.DefaultParallelism)
 	pool.Start()
 
 	defer pool.Stop()

@@ -167,14 +167,14 @@ type Plan struct {
 	resolvedModuleURL string
 	outputDir         string
 	sourceDir         string
-	values            component.ValuesReferences
 	generatedFiles    []string
+	values            component.ValuesReferences
 	kind              component.Kind
 }
 
 // FormFields returns what a user is asked to fill in before this plan is
-// generated: the variables of a module or template, or the `values.*`
-// references a unit or stack makes. Empty when the source asks for nothing.
+// generated: the variables of a module or template, or the values a unit or
+// stack takes. Empty when the source asks for nothing.
 func (p *Plan) FormFields() []form.Field {
 	if p.kind.IsCopyable() {
 		return form.FieldsFromValuesReferences(p.values)
@@ -324,7 +324,7 @@ func Prepare(
 	if kind, ok := markers.CopyKind(); ok {
 		warnUnusedScaffoldInputs(l, opts, templateURL, kind)
 
-		values, err := component.Values(v.FS, kind, tempDir)
+		values, err := component.Values(v.FS, opts.Experiments, kind, tempDir)
 		if err != nil {
 			return nil, err
 		}
@@ -472,7 +472,7 @@ func (p *Plan) Generate(
 	// as copyable renders, which is every plan Prepare built before units and
 	// stacks could be scaffolded by copying.
 	if p.kind.IsCopyable() {
-		return p.copyComponent(l, v, values)
+		return p.copyComponent(l, v, opts, values)
 	}
 
 	applyUserValues(p.Required, values)
@@ -542,13 +542,18 @@ func (p *Plan) Generate(
 }
 
 // copyComponent scaffolds a unit or stack into the output directory, alongside
-// a terragrunt.values.hcl for the `values.*` references its configuration
-// makes. It is the same work the catalog user interface does, so a component
-// lands identically whichever one the user reaches for.
-func (p *Plan) copyComponent(l log.Logger, v *venv.Venv, values map[string]string) error {
+// a terragrunt.values.hcl for the values its configuration takes. It is the
+// same work the catalog user interface does, so a component lands identically
+// whichever one the user reaches for.
+func (p *Plan) copyComponent(
+	l log.Logger,
+	v *venv.Venv,
+	opts *options.TerragruntOptions,
+	values map[string]string,
+) error {
 	paths := component.Paths{Root: p.sourceDir, Src: p.sourceDir, Dst: p.outputDir}
 
-	result, err := component.Scaffold(v.FS, p.kind, paths, values)
+	result, err := component.Scaffold(v.FS, opts.Experiments, p.kind, paths, values)
 	if err != nil {
 		return err
 	}

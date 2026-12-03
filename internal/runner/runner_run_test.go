@@ -516,6 +516,53 @@ func TestRunnerRun_ReportsUnitOutcome(t *testing.T) {
 	}
 }
 
+// TestRunnerRun_DetailedExitCodeFlagSpellings pins that each spelling tofu reads as `-detailed-exitcode` makes a plan
+// with changes succeed with exit code 2.
+func TestRunnerRun_DetailedExitCodeFlagSpellings(t *testing.T) {
+	t.Parallel()
+
+	flags := []string{
+		tf.FlagNameDetailedExitCode,
+		"-detailed-exitcode=true",
+		"--detailed-exitcode=1",
+	}
+
+	for _, flag := range flags {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+
+			v := venv.MemVenv().WithHandler(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+				if inv.Args[0] == tf.CommandNamePlan {
+					return vexec.Result{Err: exitStatusErr{code: tf.DetailedExitCodeChanges}}
+				}
+
+				return vexec.Result{Stdout: []byte(tfVersionOutput + "\n")}
+			})
+
+			vpc := newTestUnit(t, v, memRoot, "vpc", "")
+
+			opts := newStackOpts(t, memRoot, tf.CommandNamePlan)
+			opts.TerraformCliArgs = iacargs.New(tf.CommandNamePlan, flag)
+
+			l := thlogger.CreateLogger()
+
+			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+			require.NoError(t, err)
+
+			exitCodes := tf.NewDetailedExitCodeMap()
+			ctx := tf.ContextWithDetailedExitCode(config.WithCaches(t.Context()), exitCodes)
+			r := report.NewReport().WithWorkingDir(memRoot)
+
+			require.NoError(t, rnr.Run(ctx, l, v, new(config.Store), opts, r))
+
+			run, err := r.GetRun(vpc.Path())
+			require.NoError(t, err)
+			assert.Equal(t, report.ResultSucceeded, run.Result)
+			assert.Equal(t, tf.DetailedExitCodeChanges, exitCodes.GetFinalDetailedExitCode())
+		})
+	}
+}
+
 // TestRunnerRun_IgnoredErrorDetailedExitCode pins the aggregate `-detailed-exitcode` exit code when an `errors`
 // block ignores a unit's error.
 func TestRunnerRun_IgnoredErrorDetailedExitCode(t *testing.T) {

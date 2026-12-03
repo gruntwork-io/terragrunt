@@ -394,9 +394,11 @@ type StackVarFactory func(stackDir string) (map[string]cty.Value, error)
 
 // StackDirArgs bundles the shared arguments for nested-stack expansion.
 type StackDirArgs struct {
-	FuncsFor StackFuncFactory
-	VarsFor  StackVarFactory
-	MaxDepth int
+	FuncsFor        StackFuncFactory
+	VarsFor         StackVarFactory
+	RootWorkingDir  string
+	MaxDepth        int
+	LogShowAbsPaths bool
 }
 
 // maxDepth returns the recursion bound to enforce, falling back to
@@ -507,7 +509,7 @@ func DirectComponentPaths(
 		return nil, nil, err
 	}
 
-	units, stacks, err := decodeDiscovery(ctx, fsys, stackDir, stackFile, data, funcs, vars)
+	units, stacks, err := decodeDiscovery(ctx, fsys, args, stackDir, stackFile, data, funcs, vars)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -584,7 +586,7 @@ func unitPathsFromStackDir(
 		return nil, err
 	}
 
-	units, stacks, err := decodeDiscovery(ctx, fsys, stackDir, stackFile, data, funcs, vars)
+	units, stacks, err := decodeDiscovery(ctx, fsys, args, stackDir, stackFile, data, funcs, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -650,6 +652,7 @@ func readDiscoveryStackFile(fsys vfs.FS, stackFile string) (data []byte, found b
 func decodeDiscovery(
 	ctx context.Context,
 	fsys vfs.FS,
+	args *StackDirArgs,
 	stackDir, stackFile string,
 	data []byte,
 	funcs map[string]function.Function,
@@ -667,7 +670,7 @@ func decodeDiscovery(
 
 	maps.Copy(evalCtx.Variables, vars)
 
-	values, err := discoveryValues(fsys, stackDir, stackFile, parsedFile.Remain, funcs, vars)
+	values, err := discoveryValues(fsys, args, stackDir, stackFile, parsedFile.Remain, funcs, vars)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -731,6 +734,7 @@ func decodeDiscovery(
 // Returns a [FileDecodeError] when the values block does not decode or the values do not resolve against it.
 func discoveryValues(
 	fsys vfs.FS,
+	args *StackDirArgs,
 	stackDir, stackFile string,
 	body hcl.Body,
 	funcs map[string]function.Function,
@@ -760,8 +764,10 @@ func discoveryValues(
 	}
 
 	resolved, diags := decls.Resolve(supplied, valuesblock.Component{
-		Kind:     valuesblock.KindStack,
-		Location: stackFile,
+		Kind:         valuesblock.KindStack,
+		Location:     stackFile,
+		BaseDir:      args.RootWorkingDir,
+		ShowAbsPaths: args.LogShowAbsPaths,
 	})
 	if diags.HasErrors() {
 		return nil, FileDecodeError{Name: stackFile, Err: diags}

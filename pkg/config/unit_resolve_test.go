@@ -42,15 +42,6 @@ outputs {
   output "subnet_ids" {
     mock_value = ["subnet-mock"]
   }
-
-  output "nat_id" {
-    nullable = true
-  }
-
-  output "peer_id" {
-    nullable   = false
-    mock_value = "peer-mock"
-  }
 }
 `,
 		"app/terragrunt.hcl": `
@@ -92,10 +83,7 @@ inputs = {
 				t.Helper()
 
 				require.NoError(t, result.runConfigErr)
-				require.Equal(t, []string{"vpc_id", "subnet_ids", "nat_id", "peer_id"}, result.cfg.Outputs.Names())
-				require.Nil(t, result.cfg.Outputs.Outputs[0].Nullable)
-				require.Equal(t, new(true), result.cfg.Outputs.Outputs[2].Nullable)
-				require.Equal(t, new(false), result.cfg.Outputs.Outputs[3].Nullable)
+				require.Equal(t, []string{"vpc_id", "subnet_ids"}, result.cfg.Outputs.Names())
 			},
 		},
 		{
@@ -499,4 +487,50 @@ terraform_binary = include.root.locals.binary
 	}
 
 	assert.Equal(t, []string{filepath.Join(root, "root.hcl")}, unsupported)
+}
+
+func TestResolveRunDownloadDir(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		config      string
+		downloadDir string
+		want        string
+	}{
+		{
+			name: "default",
+			want: "app/.terragrunt-cache",
+		},
+		{
+			name:   "download_dir attribute",
+			config: `download_dir = "{{root}}/attribute"`,
+			want:   "attribute",
+		},
+		{
+			name:        "download dir passed to the run",
+			config:      `download_dir = "{{root}}/attribute"`,
+			downloadDir: "flag",
+			want:        "flag",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := venvtest.Root("/fixture-download-dir")
+			cfgPath := filepath.Join(root, "app", config.DefaultTerragruntConfigPath)
+			v := venv.MemVenv().WithFS(memFS(root, map[string]string{"app/terragrunt.hcl": tc.config})(t))
+			ctx, pctx := newTestUnitParsingContext(t, cfgPath)
+
+			if tc.downloadDir != "" {
+				pctx.DownloadDir = filepath.Join(root, tc.downloadDir)
+			}
+
+			got, err := new(config.Store).ResolveRunDownloadDir(ctx, logger.CreateLogger(), v, pctx)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.ToSlash(root)+"/"+tc.want, filepath.ToSlash(got))
+		})
+	}
 }

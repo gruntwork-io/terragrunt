@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -580,12 +581,47 @@ func deepMergeInputs(
 	childInputs map[string]any,
 	parentInputs map[string]any,
 ) (map[string]any, error) {
-	out := map[string]any{}
-	maps.Copy(out, parentInputs)
+	out := dropEntriesReplacedByLists(parentInputs, childInputs)
 
 	err := mergo.Merge(&out, childInputs, mergo.WithAppendSlice, mergo.WithOverride)
 
 	return out, err
+}
+
+// dropEntriesReplacedByLists returns a copy of target without each entry that source sets to a list where target holds
+// a value that is not a list. It applies the same rule inside every key where both hold a map, and copies those maps.
+//
+// [mergo.WithAppendSlice] fails on such an entry with "cannot append two slices with different type". Once the entry
+// is gone, mergo copies the list from source, so the later value wins as it does for any other change of type.
+func dropEntriesReplacedByLists(target, source map[string]any) map[string]any {
+	out := make(map[string]any, len(target))
+	maps.Copy(out, target)
+
+	for key, sourceValue := range source {
+		targetValue, found := out[key]
+		if !found {
+			continue
+		}
+
+		sourceMap, sourceIsMap := sourceValue.(map[string]any)
+		targetMap, targetIsMap := targetValue.(map[string]any)
+
+		if sourceIsMap && targetIsMap {
+			out[key] = dropEntriesReplacedByLists(targetMap, sourceMap)
+
+			continue
+		}
+
+		if isList(sourceValue) && !isList(targetValue) {
+			delete(out, key)
+		}
+	}
+
+	return out
+}
+
+func isList(value any) bool {
+	return reflect.ValueOf(value).Kind() == reflect.Slice
 }
 
 // Merge the hooks (before_hook and after_hook).

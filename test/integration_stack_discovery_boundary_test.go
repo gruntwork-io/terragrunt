@@ -238,6 +238,24 @@ func TestStackDiscoveryBoundaryGitFilterBoundsTargets(t *testing.T) {
 			args:     "--discovery-boundary ./live --filter '...[main...HEAD]'",
 			expected: []string{boundaryStackGeneratedDir, boundaryStackRolesUnitDir},
 		},
+		{
+			name:     "path filter beside a bounded Git filter",
+			changed:  boundaryStackRolesFile,
+			args:     boundaryStackBoundedFilter + " --filter ./other/unit",
+			expected: []string{boundaryStackGeneratedDir, boundaryStackRolesUnitDir, "other/unit"},
+		},
+		{
+			name:     "reading filter beside a bounded Git filter",
+			changed:  boundaryStackRolesFile,
+			args:     boundaryStackBoundedFilter + " --filter reading=missing.yml",
+			expected: []string{boundaryStackGeneratedDir, boundaryStackRolesUnitDir},
+		},
+		{
+			name:     "path filter beside a flag-bounded Git filter",
+			changed:  boundaryStackRolesFile,
+			args:     "--discovery-boundary ./live --filter '...[main...HEAD]' --filter ./other/unit",
+			expected: []string{boundaryStackGeneratedDir, boundaryStackRolesUnitDir, "other/unit"},
+		},
 	}
 
 	for _, tc := range testCases {

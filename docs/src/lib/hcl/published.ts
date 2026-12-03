@@ -50,8 +50,8 @@ export async function isExperimental(entry: HclEntry | VariableField): Promise<b
 }
 
 /**
- * Returns a block entry without the attributes, its own or its nested blocks',
- * and the map keys whose `since` release hasn't shipped.
+ * Returns a block entry without the nested blocks, the attributes, its own or
+ * its nested blocks', and the map keys whose `since` release hasn't shipped.
  */
 async function withPublishedAttributes(entry: HclEntry): Promise<HclEntry> {
 	if (entry.collection !== 'hclBlocks') return entry;
@@ -67,7 +67,10 @@ async function withPublishedAttributes(entry: HclEntry): Promise<HclEntry> {
 			blocks:
 				blocks &&
 				(await Promise.all(
-					blocks.map(async (block) => ({ ...block, attributes: await publishedOnly(block.attributes) })),
+					(await publishedOnly(blocks)).map(async (block) => ({
+						...block,
+						attributes: await publishedOnly(block.attributes),
+					})),
 				)),
 		},
 	};

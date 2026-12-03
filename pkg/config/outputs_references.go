@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 )
@@ -157,9 +158,97 @@ func replacedDependencyBlock(block *hclsyntax.Block, replaced map[string]struct{
 		return false
 	}
 
-	return !slices.ContainsFunc(block.Body.Blocks, func(inner *hclsyntax.Block) bool {
+	return !declaresExpansion(block)
+}
+
+// declaresExpansion reports whether block declares an expansion block.
+func declaresExpansion(block *hclsyntax.Block) bool {
+	return slices.ContainsFunc(block.Body.Blocks, func(inner *hclsyntax.Block) bool {
 		return inner.Type == hclparse.ExpansionBlockName
 	})
+}
+
+// DependencyMockOutput is a literal key of the mock_outputs of a dependency block in a unit.
+type DependencyMockOutput struct {
+	Dependency string
+	Output     string
+	Range      hcl.Range
+	Block      hcl.Range
+	Expanded   bool
+}
+
+// DependencyMockOutputs returns the literal mock_outputs keys of the dependency blocks in file, in source order.
+func DependencyMockOutputs(file *hclparse.File, replaced map[string]struct{}) []DependencyMockOutput {
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil
+	}
+
+	var mocks []DependencyMockOutput
+
+	for _, block := range body.Blocks {
+		if block.Type != MetadataDependency || len(block.Labels) != 1 || replacedDependencyBlock(block, replaced) {
+			continue
+		}
+
+		attr, ok := block.Body.Attributes["mock_outputs"]
+		if !ok {
+			continue
+		}
+
+		object, ok := objectConstructor(attr.Expr)
+		if !ok {
+			continue
+		}
+
+		for _, item := range object.Items {
+			key, ok := literalKey(item.KeyExpr)
+			if !ok {
+				continue
+			}
+
+			mocks = append(mocks, DependencyMockOutput{
+				Dependency: block.Labels[0],
+				Output:     key,
+				Range:      item.KeyExpr.Range(),
+				Block:      block.Range(),
+				Expanded:   declaresExpansion(block),
+			})
+		}
+	}
+
+	return mocks
+}
+
+// objectConstructor returns expr as an object constructor, inside at most maxBlockNesting parentheses.
+func objectConstructor(expr hclsyntax.Expression) (*hclsyntax.ObjectConsExpr, bool) {
+	for range maxBlockNesting {
+		parens, ok := expr.(*hclsyntax.ParenthesesExpr)
+		if !ok {
+			break
+		}
+
+		expr = parens.Expression
+	}
+
+	object, ok := expr.(*hclsyntax.ObjectConsExpr)
+
+	return object, ok
+}
+
+// literalKey returns the string an object key evaluates to without variables, as HCL converts it.
+func literalKey(expr hclsyntax.Expression) (string, bool) {
+	key, diags := expr.Value(nil)
+	if diags.HasErrors() || key.IsNull() || !key.IsKnown() {
+		return "", false
+	}
+
+	key, err := convert.Convert(key, cty.String)
+	if err != nil {
+		return "", false
+	}
+
+	return key.AsString(), true
 }
 
 // OutputDeclarationRanges returns where each output block of the outputs block in file is declared, by name.

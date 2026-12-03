@@ -12,8 +12,9 @@ type SourceResolver = cas.SourceResolver
 
 // DefaultSourceResolvers returns the per-scheme resolvers CASGetter dispatches
 // through. SMB has no cheap probe so smb:// sources fall through to the
-// no-resolver path in [cas.CAS.FetchSource] (download then content-hash); git
-// is handled separately by [cas.CAS.Clone].
+// no-resolver path in [cas.CAS.FetchSource] (download then content-hash, or
+// [cas.OfflineUnrecordableError] under [cas.WithOffline]); git is handled
+// separately by [cas.CAS.Clone].
 //
 // The tfr resolver is always registered. CASGetter only claims tfr:// URLs
 // when the matching fetcher is registered (gated on [WithTFRConfig], since
