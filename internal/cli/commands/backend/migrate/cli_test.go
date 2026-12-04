@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/backend/migrate"
@@ -57,8 +58,64 @@ func TestNewCommandExposesTheMigrateFlags(t *testing.T) {
 		migrate.ForceBackendMigrateFlagName,
 		shared.ConfigFlagName,
 		shared.DownloadDirFlagName,
+		shared.TFPathFlagName,
 	} {
 		assert.NotNil(t, cmd.Flags.Get(name), name)
+	}
+}
+
+// TestNewCommandUsesConfiguredTFPath pins that the configured binary reaches the version probes.
+func TestNewCommandUsesConfiguredTFPath(t *testing.T) {
+	t.Parallel()
+
+	const customTFPath = "/opt/bin/terraform-custom"
+
+	testCases := []struct {
+		name string
+		env  map[string]string
+		args []string
+	}{
+		{
+			name: "tf-path flag",
+			args: []string{"--force", "--tf-path", customTFPath, "src", "dst"},
+			env:  map[string]string{},
+		},
+		{
+			name: "TG_TF_PATH env var",
+			args: []string{"--force", "src", "dst"},
+			env:  map[string]string{"TG_TF_PATH": customTFPath},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+
+			invocations := map[string]int{}
+			v := venv.MemVenv().WithHandler(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+				mu.Lock()
+				invocations[inv.Name]++
+				mu.Unlock()
+
+				return vexec.Result{Stdout: []byte("OpenTofu v1.9.0\n")}
+			}).WithFS(venvtest.NewFS(t, memRoot, map[string]string{
+				"src/terragrunt.hcl": localBackendHCL,
+				"dst/terragrunt.hcl": localBackendHCL,
+			}))
+
+			cmd := migrate.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store))
+			err := runCommandWithEnv(t, tc.env, cmd, tc.args...)
+			require.NoError(t, err)
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			assert.Positive(t, invocations[customTFPath])
+			assert.Zero(t, invocations["terraform"])
+			assert.Zero(t, invocations["tofu"])
+		})
 	}
 }
 
@@ -193,7 +250,14 @@ func newOpts(t *testing.T, v *venv.Venv) *options.TerragruntOptions {
 func runCommand(t *testing.T, cmd *clihelper.Command, args ...string) error {
 	t.Helper()
 
-	app := clihelper.NewApp(map[string]string{})
+	return runCommandWithEnv(t, map[string]string{}, cmd, args...)
+}
+
+// runCommandWithEnv runs cmd with args and env the way the app does and returns its error.
+func runCommandWithEnv(t *testing.T, env map[string]string, cmd *clihelper.Command, args ...string) error {
+	t.Helper()
+
+	app := clihelper.NewApp(env)
 	app.Writer = new(bytes.Buffer)
 	app.ExitErrHandler = func(_ *clihelper.Context, err error) error { return err }
 
