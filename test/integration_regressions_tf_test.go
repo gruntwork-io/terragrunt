@@ -196,7 +196,7 @@ func TestTFAutoInitRunsAgainWhenAModuleOutsideTheUnitChangesInPlace(t *testing.T
 			t,
 			v,
 			recorder,
-			"terragrunt plan --non-interactive --experiment no-dot-terragrunt-cache --working-dir "+unitPath,
+			"terragrunt plan --non-interactive --working-dir "+unitPath,
 		)
 	}
 
