@@ -13,7 +13,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands"
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/run"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runall"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
@@ -481,7 +480,6 @@ func TestWrapWithTelemetryExportsErrorRecordOfFailureOnly(t *testing.T) {
 			opts := newWrapTestOptions()
 			opts.WorkingDir = testWorkDir
 			opts.Telemetry.LogsExporter = "console"
-			require.NoError(t, opts.Experiments.EnableExperiment(experiment.OtelLogs))
 
 			app, out := newWrapTestApp()
 			cliCtx := newCommandContext(app, nil, &clihelper.Command{Name: "find"})

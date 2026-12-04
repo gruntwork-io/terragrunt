@@ -41,6 +41,16 @@ func TestOptOutAuthIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "opt-out-auth must be enabled by default")
 }
 
+func TestAuthProviderCacheIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.AuthProviderCache)
+	require.NotNil(t, got, "auth-provider-cache experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "auth-provider-cache must be completed")
+	assert.True(t, got.Evaluate(), "auth-provider-cache must be enabled by default")
+}
+
 func TestOCIIsCompleted(t *testing.T) {
 	t.Parallel()
 
@@ -61,6 +71,16 @@ func TestDependencyFetchOutputFromStateIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "dependency-fetch-output-from-state must be enabled by default")
 }
 
+func TestSlowTaskReportingIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.SlowTaskReporting)
+	require.NotNil(t, got, "slow-task-reporting must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "slow-task-reporting must be completed")
+	assert.True(t, got.Evaluate(), "slow-task-reporting must be enabled by default")
+}
+
 func TestAzureBackendIsCompleted(t *testing.T) {
 	t.Parallel()
 
@@ -71,6 +91,16 @@ func TestAzureBackendIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "azure-backend must be enabled by default")
 }
 
+func TestHookContextEnvIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.HookContextEnv)
+	require.NotNil(t, got, "hook-context-env experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "hook-context-env must be completed")
+	assert.True(t, got.Evaluate(), "hook-context-env must be enabled by default")
+}
+
 func TestOptionalHooksIsCompleted(t *testing.T) {
 	t.Parallel()
 
@@ -79,6 +109,16 @@ func TestOptionalHooksIsCompleted(t *testing.T) {
 	require.NotNil(t, got, "optional-hooks experiment must be registered in NewExperiments()")
 	assert.Equal(t, experiment.StatusCompleted, got.Status, "optional-hooks must be completed")
 	assert.True(t, got.Evaluate(), "optional-hooks must be enabled by default")
+}
+
+func TestMCPCommandIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.MCPCommand)
+	require.NotNil(t, got, "mcp-command experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "mcp-command must be completed")
+	assert.True(t, got.Evaluate(), "mcp-command must be enabled by default")
 }
 
 func TestProfilingIsCompleted(t *testing.T) {
@@ -101,6 +141,22 @@ func TestVersionAttributeIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "version-attribute must be enabled by default")
 }
 
+func TestOtelLogsIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.OtelLogs)
+	require.NotNil(t, got, "otel-logs experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "otel-logs must be completed")
+	assert.True(t, got.Evaluate(), "otel-logs must be enabled by default")
+
+	require.NoError(t, exps.EnableExperiment(experiment.OtelLogs))
+
+	logger, output := newTestLogger()
+	exps.NotifyCompletedExperiments(logger)
+	assert.Contains(t, output.String(), "The following experiment(s) are already completed: "+experiment.OtelLogs)
+}
+
 func TestMutableGenerateIsCompleted(t *testing.T) {
 	t.Parallel()
 
@@ -109,6 +165,16 @@ func TestMutableGenerateIsCompleted(t *testing.T) {
 	require.NotNil(t, got, "mutable-generate experiment must be registered in NewExperiments()")
 	assert.Equal(t, experiment.StatusCompleted, got.Status, "mutable-generate must be completed")
 	assert.True(t, got.Evaluate(), "mutable-generate must be enabled by default")
+}
+
+func TestEmptyDependencyOutputsIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.EmptyDependencyOutputs)
+	require.NotNil(t, got, "empty-dependency-outputs experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "empty-dependency-outputs must be completed")
+	assert.True(t, got.Evaluate(), "empty-dependency-outputs must be enabled by default")
 }
 
 func TestBase64GzipCompatIsOngoing(t *testing.T) {
@@ -124,17 +190,14 @@ func TestBase64GzipCompatIsOngoing(t *testing.T) {
 	assert.True(t, got.Evaluate(), "base64gzip-compat must be enabled once explicitly requested")
 }
 
-func TestNoDotTerragruntCacheIsOngoing(t *testing.T) {
+func TestNoDotTerragruntCacheIsCompleted(t *testing.T) {
 	t.Parallel()
 
 	exps := experiment.NewExperiments()
 	got := exps.Find(experiment.NoDotTerragruntCache)
 	require.NotNil(t, got, "no-dot-terragrunt-cache experiment must be registered in NewExperiments()")
-	assert.Equal(t, experiment.StatusOngoing, got.Status, "no-dot-terragrunt-cache must be ongoing")
-	assert.False(t, got.Evaluate(), "no-dot-terragrunt-cache must be disabled by default")
-
-	require.NoError(t, exps.EnableExperiment(experiment.NoDotTerragruntCache))
-	assert.True(t, got.Evaluate(), "no-dot-terragrunt-cache must be enabled once explicitly requested")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "no-dot-terragrunt-cache must be completed")
+	assert.True(t, got.Evaluate(), "no-dot-terragrunt-cache must be enabled by default")
 }
 
 func TestEvaluate(t *testing.T) {
@@ -321,6 +384,16 @@ func TestValidateExperiments(t *testing.T) {
 	}
 }
 
+func TestVariablesBlockIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.VariablesBlock)
+	require.NotNil(t, got, "variables-block experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "variables-block must be completed")
+	assert.True(t, got.Evaluate(), "variables-block must be enabled by default")
+}
+
 func TestOutputsBlockIsCompleted(t *testing.T) {
 	t.Parallel()
 
@@ -344,41 +417,32 @@ func TestValuesBlockIsOngoing(t *testing.T) {
 	assert.True(t, got.Evaluate(), "values-block must be enabled once explicitly requested")
 }
 
-func TestPathVariableIsOngoing(t *testing.T) {
+func TestPathVariableIsCompleted(t *testing.T) {
 	t.Parallel()
 
 	exps := experiment.NewExperiments()
 	got := exps.Find(experiment.PathVariable)
 	require.NotNil(t, got, "path-variable experiment must be registered in NewExperiments()")
-	assert.Equal(t, experiment.StatusOngoing, got.Status, "path-variable must be ongoing")
-	assert.False(t, got.Evaluate(), "path-variable must be disabled by default")
-
-	require.NoError(t, exps.EnableExperiment(experiment.PathVariable))
-	assert.True(t, got.Evaluate(), "path-variable must be enabled once explicitly requested")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "path-variable must be completed")
+	assert.True(t, got.Evaluate(), "path-variable must be enabled by default")
 }
 
-func TestCommandsVariableIsOngoing(t *testing.T) {
+func TestCommandsVariableIsCompleted(t *testing.T) {
 	t.Parallel()
 
 	exps := experiment.NewExperiments()
 	got := exps.Find(experiment.CommandsVariable)
 	require.NotNil(t, got, "commands-variable experiment must be registered in NewExperiments()")
-	require.Equal(t, experiment.StatusOngoing, got.Status, "commands-variable must be ongoing")
-	require.False(t, got.Evaluate(), "commands-variable must be disabled by default")
-
-	require.NoError(t, exps.EnableExperiment(experiment.CommandsVariable))
-	require.True(t, got.Evaluate(), "commands-variable must be enabled once explicitly requested")
+	require.Equal(t, experiment.StatusCompleted, got.Status, "commands-variable must be completed")
+	require.True(t, got.Evaluate(), "commands-variable must be enabled by default")
 }
 
-func TestSlashFnsIsOngoing(t *testing.T) {
+func TestSlashFnsIsCompleted(t *testing.T) {
 	t.Parallel()
 
 	exps := experiment.NewExperiments()
 	got := exps.Find(experiment.SlashFns)
 	require.NotNil(t, got, "slash-fns experiment must be registered in NewExperiments()")
-	require.Equal(t, experiment.StatusOngoing, got.Status, "slash-fns must be ongoing")
-	require.False(t, got.Evaluate(), "slash-fns must be disabled by default")
-
-	require.NoError(t, exps.EnableExperiment(experiment.SlashFns))
-	require.True(t, got.Evaluate(), "slash-fns must be enabled once explicitly requested")
+	require.Equal(t, experiment.StatusCompleted, got.Status, "slash-fns must be completed")
+	require.True(t, got.Evaluate(), "slash-fns must be enabled by default")
 }

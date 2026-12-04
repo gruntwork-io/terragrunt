@@ -1,0 +1,18 @@
+---
+version: "v1.2.5"
+category: "bug-fixes"
+---
+
+#### Git filters accept a ref with the name of a file or directory
+
+A Git filter failed when a ref in it had the same name as a file or directory in the working directory, e.g. `--filter '[prod...HEAD]'` in a repository with a `prod` branch and a `prod/` directory:
+
+```text
+ERROR failed to create worktrees: error occurred:
+
+* git_diff: fatal: ambiguous argument 'prod': both revision and filename
+  Use '--' to separate paths from revisions, like this:
+  'git <command> [<revision>...] -- [<file>...]'
+```
+
+`--filter-affected` failed the same way when the default branch, e.g. `main`, had the name of a file or directory. Terragrunt now reads both refs of a Git filter as refs. See [Git expressions](/features/filter/git).

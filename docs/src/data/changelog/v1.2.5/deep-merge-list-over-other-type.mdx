@@ -1,0 +1,31 @@
+---
+version: "v1.2.5"
+category: "bug-fixes"
+---
+
+#### Deep merge lets a list replace a value of another type
+
+With `merge_strategy = "deep"` on an [`include`](/reference/hcl/blocks/include#merge-strategies), a unit failed to parse when it set an input to a list and the included file set the same input to a string, number, bool, or map:
+
+```hcl
+# parent.hcl
+inputs = {
+  tags = "none"
+}
+
+# terragrunt.hcl
+include "root" {
+  path           = "../parent.hcl"
+  merge_strategy = "deep"
+}
+
+inputs = {
+  tags = ["a"]
+}
+```
+
+```text
+* cannot append two slices with different type ([]interface {}, string)
+```
+
+The same error hit nested maps at any depth, the `mock_outputs` of two `dependency` blocks with the same name, and the `deep_merge` function. The later list now replaces the earlier value, as any other change of type does. Two lists are still appended.

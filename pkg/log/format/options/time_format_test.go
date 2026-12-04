@@ -54,6 +54,41 @@ func TestTimeFormatOptionFormat(t *testing.T) {
 			format:   "T O P",
 			expected: "UTC +0000 +00:00",
 		},
+		{
+			name:     "month_name",
+			format:   "M",
+			expected: "Mar",
+		},
+		{
+			name:     "month_name_between_tokens",
+			format:   "Y-M-d",
+			expected: "2024-Mar-05",
+		},
+		{
+			name:     "date_time_preset",
+			format:   "date-time",
+			expected: "2024-03-05 14:07:09",
+		},
+		{
+			name:     "date_only_preset",
+			format:   "date-only",
+			expected: "2024-03-05",
+		},
+		{
+			name:     "time_only_preset",
+			format:   "time-only",
+			expected: "14:07:09",
+		},
+		{
+			name:     "rfc3339_preset",
+			format:   "rfc3339",
+			expected: "2024-03-05T14:07:09Z",
+		},
+		{
+			name:     "rfc3339_nano_preset",
+			format:   "rfc3339-nano",
+			expected: "2024-03-05T14:07:09.123456789Z",
+		},
 	}
 
 	for _, tc := range tests {
@@ -93,6 +128,19 @@ func TestTimeFormatValue(t *testing.T) {
 
 	assert.Equal(t, []string{"a", "b", "c"}, val.SortedKeys())
 	assert.Equal(t, "1-2-3 x", val.Value("a-b-c x"))
+}
+
+func TestTimeFormatValueReplacesLongestTokenOnce(t *testing.T) {
+	t.Parallel()
+
+	val := options.NewTimeFormatValue(map[string]string{
+		"a":   "b",
+		"b":   "c",
+		"aba": "X",
+	})
+
+	assert.Equal(t, []string{"aba", "a", "b"}, val.SortedKeys())
+	assert.Equal(t, "bc X", val.Value("ab aba"))
 }
 
 func newTimeData(t *testing.T) *options.Data {

@@ -12,7 +12,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cas"
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
@@ -147,12 +146,7 @@ func pendingUnitSource(
 		return nil, nil
 	}
 
-	skipCache, err := runcfg.ShouldSkipCache(
-		unitOpts.Experiments.Evaluate(experiment.NoDotTerragruntCache),
-		unitOpts.Source,
-		unitOpts.TerragruntConfigPath,
-		cfg,
-	)
+	skipCache, err := runcfg.ShouldSkipCache(unitOpts.Source, cfg)
 	if err != nil || skipCache {
 		return nil, err
 	}

@@ -78,17 +78,19 @@ func (parser *Parser) ParseFromBytes(content []byte, configPath string) (file *F
 		diags   hcl.Diagnostics
 		hclFile *hcl.File
 		calls   FunctionCalls
+		roots   VariableRoots
 	)
 
 	switch filepath.Ext(configPath) {
 	case ".json":
 		hclFile, diags = parser.ParseJSON(content, configPath)
 		calls = AnyFunctionCalls()
+		roots = AnyVariableRoots()
 	default:
 		var syntaxDiags hcl.Diagnostics
 
 		hclFile, diags = parser.ParseHCL(content, configPath)
-		calls, syntaxDiags = inspectSyntax(hclFile)
+		calls, roots, syntaxDiags = inspectSyntax(hclFile)
 		diags = append(diags, syntaxDiags...)
 	}
 
@@ -97,6 +99,7 @@ func (parser *Parser) ParseFromBytes(content []byte, configPath string) (file *F
 		File:       hclFile,
 		ConfigPath: configPath,
 		calls:      calls,
+		roots:      roots,
 	}
 
 	if err := parser.handleDiagnostics(file, diags); err != nil {
@@ -161,11 +164,13 @@ func (parser *Parser) writeDiagnostics(diags hcl.Diagnostics) error {
 	return nil
 }
 
-// inspectSyntax returns the functions file calls and the diagnostics of rejecting its out-of-range numbers.
+// inspectSyntax returns the functions file calls, the root names of the variables it references, and the diagnostics
+// of rejecting its out-of-range numbers.
 //
 // file must come from [hclparse.Parser.ParseHCL], which always returns an [hclsyntax.Body].
-func inspectSyntax(file *hcl.File) (FunctionCalls, hcl.Diagnostics) {
+func inspectSyntax(file *hcl.File) (FunctionCalls, VariableRoots, hcl.Diagnostics) {
 	names := map[string]struct{}{}
+	roots := map[string]struct{}{}
 
 	diags := hclsyntax.VisitAll(
 		file.Body.(*hclsyntax.Body),
@@ -173,6 +178,8 @@ func inspectSyntax(file *hcl.File) (FunctionCalls, hcl.Diagnostics) {
 			switch node := node.(type) {
 			case *hclsyntax.FunctionCallExpr:
 				names[node.Name] = struct{}{}
+			case *hclsyntax.ScopeTraversalExpr:
+				roots[node.Traversal.RootName()] = struct{}{}
 			case *hclsyntax.LiteralValueExpr:
 				return rejectOutOfRangeNumber(node)
 			}
@@ -181,7 +188,7 @@ func inspectSyntax(file *hcl.File) (FunctionCalls, hcl.Diagnostics) {
 		},
 	)
 
-	return FunctionCalls{names: names}, diags
+	return FunctionCalls{names: names}, VariableRoots{names: roots}, diags
 }
 
 // rejectOutOfRangeNumber reports lit when it is a number whose magnitude is outside the range

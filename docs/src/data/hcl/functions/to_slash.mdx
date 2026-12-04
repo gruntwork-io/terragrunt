@@ -19,10 +19,15 @@ examples:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
 `to_slash` needs the [`slash-fns`](/reference/experiments/active#slash-fns) experiment. Enable it with `--experiment=slash-fns` or `TG_EXPERIMENT=slash-fns`. Calling it without the experiment is an error. Its behavior may change while the experiment runs.
 </Aside>
+
+</Before>
 
 On Windows, the Terragrunt functions that return a path separate its parts with backslashes. Wrap a path in `to_slash` where a value built from it must be the same on every operating system, e.g. a state key:
 

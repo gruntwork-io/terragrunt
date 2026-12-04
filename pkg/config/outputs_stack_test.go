@@ -66,6 +66,14 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 	withoutMerge := strings.ReplaceAll(outputsBlockConfig, `merge_with_state = "shallow"`, "")
 	mockSubnets := []any{"subnet-mock-1", "subnet-mock-2"}
 
+	expectAbsent := func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+		t.Helper()
+
+		require.NoError(t, err)
+		assert.Equal(t, "absent", cfg.Inputs["vpc_id"])
+		assert.Equal(t, []any{"absent"}, cfg.Inputs["subnet_ids"])
+	}
+
 	testCases := []struct {
 		check          func(t *testing.T, cfg *config.TerragruntConfig, err error)
 		name           string
@@ -103,13 +111,7 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 			name:       "a command outside allowed_commands reads no mocks",
 			unitConfig: outputsBlockConfig,
 			command:    "apply",
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-				require.ErrorAs(t, err, &noOutputsErr)
-			},
+			check:      expectAbsent,
 		},
 		{
 			name:       "state outputs win over declared mocks",
@@ -161,13 +163,7 @@ func TestDependencyOnStackReadsDeclaredOutputsOfUnits(t *testing.T) {
 			unitConfig:     outputsBlockConfig,
 			dependencyBody: `mock_outputs = { vpc = { vpc_id = "app-mock" } }`,
 			command:        "apply",
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-				require.ErrorAs(t, err, &noOutputsErr)
-			},
+			check:          expectAbsent,
 		},
 		{
 			name:           "skip_outputs reads the declared mocks and not the state",
@@ -1127,7 +1123,7 @@ inputs = {
 }
 `
 
-	_, err := resolveStackDependent(t, &stackDependentRun{
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
 		files: map[string]string{
 			"stack/" + config.DefaultStackFile:           stackOfVPC,
 			"stack/.terragrunt-stack/vpc/terragrunt.hcl": vpcOutputs,
@@ -1136,10 +1132,8 @@ inputs = {
 		appConfig: appConfig,
 		command:   "apply",
 	})
-
-	var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-	require.ErrorAs(t, err, &noOutputsErr)
+	require.NoError(t, err)
+	assert.Equal(t, []any{"absent"}, cfg.Inputs["vpc_keys"])
 }
 
 func TestDependencyOnStackStopsOnTheReadErrorOfItsOnlyUnitWithAnOutputsBlock(t *testing.T) {
@@ -1786,7 +1780,7 @@ inputs = {
 }
 `
 
-	_, err := resolveStackDependent(t, &stackDependentRun{
+	cfg, err := resolveStackDependent(t, &stackDependentRun{
 		files: map[string]string{
 			"stack/" + config.DefaultStackFile:           stackOfVPCAndDB,
 			"stack/.terragrunt-stack/vpc/terragrunt.hcl": outputsBlockConfig,
@@ -1797,10 +1791,8 @@ inputs = {
 		appConfig: appConfig,
 		command:   "apply",
 	})
-
-	var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-	require.ErrorAs(t, err, &noOutputsErr)
+	require.NoError(t, err)
+	assert.Equal(t, "absent", cfg.Inputs["db_id"])
 }
 
 func TestDependencyOnUnappliedStackReadsMocksOfUnitsWithoutOutputsBlock(t *testing.T) {

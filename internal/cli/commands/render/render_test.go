@@ -12,7 +12,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/render"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -800,12 +799,11 @@ func TestRenderHCLWithKeywordKeysRendersBack(t *testing.T) {
 	)
 }
 
-// renderConfig returns cfg rendered in format, with the variables-block experiment on and a ./dep unit beside it.
+// renderConfig returns cfg rendered in format, with a ./dep unit beside it.
 func renderConfig(t *testing.T, cfg, format string) string {
 	t.Helper()
 
 	opts, configPath := setupTest(t, cfg)
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	depDir := filepath.Join(filepath.Dir(configPath), "dep")
 	require.NoError(t, os.MkdirAll(depDir, 0755))

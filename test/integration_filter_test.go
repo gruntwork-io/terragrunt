@@ -128,7 +128,8 @@ func TestFilterFlagWithFind(t *testing.T) {
 
 			helpers.CleanupTerraformFolder(t, workingDir)
 
-			cmd := "terragrunt find --no-color --working-dir " + workingDir + " --filter '" + tc.filterQuery + "'"
+			cmd := "terragrunt find --no-color --log-level warn --working-dir " + workingDir +
+				" --filter '" + tc.filterQuery + "'"
 			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 
 			if tc.expectError {
@@ -199,7 +200,8 @@ func TestFilterFlagWithFindJSON(t *testing.T) {
 
 			helpers.CleanupTerraformFolder(t, workingDir)
 
-			cmd := "terragrunt find --no-color --working-dir " + workingDir + " --json --filter '" + tc.filterQuery + "'"
+			cmd := "terragrunt find --no-color --log-level warn --working-dir " + workingDir +
+				" --json --filter '" + tc.filterQuery + "'"
 			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 
 			if tc.expectError {
@@ -395,7 +397,8 @@ func TestFilterFlagWithListLong(t *testing.T) {
 
 			helpers.CleanupTerraformFolder(t, tc.workingDir)
 
-			cmd := "terragrunt list --no-color --working-dir " + tc.workingDir + " --long --filter '" + tc.filterQuery + "'"
+			cmd := "terragrunt list --no-color --log-level warn --working-dir " + tc.workingDir +
+				" --long --filter '" + tc.filterQuery + "'"
 			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 
 			if tc.expectError {
@@ -462,7 +465,8 @@ func TestFilterFlagWithListTree(t *testing.T) {
 
 			helpers.CleanupTerraformFolder(t, tc.workingDir)
 
-			cmd := "terragrunt list --no-color --working-dir " + tc.workingDir + " --tree --filter '" + tc.filterQuery + "'"
+			cmd := "terragrunt list --no-color --log-level warn --working-dir " + tc.workingDir +
+				" --tree --filter '" + tc.filterQuery + "'"
 			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 
 			if tc.expectError {
@@ -539,7 +543,8 @@ func TestFilterFlagWithDAG(t *testing.T) {
 
 			helpers.CleanupTerraformFolder(t, workingDir)
 
-			cmd := "terragrunt find --no-color --working-dir " + workingDir + " --filter '" + tc.filterQuery + "'"
+			cmd := "terragrunt find --no-color --log-level warn --working-dir " + workingDir +
+				" --filter '" + tc.filterQuery + "'"
 			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 
 			if tc.expectError {
@@ -764,7 +769,8 @@ func TestFilterFlagWithSource(t *testing.T) {
 
 			helpers.CleanupTerraformFolder(t, workingDir)
 
-			cmd := "terragrunt find --no-color --working-dir " + workingDir + " --filter '" + tc.filterQuery + "'"
+			cmd := "terragrunt find --no-color --log-level warn --working-dir " + workingDir +
+				" --filter '" + tc.filterQuery + "'"
 			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 
 			if tc.expectError {

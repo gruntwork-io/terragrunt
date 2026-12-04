@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 )
 
@@ -33,13 +32,11 @@ func TestTFDependencyOutputSkipDependencyOutputsFlag(t *testing.T) {
 	t.Run("plan without flag fails", func(t *testing.T) {
 		t.Parallel()
 
-		helpers.SkipInExperimentMode(t, experiment.EmptyDependencyOutputs)
-
 		_, _, err := helpers.RunTerragruntCommandWithOutput(
 			t,
 			"terragrunt plan --non-interactive --working-dir "+noOutputPath(t),
 		)
-		require.ErrorContains(t, err, "resolving dependency \"app1\" outputs")
+		require.ErrorContains(t, err, "detected no outputs")
 	})
 
 	for _, cmd := range []string{"init", "validate", "plan"} {

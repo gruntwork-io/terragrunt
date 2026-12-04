@@ -17,7 +17,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/codegen"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
@@ -966,12 +965,7 @@ func moduleSource(
 	runCfg *runcfg.RunConfig,
 	impl tfimpl.Type,
 ) (moduleLocation, error) {
-	inPlace, err := runcfg.ShouldSkipCache(
-		opts.Experiments.Evaluate(experiment.NoDotTerragruntCache),
-		opts.Source,
-		opts.TerragruntConfigPath,
-		runCfg,
-	)
+	inPlace, err := runcfg.ShouldSkipCache(opts.Source, runCfg)
 	if err != nil {
 		return moduleLocation{}, err
 	}

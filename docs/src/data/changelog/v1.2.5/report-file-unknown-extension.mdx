@@ -1,0 +1,14 @@
+---
+version: "v1.2.5"
+category: "bug-fixes"
+---
+
+#### `--report-file` writes a CSV report for an unrecognized extension
+
+`terragrunt run --all --report-file report.txt -- plan` wrote no report when the extension was neither `.csv` nor `.json`, and logged only:
+
+```text
+WARN  Failed to write report to report.txt: unsupported format:
+```
+
+Terragrunt now writes a CSV report for any extension other than `.json`, as the [`--report-file`](/reference/cli/commands/run/#report-file) docs describe. Pass `--report-format json` to write JSON to such a path.

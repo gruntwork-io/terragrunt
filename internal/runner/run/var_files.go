@@ -12,7 +12,6 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
@@ -48,7 +47,7 @@ func writeVarFiles(fsys vfs.FS, opts *Options, cfg *runcfg.RunConfig) ([]string,
 		path := filepath.Join(opts.CacheDir, file.name)
 
 		if len(file.inputs) == 0 {
-			if err := removeStaleVarsFile(fsys, opts, path, dir); err != nil {
+			if err := removeStaleVarsFile(fsys, path, dir); err != nil {
 				return written, err
 			}
 
@@ -73,12 +72,11 @@ func writeVarFiles(fsys vfs.FS, opts *Options, cfg *runcfg.RunConfig) ([]string,
 }
 
 // removeStaleVarsFile removes any file at path in a cache directory, so OpenTofu/Terraform does not load a file an
-// earlier run left there. With the variables-block experiment on, [TFVarsFile] and [JSONVarsFile] are reserved names in
-// a cache directory, so this also removes a file with that name copied from the unit or written by a generate block.
-// With it off, no run wrote the file, so it is left alone. A file in the unit directory is left alone too, since a run
-// there removes its own files and anything left belongs to the user.
-func removeStaleVarsFile(fsys vfs.FS, opts *Options, path string, dir varsFileDir) error {
-	if dir == varsFileDirUnit || !opts.Experiments.Evaluate(experiment.VariablesBlock) {
+// earlier run left there. [TFVarsFile] and [JSONVarsFile] are reserved names in a cache directory, so this also removes
+// a file with that name copied from the unit or written by a generate block. A file in the unit directory is left
+// alone, since a run there removes its own files and anything left belongs to the user.
+func removeStaleVarsFile(fsys vfs.FS, path string, dir varsFileDir) error {
+	if dir == varsFileDirUnit {
 		return nil
 	}
 

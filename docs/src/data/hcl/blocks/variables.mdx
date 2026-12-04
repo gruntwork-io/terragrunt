@@ -63,13 +63,19 @@ attributes:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
 
 The `variables` block is gated behind the [`variables-block`](/reference/experiments/active#variables-block) experiment. Enable it with `--experiment variables-block` or `TG_EXPERIMENT=variables-block`. Its behavior may change in future releases.
 
 </Aside>
+
+</Before>
 
 With `kind = "tfvar"`, Terragrunt writes the inputs to a `terragrunt.auto.tfvars` file, which OpenTofu/Terraform loads on its own:
 
@@ -114,11 +120,17 @@ Inputs set in a stack's [`autoinclude`](/reference/hcl/blocks/autoinclude) block
 
 A `TF_VAR_` environment variable set before Terragrunt runs, or through `env_vars` in `extra_arguments`, takes precedence over an `env` input. A `tfvar` or `json` input takes precedence over it.
 
-In `.terragrunt-cache`, the variables files stay after the run, so running `tofu`/`terraform` directly in that directory loads the `tfvar` and `json` inputs. It does not see `env` inputs, which exist as environment variables set for the invocation of OpenTofu/Terraform. A unit that runs in its own directory with the [`no-dot-terragrunt-cache`](/reference/experiments/active#no-dot-terragrunt-cache) experiment has no variables files after the run.
+In `.terragrunt-cache`, the variables files stay after the run, so running `tofu`/`terraform` directly in that directory loads the `tfvar` and `json` inputs. It does not see `env` inputs, which exist as environment variables set for the invocation of OpenTofu/Terraform. A unit that runs in its own directory with [`no_dot_terragrunt_cache`](/reference/hcl/blocks/terraform#no_dot_terragrunt_cache) has no variables files after the run.
 
 <Aside type="caution" title="Null inputs">
 
 The [`inputs`](/reference/hcl/attributes/inputs) attribute passes a `null` value to the module, and a `variables` block drops it by default. When you move a map from `inputs` into a `variables` block, set `nullable = true` to keep passing `null`.
+
+</Aside>
+
+<Aside type="caution" title="Reserved file names">
+
+`terragrunt.auto.tfvars` and `terragrunt.auto.tfvars.json` are reserved names in `.terragrunt-cache`. When a unit has no inputs of a kind, Terragrunt removes the file for that kind from the cache, even one copied from the unit or module or written by a `generate` block. Give your own variables files other names.
 
 </Aside>
 
@@ -127,3 +139,9 @@ The [`inputs`](/reference/hcl/attributes/inputs) attribute passes a `null` value
 The `tfvar` and `json` kinds write input values to disk in plain text, sensitive values included. Use `env` for values that must not be written to disk.
 
 </Aside>
+
+<Since version="v1.2.5">
+
+Before it runs OpenTofu/Terraform, Terragrunt shows the `variables-block` tip when the `TF_VAR_` environment variable for one input is over 32 KiB, or the variables for all inputs together are over 512 KiB. Move those inputs to a `variables` block with `kind = "tfvar"`, or suppress the tip with `--no-tip variables-block`.
+
+</Since>

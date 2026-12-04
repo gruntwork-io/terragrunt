@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/hcl/validate"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -1231,9 +1230,8 @@ variables {
 	})
 
 	result := runValidate(t, &validateRun{
-		files:       files,
-		experiments: []string{experiment.VariablesBlock},
-		outputs:     true,
+		files:   files,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -1874,11 +1872,10 @@ func TestRunValidateOutputsContractsFollowsCopyExclusions(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		name        string
-		terraform   string
-		legacyFile  string
-		experiments []string
-		reported    bool
+		name       string
+		terraform  string
+		legacyFile string
+		reported   bool
 	}{
 		{
 			name:       "a file exclude_from_copy leaves out does not declare the output",
@@ -1887,18 +1884,16 @@ func TestRunValidateOutputsContractsFollowsCopyExclusions(t *testing.T) {
 			reported:   true,
 		},
 		{
-			name:        "a unit that runs in place keeps every file",
-			terraform:   "exclude_from_copy       = [\"legacy.tf\"]\n  no_dot_terragrunt_cache = true",
-			legacyFile:  "vpc/legacy.tf",
-			experiments: []string{experiment.NoDotTerragruntCache},
-			reported:    false,
+			name:       "a unit that runs in place keeps every file",
+			terraform:  "exclude_from_copy       = [\"legacy.tf\"]\n  no_dot_terragrunt_cache = true",
+			legacyFile: "vpc/legacy.tf",
+			reported:   false,
 		},
 		{
-			name:        "a file whose name starts with a dot does not declare the output, even in place",
-			terraform:   "no_dot_terragrunt_cache = true",
-			legacyFile:  "vpc/.legacy.tf",
-			experiments: []string{experiment.NoDotTerragruntCache},
-			reported:    true,
+			name:       "a file whose name starts with a dot does not declare the output, even in place",
+			terraform:  "no_dot_terragrunt_cache = true",
+			legacyFile: "vpc/.legacy.tf",
+			reported:   true,
 		},
 	}
 
@@ -1922,7 +1917,7 @@ outputs {
 `,
 			}
 
-			result := runValidate(t, &validateRun{files: files, experiments: tc.experiments, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			if !tc.reported {
 				require.NoError(t, result.err)
@@ -2248,9 +2243,8 @@ outputs {
 
 	v := venv.MemVenv()
 	result := runValidateIn(t, v, venvtest.Root("/repo"), &validateRun{
-		files:       files,
-		experiments: []string{experiment.NoDotTerragruntCache},
-		outputs:     true,
+		files:   files,
+		outputs: true,
 	})
 
 	require.ErrorAs(t, result.err, new(validate.OutputsContractError))

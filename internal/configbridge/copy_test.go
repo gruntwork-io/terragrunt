@@ -70,6 +70,7 @@ func TestNewParsingContextCopiesEveryOption(t *testing.T) {
 	assert.True(t, pctx.BackendBootstrap)
 	assert.True(t, pctx.CheckDependentUnits)
 	assert.Same(t, opts.Telemetry, pctx.Telemetry)
+	assert.True(t, pctx.NoHooks)
 	assert.True(t, pctx.NoStackValidate)
 	assert.True(t, pctx.NoCAS)
 	assert.Equal(t, opts.CASCloneDepth, pctx.CASCloneDepth)
@@ -112,7 +113,6 @@ func TestNewRunOptionsCopiesEveryOption(t *testing.T) {
 	opts.FailIfBucketCreationRequired = true
 	opts.DisableBucketUpdate = true
 	opts.SourceUpdate = true
-	opts.NoRunHooks = true
 	opts.Errors = &errorconfig.Config{
 		Retry: []*errorconfig.RetryConfig{
 			{Name: "transient", MaxAttempts: 3},
@@ -277,7 +277,6 @@ func TestStackDirArgsScopesVariablesToStackDir(t *testing.T) {
 
 	opts, err := options.NewTerragruntOptionsForTest("/mem/root/live/terragrunt.hcl")
 	require.NoError(t, err)
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.PathVariable))
 
 	args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), venv.MemVenv(), new(config.Store), opts)
 	require.NotNil(t, args.FuncsFor)
@@ -285,44 +284,22 @@ func TestStackDirArgsScopesVariablesToStackDir(t *testing.T) {
 	vars, err := args.VarsFor(stackDir)
 	require.NoError(t, err)
 
-	assert.Equal(t, map[string]cty.Value{
-		config.MetadataPath: cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}),
-	}, vars)
+	assert.Equal(t, cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}), vars[config.MetadataPath])
 }
 
-func TestStackDirArgsVariablesDefineCommandsOnlyWithExperiment(t *testing.T) {
+func TestStackDirArgsVariablesDefineCommands(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name        string
-		experiments []string
-		defined     bool
-	}{
-		{name: "experiment disabled"},
-		{name: "experiment enabled", experiments: []string{experiment.CommandsVariable}, defined: true},
-	}
+	opts, err := options.NewTerragruntOptionsForTest("/mem/root/live/terragrunt.hcl")
+	require.NoError(t, err)
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), venv.MemVenv(), new(config.Store), opts)
+	require.NotNil(t, args.FuncsFor)
 
-			opts, err := options.NewTerragruntOptionsForTest("/mem/root/live/terragrunt.hcl")
-			require.NoError(t, err)
+	vars, err := args.VarsFor(venvtest.Root("/mem/root/live/stack-a"))
+	require.NoError(t, err)
 
-			for _, name := range tc.experiments {
-				require.NoError(t, opts.Experiments.EnableExperiment(name))
-			}
-
-			args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), venv.MemVenv(), new(config.Store), opts)
-			require.NotNil(t, args.FuncsFor)
-
-			vars, err := args.VarsFor(venvtest.Root("/mem/root/live/stack-a"))
-			require.NoError(t, err)
-
-			_, defined := vars[config.MetadataCommands]
-			require.Equal(t, tc.defined, defined)
-		})
-	}
+	require.Contains(t, vars, config.MetadataCommands)
 }
 
 func TestStackDirArgsDiscoverUnitPathBuiltFromCommands(t *testing.T) {
@@ -333,7 +310,6 @@ func TestStackDirArgsDiscoverUnitPathBuiltFromCommands(t *testing.T) {
 
 	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(stackDir, config.DefaultStackFile))
 	require.NoError(t, err)
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.CommandsVariable))
 
 	v := venv.MemVenv().WithFS(fsys)
 	args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), v, new(config.Store), opts)
@@ -417,6 +393,7 @@ func optionsWithDistinctValues(t *testing.T) *options.TerragruntOptions {
 	opts.Headless = true
 	opts.BackendBootstrap = true
 	opts.CheckDependentUnits = true
+	opts.NoRunHooks = true
 	opts.NoStackValidate = true
 	opts.NoCAS = true
 	opts.CASOffline = true

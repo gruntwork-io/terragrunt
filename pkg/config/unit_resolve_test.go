@@ -11,7 +11,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -346,12 +345,10 @@ include "root" {
 			maps.Copy(files, tc.files)
 
 			result := resolveUnit(t, unitCase{
-				newFS:   memFS(root, files),
-				cfgPath: filepath.Join(root, "app", config.DefaultTerragruntConfigPath),
-				outputs: map[string]string{filepath.Join(root, "vpc"): "{}"},
-				configure: func(pctx *config.ParsingContext) {
-					require.NoError(t, pctx.Experiments.EnableExperiment(experiment.EmptyDependencyOutputs))
-				},
+				newFS:     memFS(root, files),
+				cfgPath:   filepath.Join(root, "app", config.DefaultTerragruntConfigPath),
+				outputs:   map[string]string{filepath.Join(root, "vpc"): "{}"},
+				configure: func(*config.ParsingContext) {},
 			})
 
 			require.ErrorAs(t, result.runConfigErr, new(config.TerragruntOutputTargetNoOutputs))

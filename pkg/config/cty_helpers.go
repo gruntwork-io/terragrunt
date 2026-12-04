@@ -11,8 +11,6 @@ import (
 	"github.com/zclconf/go-cty/cty/function"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
-	"maps"
-
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
@@ -286,8 +284,6 @@ func deepMergeCtyMapsMapOnly(
 	source cty.Value,
 	opts ...func(*mergo.Config),
 ) (*cty.Value, error) {
-	outMap := make(map[string]any)
-
 	targetMap, err := ctyhelper.ParseCtyValueToMap(target)
 	if err != nil {
 		return nil, err
@@ -298,7 +294,7 @@ func deepMergeCtyMapsMapOnly(
 		return nil, err
 	}
 
-	maps.Copy(outMap, targetMap)
+	outMap := dropEntriesReplacedByLists(targetMap, sourceMap)
 
 	if err := mergo.Merge(&outMap, sourceMap, append(opts, mergo.WithOverride)...); err != nil {
 		return nil, err

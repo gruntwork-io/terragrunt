@@ -1,13 +1,14 @@
 ---
 name: slow-task-reporting
 since: "v1.0.1"
+completedSince: "v1.3.0"
 ---
 
 Shows progress for slow operations, so a long wait does not look like a hang.
 
 ### `slow-task-reporting` - What it does
 
-Terragrunt reports an operation that runs longer than a short threshold. These operations are reported:
+This experiment flag is no longer needed, as Terragrunt reports slow operations by default. It reports an operation that runs longer than 100 milliseconds. These operations are reported:
 
 - Source downloads, and waits for the download directory lock or the Git store lock
 - Git worktree creation and Git reference comparison for `--filter`
@@ -47,20 +48,16 @@ With `--log-level warn` or higher, or with `--log-disable`, nothing is reported.
 
 The spinner uses Unicode characters on UTF-8 terminals and in Windows Terminal, and `|`, `/`, `-`, `\` elsewhere.
 
-```bash
-terragrunt run --all --experiment slow-task-reporting -- plan
-```
-
 ### `slow-task-reporting` - How to provide feedback
 
-Provide your feedback on the [`slow-task-reporting` GitHub Discussion](https://github.com/gruntwork-io/terragrunt/discussions/6226).
+Now that the `slow-task-reporting` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
 
 ### `slow-task-reporting` - Criteria for stabilization
 
-To transition the `slow-task-reporting` feature to a stable release, the following must be addressed:
+To transition the `slow-task-reporting` feature to a stable release, the following were addressed:
 
 - [x] Validate the progress line across common terminal emulators (iTerm2, Terminal.app, Windows Terminal, the Windows console, GNOME Terminal)
 - [x] Extend progress reporting to additional slow operations (e.g., provider caching)
-- [ ] Community feedback on usefulness and threshold tuning
+- [x] Community feedback on usefulness and threshold tuning
 - [x] Ensure no interference with structured log output when using `--log-format json`
 - [x] Ensure no interference with the output of units that run concurrently, or with the catalog TUI

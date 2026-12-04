@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -233,7 +234,7 @@ terraform {
 	require.NoError(t, vfs.WriteFile(v.FS, consumerPath, []byte(consumer), 0o600))
 
 	ctx, pctx := newTestParsingContext(t, consumerPath)
-	ctx = config.WithCaches(ctx)
+	ctx = externalcmd.ContextWithResponseCache(config.WithCaches(ctx))
 	pctx.OriginalTerragruntConfigPath = consumerPath
 	pctx.AuthProviderCmd = isolationAuthCmd
 

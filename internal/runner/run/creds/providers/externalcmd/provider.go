@@ -8,7 +8,6 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/amazonsts"
@@ -46,7 +45,8 @@ func (provider *Provider) Name() string {
 // configured the call is a no-op short-circuit; we skip emitting the obtain_creds span
 // in that case so the trace isn't polluted with zero-duration spans.
 //
-// Panics when response caching is enabled and ctx has no [ResponseCache] from [ContextWithResponseCache].
+// Panics when an auth provider command is configured and ctx has no [ResponseCache] from
+// [ContextWithResponseCache].
 func (provider *Provider) GetCredentials(
 	ctx context.Context,
 	l log.Logger,
@@ -76,7 +76,7 @@ func (provider *Provider) GetCredentials(
 // [providers.Credentials] from it. Callers go through [Provider.GetCredentials], which adds the obtain_creds
 // telemetry span around this work.
 //
-// Panics when response caching is enabled and ctx has no [ResponseCache] from [ContextWithResponseCache].
+// Panics when ctx has no [ResponseCache] from [ContextWithResponseCache].
 func (provider *Provider) fetchCredentials(
 	ctx context.Context,
 	l log.Logger,
@@ -90,27 +90,15 @@ func (provider *Provider) fetchCredentials(
 	return provider.credentials(ctx, l, v, resp), nil
 }
 
-// response returns the auth-provider command response for the unit in the working directory. It runs the command
-// unless the cache has a response for the unit.
-//
-// Panics when response caching is enabled and ctx has no [ResponseCache] from [ContextWithResponseCache].
-func (provider *Provider) response(ctx context.Context, l log.Logger, v *venv.Venv) (*Response, error) {
-	if !provider.runOpts.Experiments.Evaluate(experiment.AuthProviderCache) {
-		return provider.runCommand(ctx, l, v)
-	}
-
-	return provider.cachedResponse(ctx, l, v)
-}
-
-// cachedResponse returns a cached response whose globs match the unit, or runs the command and applies the cache
-// object of its response: a positive ttl stores the response, and a negative ttl makes it a preflight that is
-// followed by a keyed request.
+// response returns the auth-provider command response for the unit in the working directory: a cached response
+// whose globs match the unit, or the response of running the command, with its cache object applied. A positive ttl
+// stores the response, and a negative ttl makes it a preflight that is followed by a keyed request.
 //
 // Returns [ErrPreflightKeyUnusable] when a preflight has a cache object that cannot be resolved to a key, and
 // [ErrKeyedResponseIsPreflight] when the request that follows a preflight is answered with another preflight.
 //
 // Panics when ctx has no [ResponseCache] from [ContextWithResponseCache].
-func (provider *Provider) cachedResponse(ctx context.Context, l log.Logger, v *venv.Venv) (*Response, error) {
+func (provider *Provider) response(ctx context.Context, l log.Logger, v *venv.Venv) (*Response, error) {
 	responses := responseCacheFromContext(ctx)
 
 	unit, err := resolveUnitPath(ctx, v, provider.runOpts.WorkingDir)
@@ -277,7 +265,7 @@ func (provider *Provider) runCommand(ctx context.Context, l log.Logger, v *venv.
 
 	resp := &raw.Response
 
-	if len(raw.Cache) == 0 || !provider.runOpts.Experiments.Evaluate(experiment.AuthProviderCache) {
+	if len(raw.Cache) == 0 {
 		return resp, nil
 	}
 

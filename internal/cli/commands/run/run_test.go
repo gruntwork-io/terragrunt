@@ -16,6 +16,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/semver"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
 	"github.com/gruntwork-io/terragrunt/internal/tips"
@@ -705,7 +706,7 @@ func (w *limitedWriter) String() string {
 func newCtx(t *testing.T) context.Context {
 	t.Helper()
 
-	return config.WithCaches(t.Context())
+	return externalcmd.ContextWithResponseCache(config.WithCaches(t.Context()))
 }
 
 // newOpts returns options for running command in the unit dir under memRoot, or in memRoot itself.

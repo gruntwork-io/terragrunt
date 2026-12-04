@@ -23,7 +23,7 @@ func TestHclValidateInputsCountsVariablesBlocks(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt hcl validate --inputs --strict --experiment variables-block --working-dir "+unitPath,
+		"terragrunt hcl validate --inputs --strict --working-dir "+unitPath,
 	)
 }
 
@@ -35,7 +35,7 @@ func TestHclValidateInputsReportsUndeclaredVariablesBlockInput(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt hcl validate --inputs --strict --experiment variables-block --working-dir "+unitPath,
+		"terragrunt hcl validate --inputs --strict --working-dir "+unitPath,
 	)
 	require.Error(t, err)
 }
@@ -48,7 +48,7 @@ func TestRenderVariablesBlockHandlesSkippedOutputsLikeInputs(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt render --json --experiment variables-block --working-dir "+unitPath,
+		"terragrunt render --json --working-dir "+unitPath,
 	)
 	require.NoError(t, err)
 
@@ -74,7 +74,7 @@ func TestHclValidateVariablesBlockDuplicateInput(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt hcl validate --json --experiment variables-block --working-dir "+unitPath,
+		"terragrunt hcl validate --json --working-dir "+unitPath,
 	)
 	require.Error(t, err)
 
