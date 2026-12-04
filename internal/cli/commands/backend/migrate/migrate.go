@@ -7,12 +7,8 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/runner"
-	"github.com/gruntwork-io/terragrunt/internal/venv"
-
-	"errors"
-
-	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
 	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -116,7 +112,7 @@ func Run(
 			srcV,
 			configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, srcOpts),
 		)
-		if err != nil && !errors.As(err, new(backend.BucketDoesNotExistError)) {
+		if err != nil {
 			return err
 		}
 
