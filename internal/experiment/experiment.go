@@ -167,7 +167,8 @@ const (
 	// CommandsVariable names the now-stable `commands` variable, which exposes the lists of OpenTofu/Terraform commands
 	// by name. It is available without enabling the experiment.
 	CommandsVariable = "commands-variable"
-	// SlashFns enables the to_slash and from_slash HCL functions.
+	// SlashFns names the now-stable to_slash and from_slash HCL functions. They are available without enabling the
+	// experiment.
 	SlashFns = "slash-fns"
 )
 
@@ -344,7 +345,8 @@ func NewExperiments() Experiments {
 			Status: StatusCompleted,
 		},
 		{
-			Name: SlashFns,
+			Name:   SlashFns,
+			Status: StatusCompleted,
 		},
 	}
 }

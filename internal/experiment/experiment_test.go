@@ -433,15 +433,12 @@ func TestCommandsVariableIsCompleted(t *testing.T) {
 	require.True(t, got.Evaluate(), "commands-variable must be enabled by default")
 }
 
-func TestSlashFnsIsOngoing(t *testing.T) {
+func TestSlashFnsIsCompleted(t *testing.T) {
 	t.Parallel()
 
 	exps := experiment.NewExperiments()
 	got := exps.Find(experiment.SlashFns)
 	require.NotNil(t, got, "slash-fns experiment must be registered in NewExperiments()")
-	require.Equal(t, experiment.StatusOngoing, got.Status, "slash-fns must be ongoing")
-	require.False(t, got.Evaluate(), "slash-fns must be disabled by default")
-
-	require.NoError(t, exps.EnableExperiment(experiment.SlashFns))
-	require.True(t, got.Evaluate(), "slash-fns must be enabled once explicitly requested")
+	require.Equal(t, experiment.StatusCompleted, got.Status, "slash-fns must be completed")
+	require.True(t, got.Evaluate(), "slash-fns must be enabled by default")
 }
