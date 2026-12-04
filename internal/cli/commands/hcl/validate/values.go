@@ -6,7 +6,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -26,31 +25,19 @@ func (p ComponentParser) checkUnitValueReferences(
 	pctx *config.ParsingContext,
 	configPath string,
 ) error {
-	if !pctx.Experiments.Evaluate(experiment.ValuesBlock) {
-		return nil
-	}
-
 	file, err := syntaxTree(ctx, l, v, s, pctx, configPath)
 	if err != nil {
 		return err
 	}
 
-	return p.checkValueReferences(pctx, file, valuesblock.KindUnit)
+	return p.checkValueReferences(file, valuesblock.KindUnit)
 }
 
 // checkValueReferences collects a diagnostic for each read of values.<name> in file that its values block does not
 // declare, along with the diagnostics of the values block itself. It checks no reads when file has no values block.
 //
 // Returns [config.BlockNestingExceededError] when the blocks of file nest too deep.
-func (p ComponentParser) checkValueReferences(
-	pctx *config.ParsingContext,
-	file *hclparse.File,
-	kind valuesblock.Kind,
-) error {
-	if !pctx.Experiments.Evaluate(experiment.ValuesBlock) {
-		return nil
-	}
-
+func (p ComponentParser) checkValueReferences(file *hclparse.File, kind valuesblock.Kind) error {
 	decls, declDiags := valuesblock.Decode(file.Body)
 	if decls == nil {
 		return p.Collector.keepDistinct(file.File, declDiags)

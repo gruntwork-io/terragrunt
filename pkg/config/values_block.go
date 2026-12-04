@@ -9,7 +9,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -53,8 +52,7 @@ func RoleOf(file *hclparse.File, include *IncludeConfig) ConfigRole {
 // file, so a file that a unit includes from its own directory reads the values the unit reads. When that config has no
 // values block either, the values are the attributes as the values file sets them, or nil when there is no values file.
 //
-// Returns [ValuesBlockInIncludeError] when file declares a values block and role is [IncludedConfig], and
-// [ValuesBlockRequiresExperimentError] when file declares one and its experiment is off.
+// Returns [ValuesBlockInIncludeError] when file declares a values block and role is [IncludedConfig].
 //
 // Reports a diagnostic, through the handlers of the file it points at, for each key the values file sets that the
 // block does not declare, each value that does not convert to its type, and each required value the file does not set.
@@ -81,10 +79,6 @@ func ReadValues(
 		return nil, ValuesBlockInIncludeError{ConfigPath: file.ConfigPath}
 	}
 
-	if !pctx.Experiments.Evaluate(experiment.ValuesBlock) {
-		return nil, ValuesBlockRequiresExperimentError{ConfigPath: file.ConfigPath}
-	}
-
 	if err := file.HandleDiagnostics(diags); err != nil {
 		return nil, err
 	}
@@ -101,15 +95,13 @@ func directoryValues(
 	pctx *ParsingContext,
 	file *hclparse.File,
 ) (*cty.Value, error) {
-	if pctx.Experiments.Evaluate(experiment.ValuesBlock) {
-		component, decls, err := declaringComponent(ctx, l, v, s, pctx, file)
-		if err != nil {
-			return nil, err
-		}
+	component, decls, err := declaringComponent(ctx, l, v, s, pctx, file)
+	if err != nil {
+		return nil, err
+	}
 
-		if component != nil {
-			return resolveValues(ctx, l, v, s, pctx, component, decls)
-		}
+	if component != nil {
+		return resolveValues(ctx, l, v, s, pctx, component, decls)
 	}
 
 	content, err := readValuesFile(ctx, l, v, s, pctx, filepath.Dir(file.ConfigPath))

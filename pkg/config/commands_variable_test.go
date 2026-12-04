@@ -348,7 +348,6 @@ values {
 
 	ctx, pctx := newTestParsingContext(t, cfgPath)
 	pctx.OriginalTerragruntConfigPath = cfgPath
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.ValuesBlock))
 
 	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 

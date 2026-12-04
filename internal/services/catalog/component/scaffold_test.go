@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -34,7 +33,6 @@ func TestScaffoldCopiesIntoDestination(t *testing.T) {
 
 	result, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -68,7 +66,6 @@ inputs = {
 
 	result, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -111,7 +108,6 @@ func TestScaffoldWritesSuppliedValues(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		map[string]string{"region": `"us-east-1"`},
@@ -137,7 +133,6 @@ func TestScaffoldLeavesExistingValuesFileAlone(t *testing.T) {
 
 	result, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -161,7 +156,6 @@ func TestScaffoldRefusesToOverwriteExistingFile(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindStack,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -186,7 +180,6 @@ func TestScaffoldLeavesDestinationUntouchedOnCollision(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -207,7 +200,6 @@ func TestScaffoldRefusesToCopyIntoNonDirectory(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -235,7 +227,6 @@ func TestScaffoldCopiesIntoExistingDirectory(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -259,7 +250,6 @@ func TestScaffoldRejectsNonCopyableKind(t *testing.T) {
 
 			_, err := component.Scaffold(
 				fsys,
-				experiment.NewExperiments(),
 				kind,
 				component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 				nil,
@@ -279,7 +269,6 @@ func TestScaffoldFailsWhenSourceMissing(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -298,7 +287,6 @@ func TestScaffoldRejectsValuesStubWhenPathIsDirectory(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		nil,
@@ -328,7 +316,6 @@ func TestScaffoldReproducesSymlinksWithinComponent(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
 		nil,
@@ -378,7 +365,6 @@ func TestScaffoldReproducesSymlinkedRootConfig(t *testing.T) {
 
 	result, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		kind,
 		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
 		nil,
@@ -412,7 +398,6 @@ func TestScaffoldReproducesDirectorySymlinks(t *testing.T) {
 
 	_, err := component.Scaffold(
 		fsys,
-		experiment.NewExperiments(),
 		component.KindUnit,
 		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
 		nil,

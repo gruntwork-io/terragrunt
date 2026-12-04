@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/view/tui/form"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -110,7 +109,6 @@ func TestPlanFormFieldsForUnitDeclaringValues(t *testing.T) {
 
 	opts.WorkingDir = outputDir
 	opts.NonInteractive = true
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.ValuesBlock))
 
 	v := venv.OSVenv()
 

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/hashicorp/hcl/v2"
@@ -42,16 +41,6 @@ func requiredNames(refs component.ValuesReferences) []string {
 	return out
 }
 
-// valuesBlockEnabled returns experiments with the values block enabled.
-func valuesBlockEnabled(t *testing.T) experiment.Experiments {
-	t.Helper()
-
-	exps := experiment.NewExperiments()
-	require.NoError(t, exps.EnableExperiment(experiment.ValuesBlock))
-
-	return exps
-}
-
 // declaringUnit is a unit that declares its values, and reads one of them
 // directly although it has a default.
 const declaringUnit = `
@@ -86,7 +75,7 @@ func TestValues_ReadsDeclaredValues(t *testing.T) {
 	fsys := vfs.NewMemMapFS()
 	require.NoError(t, vfs.WriteFile(fsys, "/unit/terragrunt.hcl", []byte(declaringUnit), 0o644))
 
-	refs, err := component.Values(fsys, valuesBlockEnabled(t), component.KindUnit, unitDir)
+	refs, err := component.Values(fsys, component.KindUnit, unitDir)
 	require.NoError(t, err)
 
 	assert.Equal(t, component.OriginDeclarations, refs.Origin)
@@ -120,25 +109,11 @@ unit "app" {
 }
 `), 0o644))
 
-	refs, err := component.Values(fsys, valuesBlockEnabled(t), component.KindStack, "/stack")
+	refs, err := component.Values(fsys, component.KindStack, "/stack")
 	require.NoError(t, err)
 
 	assert.Equal(t, component.OriginDeclarations, refs.Origin)
 	assert.Equal(t, []string{"env"}, requiredNames(refs))
-	assert.Empty(t, refs.Optional)
-}
-
-func TestValues_IgnoresValuesBlockWhenExperimentDisabled(t *testing.T) {
-	t.Parallel()
-
-	fsys := vfs.NewMemMapFS()
-	require.NoError(t, vfs.WriteFile(fsys, "/unit/terragrunt.hcl", []byte(declaringUnit), 0o644))
-
-	refs, err := component.Values(fsys, experiment.NewExperiments(), component.KindUnit, unitDir)
-	require.NoError(t, err)
-
-	assert.Equal(t, component.OriginReads, refs.Origin)
-	assert.Equal(t, []string{"name", "region", "tags"}, requiredNames(refs))
 	assert.Empty(t, refs.Optional)
 }
 
@@ -155,7 +130,7 @@ values {
 }
 `), 0o644))
 
-	_, err := component.Values(fsys, valuesBlockEnabled(t), component.KindUnit, unitDir)
+	_, err := component.Values(fsys, component.KindUnit, unitDir)
 
 	var diags hcl.Diagnostics
 
@@ -168,7 +143,7 @@ func TestWriteValuesStub_DeclaredValues(t *testing.T) {
 	fsys := vfs.NewMemMapFS()
 	require.NoError(t, vfs.WriteFile(fsys, "/unit/terragrunt.hcl", []byte(declaringUnit), 0o644))
 
-	refs, err := component.Values(fsys, valuesBlockEnabled(t), component.KindUnit, unitDir)
+	refs, err := component.Values(fsys, component.KindUnit, unitDir)
 	require.NoError(t, err)
 
 	dst := "/dst"
@@ -269,7 +244,7 @@ inputs = {
 `
 	require.NoError(t, vfs.WriteFile(fsys, path, []byte(body), 0o644))
 
-	refs, err := component.Values(fsys, experiment.NewExperiments(), component.KindUnit, filepath.Dir(path))
+	refs, err := component.Values(fsys, component.KindUnit, filepath.Dir(path))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"app", "env", "region"}, requiredNames(refs))
 	assert.Empty(t, refs.Optional)
@@ -300,7 +275,7 @@ locals {
 `
 	require.NoError(t, vfs.WriteFile(fsys, path, []byte(body), 0o644))
 
-	refs, err := component.Values(fsys, experiment.NewExperiments(), component.KindUnit, filepath.Dir(path))
+	refs, err := component.Values(fsys, component.KindUnit, filepath.Dir(path))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"app", "region"}, requiredNames(refs))
 	assert.Equal(t, []string{"aud", "aws_partition", "deploy_branch", "tags"}, optionalNames(refs))
@@ -318,7 +293,7 @@ locals {
 }
 `), 0o644))
 
-	refs, err := component.Values(fsys, experiment.NewExperiments(), component.KindUnit, filepath.Dir(path))
+	refs, err := component.Values(fsys, component.KindUnit, filepath.Dir(path))
 	require.NoError(t, err)
 	assert.True(t, refs.IsEmpty())
 }
@@ -342,7 +317,7 @@ unit "app" {
 `
 	require.NoError(t, vfs.WriteFile(fsys, path, []byte(body), 0o644))
 
-	refs, err := component.Values(fsys, experiment.NewExperiments(), component.KindStack, filepath.Dir(path))
+	refs, err := component.Values(fsys, component.KindStack, filepath.Dir(path))
 	require.NoError(t, err)
 	assert.True(t, refs.IsEmpty())
 }
@@ -352,7 +327,7 @@ func TestValues_MissingFile(t *testing.T) {
 
 	fsys := vfs.NewMemMapFS()
 
-	refs, err := component.Values(fsys, experiment.NewExperiments(), component.KindUnit, "/missing")
+	refs, err := component.Values(fsys, component.KindUnit, "/missing")
 	require.NoError(t, err)
 	assert.True(t, refs.IsEmpty())
 }

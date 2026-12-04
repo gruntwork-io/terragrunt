@@ -321,7 +321,7 @@ unit "shard" {
 
 			stackPath := filepath.Join(dir, config.DefaultStackFile)
 			l := logger.CreateLogger()
-			ctx, pctx := newValuesTestContext(t, stackPath, valuesExperimentOn)
+			ctx, pctx := newTestParsingContext(t, stackPath)
 
 			stack, err := config.ReadStackConfigFile(ctx, l, v, new(config.Store), pctx, stackPath)
 			require.NoError(t, err)
@@ -409,7 +409,7 @@ unit "vpc" {
 
 	stackPath := filepath.Join(dir, config.DefaultStackFile)
 	l := logger.CreateLogger()
-	ctx, pctx := newValuesTestContext(t, stackPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, stackPath)
 
 	_, err := config.ReadStackConfigFile(ctx, l, v, new(config.Store), pctx, stackPath)
 
