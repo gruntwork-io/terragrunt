@@ -31,6 +31,7 @@ func TestCollectEmitsSpanAndMetric(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), nil, "terragrunt", "v0.0.0-test", &buf, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 	require.NotNil(t, tlm)
@@ -59,6 +60,7 @@ func TestCollectPropagatesError(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), nil, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 
@@ -82,6 +84,7 @@ func TestCollectWithLoggerBindsContext(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), l, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 
@@ -114,6 +117,7 @@ func TestShutdownIdempotent(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), nil, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 
@@ -156,6 +160,7 @@ func TestContextWithTelemeterRoundtrip(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), nil, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 
@@ -176,6 +181,7 @@ func TestTelemeterConsoleOutputValidJSON(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), nil, "terragrunt", "v0.0.0-test", &buf, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 
@@ -206,6 +212,7 @@ func TestNewTelemeterNoExporters(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), nil, "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 	require.NotNil(t, tlm)
@@ -239,7 +246,7 @@ func TestNewTelemeterSetsScopeVersionOnAllSignals(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), l, "terragrunt", "v0.0.0-test", util.NewSyncWriter(&buf), opts.Telemetry,
-		telemetry.WithLogs(map[string]string{}),
+		map[string]string{},
 	)
 	require.NoError(t, err)
 
@@ -313,6 +320,7 @@ func TestCollectRecordsStringSliceAsSliceAttribute(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(
 		t.Context(), nil, "terragrunt", "v0.0.0-test", &buf, opts.Telemetry,
+		map[string]string{},
 	)
 	require.NoError(t, err)
 

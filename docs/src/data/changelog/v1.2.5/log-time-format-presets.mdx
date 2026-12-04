@@ -1,0 +1,18 @@
+---
+version: "v1.2.5"
+category: "bug-fixes"
+---
+
+#### `%time` presets and the `M` token format the time correctly
+
+`--log-format json` and `--log-format key-value` format the `time` field with the `rfc3339` preset of `%time`. That preset printed the time zone abbreviation where RFC 3339 puts the `T`:
+
+```text
+time=2026-11-28EST08:07:58-05:00 level=debug msg=Terragrunt Version: 0.0.0
+```
+
+The field now reads `time=2026-11-28T08:07:58-05:00`.
+
+In `--log-custom-format`, the other presets and the `M` token printed unreadable text. For example, `%time(format=date-time)` printed `28amte-t0711e`, and `M` printed `Jamn`. They now print `2026-11-28 08:07:58` and `Nov`, as [the `%time` options](/reference/logging/formatting#options) describe.
+
+If a log parser reads the `time` field at fixed offsets, or with a pattern that expects the zone abbreviation, change it to parse RFC 3339.

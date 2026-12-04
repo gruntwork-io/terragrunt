@@ -968,9 +968,11 @@ func checkSuppliedValues(v *venv.Venv, opts *generateOpts, cmp *componentToGener
 	}
 
 	_, diags = decls.Resolve(supplied, valuesblock.Component{
-		Kind:     cmp.valuesKind(),
-		Address:  cmp.address,
-		Location: redact.NewURL(cmp.source).String(),
+		Kind:         cmp.valuesKind(),
+		Address:      cmp.address,
+		Location:     redact.NewURL(cmp.source).String(),
+		BaseDir:      opts.rootWorkingDir,
+		ShowAbsPaths: opts.logShowAbsPaths,
 	})
 
 	return opts.handleDiagnostics(cmp.valuesSupply.file, diags)

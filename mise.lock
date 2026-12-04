@@ -3,6 +3,10 @@
 [[tools.bats]]
 version = "1.13.0"
 backend = "aqua:bats-core/bats-core"
+unsupported_platforms = [
+    "windows-x64",
+    "windows-x64-baseline",
+]
 
 [tools.bats."platforms.linux-arm64"]
 checksum = "sha256:a85e12b8828271a152b338ca8109aa23493b57950987c8e6dff97ba492772ff3"

@@ -21,6 +21,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
@@ -272,8 +273,6 @@ func TestPathVariableModuleOfInPlaceUnit(t *testing.T) {
 	cfgPath := filepath.Join(unitDir, config.DefaultTerragruntConfigPath)
 
 	ctx, pctx := newPathParsingContext(t, cfgPath)
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
-
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 	require.NoError(t, err)
 
@@ -290,8 +289,6 @@ func TestPathVariableModuleOfInPlaceUnitIsTheWorkingDirOfTheRun(t *testing.T) {
 	ctx, pctx := newPathParsingContext(t, cfgPath)
 	pctx.WorkingDir = runDir
 	pctx.RootWorkingDir = runDir
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
-
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 	require.NoError(t, err)
 
@@ -310,8 +307,6 @@ func TestPathVariableModuleOfInPlaceDependencyIsItsOwnDir(t *testing.T) {
 	ctx, pctx := newPathParsingContext(t, cfgPath)
 	pctx.WorkingDir = runDir
 	pctx.RootWorkingDir = runDir
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
-
 	l, depPctx, err := pctx.WithDependencyConfigPath(logger.CreateLogger(), depPath)
 	require.NoError(t, err)
 
@@ -372,8 +367,6 @@ inputs = {
 		}),
 		configure: func(pctx *config.ParsingContext) {
 			pctx.OriginalTerragruntConfigPath = pctx.TerragruntConfigPath
-
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 		},
 	})
 
@@ -610,41 +603,23 @@ include "root" {
 func TestPathVariableModuleOfRejectedInPlaceUnit(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name       string
-		option     string
-		source     string
-		experiment bool
-	}{
-		{name: "experiment disabled", source: "."},
-		{name: "source option", option: "../modules//app", source: "../modules//app", experiment: true},
-	}
+	const source = "../modules//app"
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	v, root := pathFixture(t)
+	unitDir := filepath.Join(root, "module", "in-place")
+	cfgPath := filepath.Join(unitDir, config.DefaultTerragruntConfigPath)
+	l := logger.CreateLogger()
 
-			v, root := pathFixture(t)
-			unitDir := filepath.Join(root, "module", "in-place")
-			cfgPath := filepath.Join(unitDir, config.DefaultTerragruntConfigPath)
-			l := logger.CreateLogger()
+	ctx, pctx := newPathParsingContext(t, cfgPath)
+	pctx.Source = source
 
-			ctx, pctx := newPathParsingContext(t, cfgPath)
-			pctx.Source = tc.option
+	cfg, err := new(config.Store).ResolveRunConfig(ctx, l, v, pctx, cfgPath)
+	require.NoError(t, err)
 
-			if tc.experiment {
-				require.NoError(t, pctx.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
-			}
+	want, err := tf.NewSource(l, v.FS, source, pctx.DownloadDir, unitDir, false)
+	require.NoError(t, err)
 
-			cfg, err := new(config.Store).ResolveRunConfig(ctx, l, v, pctx, cfgPath)
-			require.NoError(t, err)
-
-			want, err := tf.NewSource(l, v.FS, tc.source, pctx.DownloadDir, unitDir, false)
-			require.NoError(t, err)
-
-			assert.Equal(t, want.WorkingDir, cfg.Inputs["module"])
-		})
-	}
+	assert.Equal(t, want.WorkingDir, cfg.Inputs["module"])
 }
 
 func TestPathVariableModuleRejectsDependencyReference(t *testing.T) {
@@ -1180,8 +1155,6 @@ func TestPathVariableResolvesInEachFixtureUnit(t *testing.T) {
 					pctx.SkipOutput = true
 					pctx.OriginalTofuCommand = "plan"
 					pctx.OriginalTerragruntConfigPath = fixture.path
-
-					require.NoError(t, pctx.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 				},
 			})
 
@@ -1273,7 +1246,7 @@ func generatePathStackFrom(t *testing.T, v *venv.Venv, stackDir, originalPath st
 		require.NoError(t, pctx.Experiments.EnableExperiment(name))
 	}
 
-	pool := worker.NewWorkerPool(1)
+	pool := worker.NewWorkerPool(options.DefaultParallelism)
 	pool.Start()
 
 	defer pool.Stop()

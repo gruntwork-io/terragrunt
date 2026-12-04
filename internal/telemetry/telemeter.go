@@ -22,37 +22,17 @@ type Telemeter struct {
 	l log.Logger
 }
 
-// TelemeterOption configures [NewTelemeter].
-type TelemeterOption func(*telemeterConfig)
-
-type telemeterConfig struct {
-	logsEnv map[string]string
-	logs    bool
-}
-
-// WithLogs enables the logs signal with the batch sizes that env sets.
-func WithLogs(env map[string]string) TelemeterOption {
-	return func(cfg *telemeterConfig) {
-		cfg.logs = true
-		cfg.logsEnv = env
-	}
-}
-
-// NewTelemeter initializes the telemetry collector; the logs signal stays off without [WithLogs].
+// NewTelemeter initializes the telemetry collector, sizing the logs buffer from env.
+//
+// Panics when env is nil.
 func NewTelemeter(
 	ctx context.Context,
 	l log.Logger,
 	appName, appVersion string,
 	writer io.Writer,
 	opts *Options,
-	tlmOpts ...TelemeterOption,
+	env map[string]string,
 ) (*Telemeter, error) {
-	var cfg telemeterConfig
-
-	for _, opt := range tlmOpts {
-		opt(&cfg)
-	}
-
 	tlm := &Telemeter{l: l}
 
 	tracer, err := NewTracer(ctx, l, appName, appVersion, writer, opts)
@@ -71,21 +51,19 @@ func NewTelemeter(
 
 	tlm.Meter = meter
 
-	if cfg.logs {
-		logger, err := NewLogger(ctx, appName, appVersion, writer, opts, cfg.logsEnv)
-		if err != nil {
-			return nil, errors.Join(err, tlm.Shutdown(ctx))
-		}
+	logger, err := NewLogger(ctx, appName, appVersion, writer, opts, env)
+	if err != nil {
+		return nil, errors.Join(err, tlm.Shutdown(ctx))
+	}
 
-		tlm.Logger = logger
+	tlm.Logger = logger
 
-		// Bridge Terragrunt's logrus-backed logger into the OpenTelemetry logs signal.
-		// We attach to the root logger before any command loggers are cloned from it
-		// (clones copy hooks by reference at clone time), so every downstream logger
-		// inherits the hook and emits records correlated to the active span.
-		if logger != nil {
-			l.SetOptions(log.WithHooks(logger.hook))
-		}
+	// Bridge Terragrunt's logrus-backed logger into the OpenTelemetry logs signal.
+	// We attach to the root logger before any command loggers are cloned from it
+	// (clones copy hooks by reference at clone time), so every downstream logger
+	// inherits the hook and emits records correlated to the active span.
+	if logger != nil {
+		l.SetOptions(log.WithHooks(logger.hook))
 	}
 
 	return tlm, nil

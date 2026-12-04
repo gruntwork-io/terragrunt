@@ -40,6 +40,7 @@ var (
 			{Name: descriptionAttr},
 			{Name: nullableAttr},
 		},
+		Blocks: []hcl.BlockHeaderSchema{{Type: validationBlockName}},
 	}
 )
 
@@ -64,6 +65,8 @@ type Declaration struct {
 	Name string
 	// Description is the description, or the empty string when the block sets none.
 	Description string
+	// Validations holds the validation blocks in source order, leaving out those that fail to decode.
+	Validations []Validation
 	// DefRange is the header of the value block.
 	DefRange hcl.Range
 	// Nullable reports whether a supplied null stays null. When it is false, a supplied null takes the default.
@@ -76,8 +79,9 @@ type Declaration struct {
 // Reports a diagnostic for a value block outside the values block, a second values block, a value name that is not a
 // valid identifier, a name declared twice, an unexpected attribute or block, an invalid type constraint, a default,
 // description, or nullable that is not a constant, a default that does not conform to the type, a null default for a
-// value that is not nullable, a description that does not convert to a string, and a nullable that does not convert to
-// a bool.
+// value that is not nullable, a description that does not convert to a string, a nullable that does not convert to
+// a bool, a validation block that reads anything but the value it checks or that fails to evaluate for an unknown value
+// of its type, and a default that fails a validation rule.
 //
 // A value block whose type or default fails to decode accepts any value and resolves to an unknown value when nothing
 // sets it.
@@ -225,6 +229,15 @@ func decodeValue(block *hcl.Block) (Declaration, hcl.Diagnostics) {
 	typeDiags := decl.decodeType(content.Attributes[typeAttr])
 	diags = append(diags, typeDiags...)
 
+	for _, block := range content.Blocks {
+		rule, ruleDiags := decl.decodeValidation(block)
+		diags = append(diags, ruleDiags...)
+
+		if !ruleDiags.HasErrors() {
+			decl.Validations = append(decl.Validations, rule)
+		}
+	}
+
 	if typeDiags.HasErrors() {
 		decl.acceptAnything()
 
@@ -294,6 +307,18 @@ func (d *Declaration) decodeDefault(attr *hcl.Attribute) hcl.Diagnostics {
 	}
 
 	d.Default = &converted
+
+	for _, failure := range d.failures(converted) {
+		diags = append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  fmt.Sprintf("Invalid default for value %q", d.Name),
+			Detail: failure.message + fmt.Sprintf(
+				"\n\nThis was checked by the validation rule on line %d.",
+				failure.rule.Start.Line,
+			),
+			Subject: attr.Expr.Range().Ptr(),
+		})
+	}
 
 	return diags
 }

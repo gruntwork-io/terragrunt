@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -139,6 +140,7 @@ func TestRunValidateOutputsContracts(t *testing.T) {
 		name            string
 		expectedSummary string
 		expectedFile    string
+		otherSummaries  []string
 		expectedLine    int
 	}{
 		{
@@ -234,6 +236,7 @@ inputs = {
 			},
 			expectedSummary: "Undeclared dependency output",
 			expectedFile:    "app/terragrunt.hcl",
+			otherSummaries:  []string{"Undeclared mock output"},
 			expectedLine:    11,
 		},
 		{
@@ -335,16 +338,489 @@ inputs = {
 			}
 
 			require.Error(t, result.err)
+			require.Len(t, result.diags, 1+len(tc.otherSummaries))
+
+			var others []string
+
+			for _, diag := range result.diags {
+				if diag.Summary != tc.expectedSummary {
+					others = append(others, diag.Summary)
+
+					continue
+				}
+
+				require.NotNil(t, diag.Range)
+				assert.Equal(t, filepath.Join(result.root, filepath.FromSlash(tc.expectedFile)), diag.Range.Filename)
+				assert.Equal(t, tc.expectedLine, diag.Range.Start.Line)
+			}
+
+			assert.ElementsMatch(t, tc.otherSummaries, others)
+		})
+	}
+}
+
+// TestRunValidateOutputsContractsMockOutputs checks the literal mock_outputs keys of a dependent against the contract.
+func TestRunValidateOutputsContractsMockOutputs(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		overrides       map[string]string
+		name            string
+		expectedSummary string
+		expectedCode    string
+		expectedLine    int
+		withoutFlag     bool
+		outputsMocked   bool
+	}{
+		{
+			name: "a mock of a declared output passes",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id = "app-mock"
+  }
+}
+`,
+			},
+		},
+		{
+			name: "a mock of an undeclared output is reported at its key",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id = "app-mock"
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    "nat_id",
+			expectedLine:    7,
+		},
+		{
+			name: "a quoted key is read too",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    "nat_id" = "nat-mock"
+  }
+}
+`,
+			},
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    `"nat_id"`,
+			expectedLine:    6,
+		},
+		{
+			name: "a key of an object in parentheses is read too",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = ({
+    nat_id = "nat-mock"
+  })
+}
+`,
+			},
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    "nat_id",
+			expectedLine:    6,
+		},
+		{
+			name: "a key that is not a string is read as the string HCL converts it to",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    (1) = "mock"
+  }
+}
+`,
+			},
+			expectedSummary: "Undeclared mock output",
+			expectedCode:    "(1)",
+			expectedLine:    6,
+		},
+		{
+			name: "mock_outputs that is not a literal object is not read",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+locals {
+  mocks = { nat_id = "nat-mock" }
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = local.mocks
+}
+`,
+			},
+		},
+		{
+			name: "a dependency without an outputs block is not checked",
+			overrides: map[string]string{
+				"vpc/terragrunt.hcl": ``,
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+		},
+		{
+			name: "nothing is reported without the flag",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+			withoutFlag: true,
+		},
+		{
+			name: "nothing is reported with only the outputs-mocked flag",
+			overrides: map[string]string{
+				"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    nat_id = "nat-mock"
+  }
+}
+`,
+			},
+			withoutFlag:   true,
+			outputsMocked: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			result := runValidate(t, &validateRun{
+				files:         withFiles(outputsContractFiles, tc.overrides),
+				experiments:   []string{experiment.OutputsBlock},
+				outputs:       !tc.withoutFlag,
+				outputsMocked: tc.outputsMocked,
+			})
+
+			if tc.expectedSummary == "" {
+				require.NoError(t, result.err)
+				assert.Empty(t, result.diags)
+
+				return
+			}
+
+			require.Error(t, result.err)
 			require.Len(t, result.diags, 1)
 
 			diag := result.diags[0]
 
 			assert.Equal(t, tc.expectedSummary, diag.Summary)
 			require.NotNil(t, diag.Range)
-			assert.Equal(t, filepath.Join(result.root, filepath.FromSlash(tc.expectedFile)), diag.Range.Filename)
+			assert.Equal(t, filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath), diag.Range.Filename)
 			assert.Equal(t, tc.expectedLine, diag.Range.Start.Line)
+
+			require.NotNil(t, diag.Snippet)
+			assert.Equal(
+				t,
+				tc.expectedCode,
+				diag.Snippet.Code[diag.Snippet.HighlightStartOffset:diag.Snippet.HighlightEndOffset],
+			)
 		})
 	}
+}
+
+// TestRunValidateOutputsContractsMockOutputsOfExpandedDependency checks a mock key against each instance it mocks.
+func TestRunValidateOutputsContractsMockOutputsOfExpandedDependency(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(expandedContractFiles, map[string]string{
+		"app/terragrunt.hcl": `
+dependency "dep" {
+  expansion {
+    for_each = toset(["a", "b"])
+  }
+
+  config_path = "../${each.key}"
+
+  mock_outputs = {
+    a_id = "mock"
+  }
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+
+	diag := result.diags[0]
+
+	assert.Equal(t, "Undeclared mock output", diag.Summary)
+	assert.Contains(t, diag.Detail, `dependency "dep[b]"`)
+	require.NotNil(t, diag.Range)
+	assert.Equal(t, 10, diag.Range.Start.Line)
+}
+
+func TestRunValidateOutputsContractsMockOutputsOfExpandedDependencyOfADeepInclude(t *testing.T) {
+	t.Parallel()
+
+	const rootConfig = `
+dependency "dep" {
+  expansion {
+    for_each = toset([%q])
+  }
+
+  config_path = "${get_terragrunt_dir()}/../${each.key}"
+
+  mock_outputs = {
+    a_id = "root-mock"
+  }
+}
+`
+
+	const appConfig = `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "dep" {
+  expansion {
+    for_each = toset(["b"])
+  }
+
+  config_path = "../${each.key}"
+
+  mock_outputs = {
+    b_id = "app-mock"
+  }
+}
+
+dependency "guard" {
+  config_path = "../b"
+
+  mock_outputs = {
+    a_id = "guard-mock"
+  }
+}
+`
+
+	testCases := []struct {
+		name     string
+		rootKey  string
+		expected []string
+	}{
+		{
+			name:     "a literal of an element that the unit block makes too",
+			rootKey:  "b",
+			expected: []string{"app/terragrunt.hcl:23", "root.hcl:10"},
+		},
+		{
+			name:     "a literal of an element that the unit block does not make",
+			rootKey:  "a",
+			expected: []string{"app/terragrunt.hcl:23"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := withFiles(expandedContractFiles, map[string]string{
+				"root.hcl":           fmt.Sprintf(rootConfig, tc.rootKey),
+				"app/terragrunt.hcl": appConfig,
+			})
+
+			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+			require.Error(t, result.err)
+
+			locations := make([]string, 0, len(result.diags))
+
+			for _, diag := range result.diags {
+				require.Equal(t, "Undeclared mock output", diag.Summary)
+				require.NotNil(t, diag.Range)
+
+				rel, err := filepath.Rel(result.root, diag.Range.Filename)
+				require.NoError(t, err)
+
+				locations = append(locations, fmt.Sprintf("%s:%d", filepath.ToSlash(rel), diag.Range.Start.Line))
+			}
+
+			slices.Sort(locations)
+			assert.Equal(t, tc.expected, locations)
+		})
+	}
+}
+
+// TestRunValidateOutputsContractsMockOutputsOfIncludes checks only the mock_outputs keys that the include merge keeps.
+func TestRunValidateOutputsContractsMockOutputsOfIncludes(t *testing.T) {
+	t.Parallel()
+
+	const rootConfig = `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    %s
+  }
+}
+`
+
+	const appConfig = `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "%s"
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    %s
+  }
+}
+
+inputs = {
+  vpc_id = dependency.vpc.outputs.vpc_id
+}
+`
+
+	testCases := []struct {
+		expectedLines map[string]int
+		name          string
+		mergeStrategy string
+		rootMock      string
+		appMock       string
+	}{
+		{
+			name:          "a key of a parent block that the child block replaces is not checked",
+			mergeStrategy: "shallow",
+			rootMock:      `legacy_id = "legacy-mock"`,
+			appMock:       `vpc_id = "app-mock"`,
+		},
+		{
+			name:          "a key of a parent block that the deep merge keeps is checked",
+			mergeStrategy: "deep",
+			rootMock:      `legacy_id = "legacy-mock"`,
+			appMock:       `vpc_id = "app-mock"`,
+			expectedLines: map[string]int{"Undeclared mock output in root.hcl": 6},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			overrides := map[string]string{
+				"root.hcl": strings.Replace(rootConfig, "%s", tc.rootMock, 1),
+				"app/terragrunt.hcl": strings.Replace(
+					strings.Replace(appConfig, "%s", tc.mergeStrategy, 1),
+					"%s",
+					tc.appMock,
+					1,
+				),
+			}
+
+			files := withFiles(outputsContractFiles, overrides)
+
+			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+			if tc.expectedLines == nil {
+				require.NoError(t, result.err)
+				assert.Empty(t, result.diags)
+
+				return
+			}
+
+			require.Error(t, result.err)
+			require.Len(t, result.diags, len(tc.expectedLines))
+
+			lines := map[string]int{}
+
+			for _, diag := range result.diags {
+				require.NotNil(t, diag.Range)
+
+				lines[diag.Summary+" in "+filepath.Base(diag.Range.Filename)] = diag.Range.Start.Line
+			}
+
+			assert.Equal(t, tc.expectedLines, lines)
+		})
+	}
+}
+
+// TestRunValidateOutputsContractsMockOutputsOfTwoIncludes checks only the literal that the later include keeps.
+func TestRunValidateOutputsContractsMockOutputsOfTwoIncludes(t *testing.T) {
+	t.Parallel()
+
+	const includedConfig = `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    %s
+  }
+}
+`
+
+	files := withFiles(outputsContractFiles, map[string]string{
+		"root.hcl": strings.Replace(includedConfig, "%s", `legacy_id = "legacy-mock"`, 1),
+		"env.hcl":  strings.Replace(includedConfig, "%s", `nat_id = "nat-mock"`, 1),
+		"app/terragrunt.hcl": `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+include "env" {
+  path = find_in_parent_folders("env.hcl")
+}
+
+inputs = {
+  vpc_id = dependency.vpc.outputs.vpc_id
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+
+	diag := result.diags[0]
+
+	assert.Equal(t, "Undeclared mock output", diag.Summary)
+	require.NotNil(t, diag.Range)
+	assert.Equal(t, filepath.Join(result.root, "env.hcl"), diag.Range.Filename)
+	assert.Equal(t, 6, diag.Range.Start.Line)
 }
 
 // TestRunValidateOutputsContractsExpandedDependency checks a reference to one instance against that instance's outputs.
@@ -852,6 +1328,7 @@ inputs = {
 		"Declared output not in module",
 		"Undeclared dependency output",
 		"Undeclared dependency output",
+		"Undeclared mock output",
 	}, summaries)
 }
 
@@ -1429,14 +1906,14 @@ func TestRunValidateOutputsContractsFollowsCopyExclusions(t *testing.T) {
 			name:        "a unit that runs in place keeps every file",
 			terraform:   "exclude_from_copy       = [\"legacy.tf\"]\n  no_dot_terragrunt_cache = true",
 			legacyFile:  "vpc/legacy.tf",
-			experiments: []string{experiment.OutputsBlock, experiment.NoDotTerragruntCache},
+			experiments: []string{experiment.OutputsBlock},
 			reported:    false,
 		},
 		{
 			name:        "a file whose name starts with a dot does not declare the output, even in place",
 			terraform:   "no_dot_terragrunt_cache = true",
 			legacyFile:  "vpc/.legacy.tf",
-			experiments: []string{experiment.OutputsBlock, experiment.NoDotTerragruntCache},
+			experiments: []string{experiment.OutputsBlock},
 			reported:    true,
 		},
 	}
@@ -1792,7 +2269,7 @@ outputs {
 	v := venv.MemVenv()
 	result := runValidateIn(t, v, venvtest.Root("/repo"), &validateRun{
 		files:       files,
-		experiments: []string{experiment.OutputsBlock, experiment.NoDotTerragruntCache},
+		experiments: []string{experiment.OutputsBlock},
 		outputs:     true,
 	})
 
@@ -1834,14 +2311,20 @@ inputs = {
 	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
 
 	require.Error(t, result.err)
-	require.Len(t, result.diags, 1)
+	require.Len(t, result.diags, 2)
 
-	diag := result.diags[0]
+	lines := map[string]int{}
 
-	assert.Equal(t, "Undeclared dependency output", diag.Summary)
-	require.NotNil(t, diag.Range)
-	assert.Equal(t, filepath.Join(result.root, "root.hcl"), diag.Range.Filename)
-	assert.Equal(t, 3, diag.Range.Start.Line)
+	for _, diag := range result.diags {
+		require.NotNil(t, diag.Range)
+
+		lines[diag.Summary+" in "+diag.Range.Filename] = diag.Range.Start.Line
+	}
+
+	assert.Equal(t, map[string]int{
+		"Undeclared dependency output in " + filepath.Join(result.root, "root.hcl"):                          3,
+		"Undeclared mock output in " + filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath): 6,
+	}, lines)
 }
 
 // TestRunValidateOutputsContractsSkipsDependencyBlocksTheAutoincludeReplaces checks only the autoinclude block.
@@ -1955,6 +2438,322 @@ dependency "db" {
 	}
 }
 
+func TestRunValidateOutputsContractsSkipsMockOutputsOfIncludeBlocksThatDoNotMerge(t *testing.T) {
+	t.Parallel()
+
+	const rootConfig = `
+dependency "vpc" {
+  config_path = "${get_terragrunt_dir()}/../vpc"
+
+  mock_outputs = {
+    legacy_id = "root-mock"
+  }
+}
+`
+
+	const undeclaredMock = `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    legacy_id = "app-mock"
+  }
+}
+`
+
+	const rootInclude = `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`
+
+	const envInclude = `
+include "env" {
+  path = find_in_parent_folders("env.hcl")
+}
+`
+
+	const envConfig = `
+dependency "vpc" {
+  config_path = "${get_terragrunt_dir()}/../vpc"
+
+  mock_outputs = {
+    legacy_id = "env-mock"
+  }
+}
+`
+
+	const noMergeInclude = `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+  expose         = true
+}
+`
+
+	const inputs = `
+inputs = {
+  vpc_id = dependency.vpc.outputs.vpc_id
+}
+`
+
+	const netConfig = `
+dependency "net" {
+  config_path = "${get_terragrunt_dir()}/../vpc"
+
+  mock_outputs = {
+    legacy_id = "net-mock"
+  }
+}
+`
+
+	const jsonUnit = `{
+  "include": {
+    "root": {"path": "${find_in_parent_folders(\"root.hcl\")}"%s},
+    "net": {"path": "${find_in_parent_folders(\"net.hcl\")}"}
+  },
+  "dependency": {
+    "vpc": {
+      "config_path": "../vpc",
+      "mock_outputs": {"legacy_id": "app-mock"}
+    }
+  }
+}`
+
+	const jsonUnitPath = "app/" + config.DefaultTerragruntJSONConfigPath
+
+	const netInclude = `
+include "net" {
+  path = find_in_parent_folders("net.hcl")
+}
+`
+
+	const expandedVPC = `
+dependency "vpc" {
+  expansion {
+    for_each = toset(%s)
+  }
+
+  config_path = "%s"
+
+  mock_outputs = %s
+}
+`
+
+	const parentVPCPath = "${get_terragrunt_dir()}/../vpc"
+
+	testCases := []struct {
+		files        map[string]string
+		name         string
+		expectedFile string
+		expectedLine int
+	}{
+		{
+			name: "a block of a shallow include that the autoinclude replaces",
+			files: map[string]string{
+				"app/terragrunt.hcl":             rootInclude + inputs,
+				"app/terragrunt.autoinclude.hcl": undeclaredMock,
+			},
+			expectedFile: filepath.Join("app", config.DefaultAutoIncludeFile),
+			expectedLine: 6,
+		},
+		{
+			name: "a block of an exposed include that does not merge",
+			files: map[string]string{
+				"app/terragrunt.hcl": noMergeInclude + undeclaredMock + inputs,
+			},
+			expectedFile: filepath.Join("app", config.DefaultTerragruntConfigPath),
+			expectedLine: 12,
+		},
+		{
+			name: "an expanded block of an exposed include that does not merge",
+			files: map[string]string{
+				"root.hcl": `
+dependency "vpc" {
+  expansion {
+    for_each = toset(["a"])
+  }
+
+  config_path = "${get_terragrunt_dir()}/../vpc"
+
+  mock_outputs = {
+    legacy_id = "root-mock"
+  }
+}
+`,
+				"app/terragrunt.hcl": noMergeInclude + `
+dependency "vpc" {
+  expansion {
+    for_each = toset(["a"])
+  }
+
+  config_path = "../vpc"
+
+  mock_outputs = {
+    legacy_id = "app-mock"
+  }
+}
+`,
+			},
+			expectedFile: filepath.Join("app", config.DefaultTerragruntConfigPath),
+			expectedLine: 16,
+		},
+		{
+			name: "a block of a file that a shallow include and an exposed include that does not merge share",
+			files: map[string]string{
+				"root.hcl": envConfig,
+				"app/terragrunt.hcl": noMergeInclude + `
+include "shared" {
+  path = find_in_parent_folders("root.hcl")
+}
+` + inputs,
+			},
+			expectedFile: "root.hcl",
+			expectedLine: 6,
+		},
+		{
+			name: "a block of a shallow include of a JSON unit that the unit replaces",
+			files: map[string]string{
+				"net.hcl":    netConfig,
+				jsonUnitPath: strings.Replace(jsonUnit, "%s", "", 1),
+			},
+			expectedFile: "net.hcl",
+			expectedLine: 6,
+		},
+		{
+			name: "a block of an exposed include of a JSON unit that does not merge",
+			files: map[string]string{
+				"net.hcl":    netConfig,
+				jsonUnitPath: strings.Replace(jsonUnit, "%s", `, "merge_strategy": "no_merge", "expose": true`, 1),
+			},
+			expectedFile: "net.hcl",
+			expectedLine: 6,
+		},
+		{
+			name: "an expanded block of a shallow include that a block with mocks from locals replaces",
+			files: map[string]string{
+				"net.hcl":  netConfig,
+				"root.hcl": fmt.Sprintf(expandedVPC, `["a"]`, parentVPCPath, `{ legacy_id = "root-mock" }`),
+				"app/terragrunt.hcl": rootInclude + netInclude + fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", "local.mocks") + `
+locals {
+  mocks = { legacy_id = "app-mock" }
+}
+`,
+			},
+			expectedFile: "net.hcl",
+			expectedLine: 6,
+		},
+		{
+			name: "an expanded block of a shallow include with an element that no block replaces",
+			files: map[string]string{
+				"root.hcl": fmt.Sprintf(expandedVPC, `["a", "b"]`, parentVPCPath, `{ legacy_id = "root-mock" }`),
+				"app/terragrunt.hcl": rootInclude +
+					fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ subnet_ids = ["subnet-ok"] }`),
+			},
+			expectedFile: "root.hcl",
+			expectedLine: 9,
+		},
+		{
+			name: "an expanded block of the unit that the autoinclude replaces",
+			files: map[string]string{
+				"app/terragrunt.hcl":             fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ legacy_id = "app-mock" }`),
+				"app/terragrunt.autoinclude.hcl": fmt.Sprintf(expandedVPC, `["a"]`, "../vpc", `{ legacy_id = "auto-mock" }`),
+			},
+			expectedFile: filepath.Join("app", config.DefaultAutoIncludeFile),
+			expectedLine: 9,
+		},
+		{
+			name: "a block of the unit that an include of the autoinclude replaces",
+			files: map[string]string{
+				"env.hcl":                        envConfig,
+				"app/terragrunt.hcl":             undeclaredMock + inputs,
+				"app/terragrunt.autoinclude.hcl": envInclude,
+			},
+			expectedFile: "env.hcl",
+			expectedLine: 6,
+		},
+		{
+			name: "a block of a shallow include that an include of the autoinclude replaces",
+			files: map[string]string{
+				"env.hcl":                        envConfig,
+				"app/terragrunt.hcl":             rootInclude + inputs,
+				"app/terragrunt.autoinclude.hcl": envInclude,
+			},
+			expectedFile: "env.hcl",
+			expectedLine: 6,
+		},
+		{
+			name: "a block of a deep include that the autoinclude replaces",
+			files: map[string]string{
+				"app/terragrunt.hcl": `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+` + inputs,
+				"app/terragrunt.autoinclude.hcl": undeclaredMock,
+			},
+			expectedFile: filepath.Join("app", config.DefaultAutoIncludeFile),
+			expectedLine: 6,
+		},
+		{
+			name: "a block of the unit that a no_merge include of the autoinclude does not replace",
+			files: map[string]string{
+				"app/terragrunt.hcl": undeclaredMock + inputs,
+				"app/terragrunt.autoinclude.hcl": `
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "no_merge"
+}
+`,
+			},
+			expectedFile: filepath.Join("app", config.DefaultTerragruntConfigPath),
+			expectedLine: 6,
+		},
+		{
+			name: "a block of a shallow include that a later shallow include replaces",
+			files: map[string]string{
+				"env.hcl":            envConfig,
+				"app/terragrunt.hcl": rootInclude + envInclude + inputs,
+			},
+			expectedFile: "env.hcl",
+			expectedLine: 6,
+		},
+		{
+			name: "a block of an include of the autoinclude that the autoinclude replaces",
+			files: map[string]string{
+				"app/terragrunt.hcl":             inputs,
+				"app/terragrunt.autoinclude.hcl": rootInclude + undeclaredMock,
+			},
+			expectedFile: filepath.Join("app", config.DefaultAutoIncludeFile),
+			expectedLine: 10,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			overrides := map[string]string{"root.hcl": rootConfig}
+			maps.Copy(overrides, tc.files)
+
+			files := withFiles(outputsContractFiles, overrides)
+			if _, ok := files[jsonUnitPath]; ok {
+				delete(files, "app/terragrunt.hcl")
+			}
+
+			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+			require.Error(t, result.err)
+			require.Len(t, result.diags, 1)
+			require.NotNil(t, result.diags[0].Range)
+			assert.Equal(t, "Undeclared mock output", result.diags[0].Summary)
+			assert.Equal(t, filepath.Join(result.root, tc.expectedFile), result.diags[0].Range.Filename)
+			assert.Equal(t, tc.expectedLine, result.diags[0].Range.Start.Line)
+		})
+	}
+}
+
 // TestRunValidateChecksOutputsContractsOnlyWithTheFlag expects no contract diagnostic until --outputs asks for one.
 func TestRunValidateChecksOutputsContractsOnlyWithTheFlag(t *testing.T) {
 	t.Parallel()
@@ -2025,6 +2824,30 @@ func TestRunValidateOutputsContractsNamesAnEmptyOutputsBlock(t *testing.T) {
 	require.Error(t, result.err)
 	require.Len(t, result.diags, 1)
 	require.Equal(t, "Undeclared dependency output", result.diags[0].Summary)
+	require.Contains(t, result.diags[0].Detail, "Declared outputs: none.")
+}
+
+func TestRunValidateOutputsContractsNamesAnEmptyOutputsBlockForAMock(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(outputsContractFiles, map[string]string{
+		"vpc/terragrunt.hcl": "outputs {}\n",
+		"app/terragrunt.hcl": `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id = "app-mock"
+  }
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+
+	require.Error(t, result.err)
+	require.Len(t, result.diags, 1)
+	require.Equal(t, "Undeclared mock output", result.diags[0].Summary)
 	require.Contains(t, result.diags[0].Detail, "Declared outputs: none.")
 }
 
@@ -2379,6 +3202,102 @@ include "z" {
 			require.Equal(t, 7, subjects[0].Start.Line)
 		})
 	}
+}
+
+func TestRunValidateInputsAndOutputsChecksMockOutputsOfAnExpandedDependencyAfterABareInclude(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(expandedContractFiles, map[string]string{
+		"root.hcl": "",
+		"app/terragrunt.hcl": `
+include {
+  path = find_in_parent_folders("root.hcl")
+}
+
+dependency "dep" {
+  expansion {
+    for_each = toset(["a", "b"])
+  }
+
+  config_path = "../${each.key}"
+
+  mock_outputs = {
+    a_id = "mock"
+  }
+}
+
+inputs = {
+  id = "app"
+}
+`,
+	})
+
+	result := runValidate(t, &validateRun{
+		files:       files,
+		experiments: []string{experiment.OutputsBlock},
+		inputs:      true,
+		outputs:     true,
+	})
+
+	require.Error(t, result.err)
+
+	var subjects []*hcl.Range
+
+	for _, leaf := range joinedLeaves(result.err) {
+		diag, ok := errors.AsType[*hcl.Diagnostic](leaf)
+		if ok && diag.Summary == "Undeclared mock output" {
+			subjects = append(subjects, diag.Subject)
+		}
+	}
+
+	require.Len(t, subjects, 1)
+	require.Equal(t, filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath), subjects[0].Filename)
+	require.Equal(t, 14, subjects[0].Start.Line)
+}
+
+func TestRunValidateInputsAndOutputsChecksMockOutputsOfAJSONUnitWithABareInclude(t *testing.T) {
+	t.Parallel()
+
+	files := withFiles(outputsContractFiles, map[string]string{
+		"root.hcl": `
+dependency "vpc" {
+  config_path = "${get_terragrunt_dir()}/../vpc"
+
+  mock_outputs = {
+    nat_id = "nat-mock"
+  }
+}
+`,
+		"app/" + config.DefaultTerragruntJSONConfigPath: `{
+  "include": {
+    "path": "${find_in_parent_folders(\"root.hcl\")}"
+  },
+  "inputs": {"vpc_id": "app"}
+}`,
+	})
+	delete(files, "app/terragrunt.hcl")
+
+	result := runValidate(t, &validateRun{
+		files:       files,
+		experiments: []string{experiment.OutputsBlock},
+		inputs:      true,
+		outputs:     true,
+	})
+
+	require.Error(t, result.err)
+
+	var subjects []*hcl.Range
+
+	for _, leaf := range joinedLeaves(result.err) {
+		diag, ok := errors.AsType[*hcl.Diagnostic](leaf)
+		if ok && diag.Summary == "Undeclared mock output" {
+			subjects = append(subjects, diag.Subject)
+		}
+	}
+
+	require.Len(t, subjects, 1)
+	require.Equal(t, filepath.Join(result.root, "root.hcl"), subjects[0].Filename)
+	require.Equal(t, 6, subjects[0].Start.Line)
 }
 
 // TestRunOutputsFlagRequiresExperiment expects --outputs to fail while the outputs-block experiment is off.

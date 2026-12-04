@@ -80,7 +80,6 @@ var extractions = []extraction{
 		// bypass the Terragrunt venv or logger.
 		inPatch: []string{
 			"abspath",
-			"base64decode",
 			"file",
 			"filebase64",
 			"filebase64sha256",
@@ -145,6 +144,20 @@ var patches = []patch{
 		old:  "\t\"log\"\n",
 		with: "",
 	},
+	{
+		// Terragrunt calls base64decode from the base function table, which has
+		// no logger. The error it returns already says the result is not UTF-8.
+		path: "internal/lang/funcs/encoding.go",
+		old: "\t\t\tlog.Printf(\"[DEBUG] the result of decoding the provided string is not valid UTF-8: %s\", " +
+			"redactIfSensitiveOrEphemeral(sDec, strMarks))\n",
+		with: "",
+	},
+	{
+		// The line above was the only use of log in this file.
+		path: "internal/lang/funcs/encoding.go",
+		old:  "\t\"log\"\n",
+		with: "",
+	},
 }
 
 // replaced names the declarations of upstream package funcs that only the
@@ -155,8 +168,6 @@ var replaced = deadCode{
 	dir: "internal/lang/funcs",
 	decls: []string{
 		"AbsPathFunc",
-		"Base64Decode",
-		"Base64DecodeFunc",
 		"File",
 		"FileBase64",
 		"FileExists",

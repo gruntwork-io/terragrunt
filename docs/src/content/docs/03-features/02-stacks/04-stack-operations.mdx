@@ -8,6 +8,8 @@ sidebar:
 
 import FileTree from '@components/vendored/starlight/FileTree.astro';
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 
 ## Passing outputs between units
 
@@ -80,7 +82,17 @@ If any of the units failed to deploy, then Terragrunt will not attempt to deploy
 
 ### Unapplied dependency and mock outputs
 
+<Before version="v1.3.0">
+
 Terragrunt will return an error if the unit referenced in a `dependency` block has not been applied yet. This is because you cannot actually fetch outputs out of an unapplied unit, even if there are no resources being created in the unit.
+
+</Before>
+
+<Since version="v1.3.0">
+
+When the unit referenced in a `dependency` block has not been applied yet, `dependency.<name>.outputs` is an empty object, because you cannot actually fetch outputs out of an unapplied unit. Terragrunt returns an error when the configuration references one of those outputs, e.g. `dependency.vpc.outputs.vpc_id`.
+
+</Since>
 
 This is most problematic when running commands that do not modify state (e.g `run --all plan` and `run --all validate`) on a completely new setup where no infrastructure has been deployed. You won't be able to `plan` or `validate` a unit if you can't determine the `inputs`. If the unit depends on the outputs of another unit that hasn't been applied yet, you won't be able to compute the `inputs` unless the dependencies are all applied.
 

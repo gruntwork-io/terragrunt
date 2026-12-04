@@ -31,12 +31,25 @@ func FuzzDecodeResolve(f *testing.F) {
   value "a" {}
 }`,
 		`values { value "a" { default = local.x } }`,
+		`values {
+  value "a" {
+    type     = string
+    nullable = true
+
+    validation {
+      condition     = length(values.a) > 1
+      error_message = "Too short: ${values.a}."
+    }
+  }
+}`,
 	}
 
 	supplies := []string{
 		`null`,
 		`{}`,
 		`{ a = {} }`,
+		`{ a = "x" }`,
+		`{ a = null }`,
 		`{ a = { n = null } }`,
 		`{ t = ["x"] }`,
 		`{ m = { k = ["nope"] } }`,

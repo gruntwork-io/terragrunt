@@ -16,6 +16,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
@@ -53,7 +54,6 @@ type valuesGeneration struct {
 	files              map[string]string
 	sourceMap          map[string]string
 	diagnosticsHandler func(*hcl.File, hcl.Diagnostics) (hcl.Diagnostics, error)
-	workers            int
 	experiment         valuesExperiment
 }
 
@@ -531,7 +531,6 @@ unit "app_%d" {
 
 			return diags, nil
 		},
-		workers:    8,
 		experiment: valuesExperimentOn,
 	}.run(t)
 	require.Error(t, err)
@@ -673,7 +672,7 @@ func (g valuesGeneration) generate(t *testing.T, reportTryDefault func(config.Tr
 		pctx = pctx.WithParserSettings(settings)
 	}
 
-	pool := worker.NewWorkerPool(max(1, g.workers))
+	pool := worker.NewWorkerPool(options.DefaultParallelism)
 	pool.Start()
 
 	defer pool.Stop()

@@ -493,21 +493,9 @@ func translateIgnoreBlocks(blocks []*IgnoreBlock) []*runcfg.IgnoreBlock {
 	return result
 }
 
-// translateRequiredOutputs returns the sorted names of the declared outputs that are not nullable.
+// translateRequiredOutputs returns the sorted names of the declared outputs.
 func translateRequiredOutputs(outputs *OutputsConfig) []string {
-	if outputs == nil {
-		return nil
-	}
-
-	names := make([]string, 0, len(outputs.Outputs))
-
-	for _, output := range outputs.Outputs {
-		if output.Nullable != nil && *output.Nullable {
-			continue
-		}
-
-		names = append(names, output.Name)
-	}
+	names := outputs.Names()
 
 	slices.Sort(names)
 

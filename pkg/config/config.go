@@ -760,18 +760,8 @@ func outputsBlock(outputs *OutputsConfig) *hclwrite.Block {
 	block := hclwrite.NewBlock(MetadataOutputs, nil)
 	body := block.Body()
 
-	if strategy := outputs.MockStrategy; strategy != nil {
-		strategyBlock := hclwrite.NewBlock(MetadataMockStrategy, nil)
-
-		if strategy.AllowedCommands != nil {
-			strategyBlock.Body().SetAttributeValue("allowed_commands", stringListVal(*strategy.AllowedCommands))
-		}
-
-		if strategy.MergeWithState != nil {
-			strategyBlock.Body().SetAttributeValue("merge_with_state", cty.StringVal(string(*strategy.MergeWithState)))
-		}
-
-		body.AppendBlock(strategyBlock)
+	if outputs.MockStrategy != nil {
+		body.AppendBlock(mockStrategyBlock(outputs.MockStrategy))
 	}
 
 	for _, output := range outputs.Outputs {
@@ -782,11 +772,26 @@ func outputsBlock(outputs *OutputsConfig) *hclwrite.Block {
 			outputBlock.Body().SetAttributeRaw("mock_value", hclhelper.TokensForValue(mockValue))
 		}
 
-		if output.Nullable != nil {
-			outputBlock.Body().SetAttributeValue("nullable", cty.BoolVal(*output.Nullable))
+		if output.MockStrategy != nil {
+			outputBlock.Body().AppendBlock(mockStrategyBlock(output.MockStrategy))
 		}
 
 		body.AppendBlock(outputBlock)
+	}
+
+	return block
+}
+
+// mockStrategyBlock renders a mock_strategy block.
+func mockStrategyBlock(strategy *OutputsMockStrategy) *hclwrite.Block {
+	block := hclwrite.NewBlock(MetadataMockStrategy, nil)
+
+	if strategy.AllowedCommands != nil {
+		block.Body().SetAttributeValue("allowed_commands", stringListVal(*strategy.AllowedCommands))
+	}
+
+	if strategy.MergeWithState != nil {
+		block.Body().SetAttributeValue("merge_with_state", cty.StringVal(string(*strategy.MergeWithState)))
 	}
 
 	return block

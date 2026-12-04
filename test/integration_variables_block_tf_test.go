@@ -266,7 +266,7 @@ func TestTFVariablesBlockRunsInPlace(t *testing.T) {
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureVariablesBlock)
 	unitPath := filepath.Join(tmpEnvPath, testFixtureVariablesBlock, "in-place")
 
-	flags := " --non-interactive --experiment variables-block --experiment no-dot-terragrunt-cache --working-dir " +
+	flags := " --non-interactive --experiment variables-block --working-dir " +
 		unitPath
 
 	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve"+flags)

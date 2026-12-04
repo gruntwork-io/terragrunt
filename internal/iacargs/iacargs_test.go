@@ -799,6 +799,39 @@ func TestHasDestroyFlag(t *testing.T) {
 	}
 }
 
+func TestHasBoolFlag(t *testing.T) {
+	t.Parallel()
+
+	const name = "-detailed-exitcode"
+
+	tests := []struct {
+		name     string
+		args     []string
+		expected bool
+	}{
+		{name: "no args", args: nil, expected: false},
+		{name: "-detailed-exitcode", args: []string{"-input=false", "-detailed-exitcode"}, expected: true},
+		{name: "--detailed-exitcode", args: []string{"--detailed-exitcode"}, expected: true},
+		{name: "-detailed-exitcode=true", args: []string{"-detailed-exitcode=true"}, expected: true},
+		{name: "--detailed-exitcode=1", args: []string{"--detailed-exitcode=1"}, expected: true},
+		{name: "-detailed-exitcode=false", args: []string{"-detailed-exitcode=false"}, expected: false},
+		{name: "last value is false", args: []string{"-detailed-exitcode", "-detailed-exitcode=0"}, expected: false},
+		{name: "last value is true", args: []string{"-detailed-exitcode=f", "-detailed-exitcode=t"}, expected: true},
+		{name: "value is not a boolean", args: []string{"-detailed-exitcode=yes"}, expected: false},
+		{name: "longer flag name", args: []string{"-detailed-exitcode-x"}, expected: false},
+		{name: "other flag", args: []string{"-destroy"}, expected: false},
+		{name: "three dashes", args: []string{"---detailed-exitcode"}, expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.expected, iacargs.HasBoolFlag(tt.args, name))
+		})
+	}
+}
+
 func TestIsDestroyFlag(t *testing.T) {
 	t.Parallel()
 

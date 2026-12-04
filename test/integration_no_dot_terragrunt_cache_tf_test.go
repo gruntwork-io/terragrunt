@@ -21,7 +21,7 @@ const (
 	testFixtureNoDotTerragruntCacheGenerate   = "fixtures/no-dot-terragrunt-cache/generate"
 	testFixtureNoDotTerragruntCacheWorkingDir = "fixtures/no-dot-terragrunt-cache/working-dir"
 
-	noDotTerragruntCacheFlags = " --non-interactive --experiment no-dot-terragrunt-cache --working-dir "
+	noDotTerragruntCacheFlags = " --non-interactive --working-dir "
 )
 
 func TestTFNoDotTerragruntCacheHooksResolveRelativePathsInUnitDir(t *testing.T) {

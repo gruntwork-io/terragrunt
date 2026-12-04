@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/pkg/venv"
 )
 
@@ -48,13 +47,6 @@ var ErrGitFilterRequiresExecAndFSRW = errors.New(
 	"git-range filters check each ref out with git: restart the MCP server with --" +
 		AllowFlagName + "=" + string(venv.CapabilityExec) + " and --" +
 		AllowFlagName + "=" + string(venv.CapabilityFSRW),
-)
-
-// ErrExperimentRequired is returned when the mcp command is run without the
-// mcp-command experiment enabled.
-var ErrExperimentRequired = errors.New(
-	"the '" + CommandName + "' command requires the '" + experiment.MCPCommand + "' experiment to be enabled" +
-		" (set --experiment " + experiment.MCPCommand + " or TG_EXPERIMENT=" + experiment.MCPCommand + ")",
 )
 
 // ErrOutsideRoot is returned when a path a tool-call argument names resolves

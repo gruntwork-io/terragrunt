@@ -38,7 +38,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/pkg/venv"
@@ -96,18 +95,10 @@ func NewCommand(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) *cl
 	cmdOpts := NewOptions(opts)
 
 	return &clihelper.Command{
-		Name: CommandName,
-		Usage: flags.ExperimentUsage(
-			opts.Experiments,
-			experiment.MCPCommand,
-			"Serve Terragrunt operations to AI agents over the Model Context Protocol (stdio).",
-		),
+		Name:  CommandName,
+		Usage: "Serve Terragrunt operations to AI agents over the Model Context Protocol (stdio).",
 		Flags: NewFlags(cmdOpts, nil),
 		Before: func(_ context.Context, _ *clihelper.Context) error {
-			if !opts.Experiments.Evaluate(experiment.MCPCommand) {
-				return clihelper.NewExitError(ErrExperimentRequired, clihelper.ExitCodeGeneralError)
-			}
-
 			granted, err := venv.ParseCapabilities(cmdOpts.Allow, allCapabilities)
 			if err != nil {
 				return clihelper.NewExitError(err, clihelper.ExitCodeGeneralError)

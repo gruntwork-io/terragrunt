@@ -11,7 +11,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cli"
 	tgmcp "github.com/gruntwork-io/terragrunt/internal/cli/commands/mcp"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/pkg/venv"
@@ -44,10 +43,9 @@ func runTerragrunt(t *testing.T, stdin io.Reader, stdout io.Writer, args ...stri
 		RunContext(t.Context(), l, v, slices.Concat([]string{"terragrunt"}, args))
 }
 
-// mcpArgs returns the arguments that run the mcp command with its experiment
-// enabled, followed by args.
+// mcpArgs returns the arguments that run the mcp command, followed by args.
 func mcpArgs(args ...string) []string {
-	return slices.Concat([]string{tgmcp.CommandName, "--experiment", experiment.MCPCommand}, args)
+	return slices.Concat([]string{tgmcp.CommandName}, args)
 }
 
 // TestMCPCommandServesOnStdio pins the command as the binary runs it. Its flags
@@ -109,11 +107,6 @@ func TestMCPCommandRefusesFlagsItCannotHonor(t *testing.T) {
 		name string
 		args []string
 	}{
-		{
-			name: "without the experiment",
-			args: []string{tgmcp.CommandName},
-			want: tgmcp.ErrExperimentRequired,
-		},
 		{
 			name: "apply without exec",
 			args: mcpArgs("--dangerously-allow-apply"),

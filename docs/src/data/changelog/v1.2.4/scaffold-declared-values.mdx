@@ -1,0 +1,26 @@
+---
+version: "v1.2.4"
+category: "experiments-updated"
+---
+
+#### `values-block` — `scaffold` reads the declared values
+
+Scaffolding a unit or stack that declares a [`values` block](/reference/hcl/blocks/values) wrote its `terragrunt.values.hcl` from the `values.<name>` reads in its configuration. A value read outside `try()` came out as `"TODO"`, even when the block gave it a default.
+
+With the [`values-block`](/reference/experiments/active#values-block) experiment enabled, [`scaffold`](/reference/cli/commands/scaffold) and the [Catalog TUI](/features/catalog/tui) now read the block. A value without a default is required. A value with a default is commented out, and Terragrunt applies the default until you uncomment it. Each entry shows its declared description and type, and so does the form:
+
+```hcl
+# === Required ===
+
+# Name of the app.
+# Type: string
+name = "TODO"
+
+# === Optional (declared defaults) ===
+
+# Region to deploy to.
+# Type: string
+# region = "us-east-1"
+```
+
+See [Scaffolding units and stacks](/features/catalog/scaffold#scaffolding-units-and-stacks).

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/view/tui/form"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -90,6 +91,47 @@ func TestPlanFormFieldsForUnit(t *testing.T) {
 	assert.Equal(t, []string{"base_url", "name", "ref", "region"}, fieldNames(fields))
 	assert.True(t, fields[0].Required)
 	assert.False(t, fields[3].Required, "a reference behind try() carries its fallback")
+}
+
+// TestPlanFormFieldsForUnitDeclaringValues covers what the form asks for when
+// the unit declares its values: the declarations, with their types,
+// descriptions, and defaults.
+func TestPlanFormFieldsForUnitDeclaringValues(t *testing.T) {
+	t.Parallel()
+
+	source := writeComponent(t, "units/app", map[string]string{
+		"terragrunt.hcl": declaringUnitConfig,
+	})
+
+	outputDir := helpers.TmpDirWOSymlinks(t)
+
+	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(outputDir, "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	opts.WorkingDir = outputDir
+	opts.NonInteractive = true
+	require.NoError(t, opts.Experiments.EnableExperiment(experiment.ValuesBlock))
+
+	v := venv.OSVenv()
+
+	plan, err := scaffold.Prepare(
+		config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts, source, "",
+	)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { plan.Cleanup(v.FS) })
+
+	fields := plan.FormFields()
+
+	assert.Equal(t, []string{"name", "region"}, fieldNames(fields))
+
+	assert.True(t, fields[0].Required, "a declared value without a default must be filled in")
+	assert.Equal(t, "Name of the app.", fields[0].Description)
+	assert.Equal(t, "string", fields[0].TypeStr)
+	assert.True(t, fields[0].Literal)
+
+	assert.False(t, fields[1].Required, "a declared default makes a value optional, though the unit reads it directly")
+	assert.Equal(t, "us-east-1", fields[1].Initial)
 }
 
 func TestPlanFormFieldsEmptyForAComponentThatAsksForNothing(t *testing.T) {

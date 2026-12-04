@@ -63,93 +63,6 @@ outputs {
 }
 `
 
-const nullableOutputsConfig = `
-outputs {
-  %s
-  output "vpc_id" {
-    mock_value = "vpc-mock"
-  }
-
-  output "nat_id" {
-    nullable   = true
-    mock_value = "nat-mock"
-  }
-}
-`
-
-const nullableInputs = `
-inputs = {
-  vpc_id      = dependency.vpc.outputs.vpc_id
-  nat_id      = dependency.vpc.outputs.nat_id
-  nat_is_null = dependency.vpc.outputs.nat_id == null
-}
-`
-
-const nullableDeclaration = `
-outputs {
-  output "id" {
-    %s
-  }
-}
-`
-
-const nullableReader = `
-locals {
-  declarations = read_terragrunt_config("../declarations.hcl")
-}
-
-inputs = {
-  nullable = try(local.declarations.outputs.output.id.nullable, "unset")
-}
-`
-
-const nullableIncludeReader = `
-include "declarations" {
-  path   = "../declarations.hcl"
-  expose = true
-}
-
-inputs = {
-  nullable = try(include.declarations.outputs.output.id.nullable, "unset")
-}
-`
-
-const nullableWithoutMockConfig = `
-outputs {
-  %s
-  output "vpc_id" {
-    mock_value = "vpc-mock"
-  }
-
-  output "nat_id" {
-    nullable = true
-  }
-}
-`
-
-const nullableOnlyOutputsConfig = `
-outputs {
-  output "nat_id" {
-    nullable = true
-  }
-}
-`
-
-const nullableOnlyOutputsWithMock = `
-outputs {
-  output "nat_id" {
-    nullable   = true
-    mock_value = "nat-mock"
-  }
-}
-`
-
-const natIsNullInput = `
-inputs = {
-  nat_is_null = dependency.vpc.outputs.nat_id == null
-}
-`
-
 const hasSubnetsInputs = `
 inputs = {
   vpc_id      = dependency.vpc.outputs.vpc_id
@@ -815,11 +728,6 @@ func TestDependencyReadsDeclaredOutputs(t *testing.T) {
   "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"}
 }`
 
-	const vpcStateWithNAT = `{
-  "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
-  "nat_id": {"sensitive": false, "type": "string", "value": "nat-real"}
-}`
-
 	const vpcStateWithToken = `{
   "vpc_id": {"sensitive": false, "type": "string", "value": "vpc-real"},
   "token": {"sensitive": false, "type": ["object", {"id": "string"}], "value": {"id": "token-real"}},
@@ -1186,143 +1094,12 @@ inputs = {
 			check:          requireMissingSubnets,
 		},
 		{
-			name:      "a nullable output without a mock value has no mock value",
-			vpcConfig: strings.Replace(nullableWithoutMockConfig, "%s", "", 1),
-			command:   "plan",
-			inputs:    nullableInputs,
-			check:     requireUnsupportedAttribute,
-		},
-		{
-			name: "a nullable output reads a null mock value",
-			vpcConfig: strings.Replace(
-				strings.Replace(nullableWithoutMockConfig, "%s", "", 1),
-				"nullable = true", "nullable   = true\n    mock_value = null", 1,
-			),
-			command: "plan",
-			inputs:  nullableInputs,
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				require.Equal(t, "vpc-mock", cfg.Inputs["vpc_id"])
-				require.Equal(t, true, cfg.Inputs["nat_is_null"])
-			},
-		},
-		{
-			name:       "a nullable output without a mock value stays unknown when outputs are skipped",
-			vpcConfig:  strings.Replace(nullableWithoutMockConfig, "%s", "", 1),
-			command:    "validate",
-			skipOutput: true,
-			inputs: `
-inputs = {
-  vpc_id = dependency.vpc.outputs.vpc_id
-  nat    = try(dependency.vpc.outputs.nat_id == null ? "null" : "set", "absent")
-}
-`,
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				require.Equal(t, "vpc-mock", cfg.Inputs["vpc_id"])
-				require.Contains(t, cfg.Inputs, "nat")
-				require.Empty(t, cfg.Inputs["nat"])
-			},
-		},
-		{
-			name: "a deep_map_only merge keeps the state value of a nullable output without a mock value",
-			vpcConfig: strings.Replace(
-				nullableWithoutMockConfig, "%s", "mock_strategy {\n    merge_with_state = \"deep_map_only\"\n  }\n", 1,
-			),
-			command:  "plan",
-			vpcState: vpcStateWithNAT,
-			inputs:   nullableInputs,
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				require.Equal(t, "nat-real", cfg.Inputs["nat_id"])
-				require.Equal(t, false, cfg.Inputs["nat_is_null"])
-			},
-		},
-		{
-			name:      "every output nullable keeps a state with no outputs an error for apply",
-			vpcConfig: nullableOnlyOutputsConfig,
-			command:   "apply",
-			inputs:    natIsNullInput,
-			check:     requireNoOutputs,
-		},
-		{
-			name:      "every output nullable keeps a state with no outputs an error for plan without mock values",
-			vpcConfig: nullableOnlyOutputsConfig,
-			command:   "plan",
-			inputs:    natIsNullInput,
-			check:     requireNoOutputs,
-		},
-		{
-			name: "a nullable output lets no command outside allowed_commands read a state with no outputs",
-			vpcConfig: strings.Replace(
-				nullableOnlyOutputsConfig,
-				"outputs {",
-				"outputs {\n  mock_strategy {\n    allowed_commands = [\"validate\", \"plan\"]\n  }\n",
-				1,
-			),
-			command: "apply",
-			inputs:  natIsNullInput,
-			check:   requireNoOutputs,
-		},
-		{
-			name:      "every output nullable reads null from a state with other outputs",
-			vpcConfig: nullableOnlyOutputsConfig,
-			command:   "apply",
-			vpcState:  vpcStateWithOnlyUndocumented,
-			inputs:    natIsNullInput,
-			check:     requireNullOnlyNAT,
-		},
-		{
-			name:      "every output nullable reads the mock values from a state with no outputs for plan",
-			vpcConfig: nullableOnlyOutputsWithMock,
-			command:   "plan",
-			inputs:    natIsNullInput,
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				require.Equal(t, false, cfg.Inputs["nat_is_null"])
-			},
-		},
-		{
-			name: "an output that is not nullable keeps a state with no outputs an error for apply",
-			vpcConfig: strings.Replace(
-				nullableOutputsConfig, "%s", "mock_strategy {\n    allowed_commands = [\"plan\"]\n  }\n", 1,
-			),
-			command: "apply",
-			inputs:  nullableInputs,
-			check:   requireNoOutputs,
-		},
-		{
-			name:           "a dependent that skips outputs reads no null for outputs that are all nullable",
-			vpcConfig:      nullableOnlyOutputsConfig,
-			dependencyBody: `skip_outputs = true`,
-			command:        "apply",
-			vpcState:       vpcStateWithOnlyUndocumented,
-			inputs:         natIsNullInput,
-			check:          requireUnsupportedAttribute,
-		},
-		{
 			name:      "render fills no declared output missing from state without a merge",
 			vpcConfig: outputsBlockWithoutStrategy,
 			command:   "render",
 			vpcState:  vpcStateWithOnlyVPC,
 			inputs:    hasSubnetsInputs,
 			check:     requireNoSubnets,
-		},
-		{
-			name:      "render reads null for a nullable output missing from state",
-			vpcConfig: strings.Replace(nullableOutputsConfig, "%s", "", 1),
-			command:   "render",
-			vpcState:  vpcStateWithOnlyVPC,
-			inputs:    nullableInputs,
-			check:     requireNullNAT,
 		},
 		{
 			name:      "render reads no mock value from a shallow merge when allowed_commands omits render",
@@ -1343,19 +1120,6 @@ inputs = {
 			check:    requireNoSubnets,
 		},
 		{
-			name: "render reads null for a nullable output when allowed_commands omits render",
-			vpcConfig: strings.Replace(
-				nullableOutputsConfig,
-				"%s",
-				"mock_strategy {\n    allowed_commands = [\"plan\"]\n    merge_with_state = \"shallow\"\n  }\n",
-				1,
-			),
-			command:  "render",
-			vpcState: vpcStateWithOnlyVPC,
-			inputs:   nullableInputs,
-			check:    requireNullNAT,
-		},
-		{
 			name:      "render fills no declared output missing from state with no_merge set",
 			vpcConfig: withMockStrategy(`merge_with_state = "no_merge"`),
 			command:   "render",
@@ -1373,52 +1137,6 @@ inputs = {
 
 				require.NoError(t, err)
 				require.Equal(t, "vpc-real", cfg.Inputs["vpc_id"])
-			},
-		},
-		{
-			name:      "a nullable output missing from state reads null",
-			vpcConfig: strings.Replace(nullableOutputsConfig, "%s", "", 1),
-			command:   "apply",
-			vpcState:  vpcStateWithOnlyVPC,
-			inputs:    nullableInputs,
-			check:     requireNullNAT,
-		},
-		{
-			name:      "a nullable output missing from state reads null for a command that reads mocks",
-			vpcConfig: strings.Replace(nullableOutputsConfig, "%s", "", 1),
-			command:   "plan",
-			vpcState:  vpcStateWithOnlyVPC,
-			inputs:    nullableInputs,
-			check:     requireNullNAT,
-		},
-		{
-			name:      "a nullable output in the state reads the state value",
-			vpcConfig: strings.Replace(nullableOutputsConfig, "%s", "", 1),
-			command:   "apply",
-			vpcState:  vpcStateWithNAT,
-			inputs:    nullableInputs,
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				require.Equal(t, "nat-real", cfg.Inputs["nat_id"])
-				require.Equal(t, false, cfg.Inputs["nat_is_null"])
-			},
-		},
-		{
-			name: "a merge fills a nullable output missing from state with its mock value",
-			vpcConfig: strings.Replace(
-				nullableOutputsConfig, "%s", "mock_strategy {\n    merge_with_state = \"shallow\"\n  }\n", 1,
-			),
-			command:  "plan",
-			vpcState: vpcStateWithOnlyVPC,
-			inputs:   nullableInputs,
-			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				require.NoError(t, err)
-				require.Equal(t, "nat-mock", cfg.Inputs["nat_id"])
-				require.Equal(t, false, cfg.Inputs["nat_is_null"])
 			},
 		},
 		{
@@ -1854,12 +1572,11 @@ outputs {
 `,
 			command:           "plan",
 			ignoreDiagnostics: true,
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
 				t.Helper()
 
-				var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-				require.ErrorAs(t, err, &noOutputsErr)
+				require.NoError(t, err)
+				assert.Empty(t, cfg.Inputs["vpc_id"])
 			},
 		},
 		{
@@ -2570,79 +2287,6 @@ outputs {
 	assert.Equal(t, cty.ListValEmpty(cty.String), strategy.GetAttr("allowed_commands"))
 }
 
-func TestOutputsBlockRendersNullable(t *testing.T) {
-	t.Parallel()
-
-	cfg := parseOutputsConfig(t, strings.Replace(nullableOutputsConfig, "%s", "", 1), true)
-
-	require.Len(t, cfg.Outputs.Outputs, 2)
-	require.Nil(t, cfg.Outputs.Outputs[0].Nullable)
-	require.Equal(t, new(true), cfg.Outputs.Outputs[1].Nullable)
-	require.Equal(t, new(true), cfg.Outputs.Clone().Outputs[1].Nullable)
-
-	var rendered bytes.Buffer
-
-	_, err := cfg.WriteTo(&rendered)
-	require.NoError(t, err)
-
-	roundTrip := parseOutputsConfig(t, rendered.String(), true)
-	require.Equal(t, cfg.Outputs, roundTrip.Outputs)
-
-	ctyVal, err := config.TerragruntConfigAsCty(cfg)
-	require.NoError(t, err)
-
-	declarations := ctyVal.GetAttr(config.MetadataOutputs).GetAttr(config.MetadataOutput)
-	require.Equal(t, cty.True, declarations.GetAttr("nat_id").GetAttr("nullable"))
-	require.False(t, declarations.GetAttr("vpc_id").Type().HasAttribute("nullable"))
-}
-
-func TestOutputsBlockKeepsNullableAsWritten(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		expected  any
-		name      string
-		attribute string
-	}{
-		{name: "unset", expected: "unset"},
-		{name: "explicit false", attribute: "nullable = false", expected: false},
-		{name: "explicit true", attribute: "nullable = true", expected: true},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			declarations := strings.Replace(nullableDeclaration, "%s", tc.attribute, 1)
-			declared := parseOutputsConfig(t, declarations, true)
-
-			var rendered bytes.Buffer
-
-			_, err := declared.WriteTo(&rendered)
-			require.NoError(t, err)
-			require.Equal(t, declared.Outputs, parseOutputsConfig(t, rendered.String(), true).Outputs)
-
-			root := venvtest.Root("/fixture")
-			fsys := vfs.NewMemMapFS()
-			require.NoError(t, vfs.WriteFile(fsys, filepath.Join(root, "declarations.hcl"), []byte(declarations), 0o644))
-
-			for _, reader := range []string{nullableReader, nullableIncludeReader} {
-				cfgPath := filepath.Join(root, "app", config.DefaultTerragruntConfigPath)
-				require.NoError(t, vfs.WriteFile(fsys, cfgPath, []byte(reader), 0o644))
-
-				ctx, pctx := newTestParsingContext(t, cfgPath)
-				require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
-
-				v := venv.MemVenv().WithFS(fsys)
-
-				cfg, err := new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, cfgPath)
-				require.NoError(t, err)
-				require.Equal(t, tc.expected, cfg.Inputs["nullable"])
-			}
-		})
-	}
-}
-
 // TestOutputsBlockRendersSensitiveMockValue expects a sensitive() mock value rendered plain and marked as a value.
 func TestOutputsBlockRendersSensitiveMockValue(t *testing.T) {
 	t.Parallel()
@@ -2673,7 +2317,7 @@ outputs {
 	assert.True(t, mockValue.IsMarked(), "the value read_terragrunt_config exposes keeps the mark")
 }
 
-func TestOutputsBlockToRunConfigRequiresTheOutputsThatAreNotNullable(t *testing.T) {
+func TestOutputsBlockToRunConfigRequiresEveryDeclaredOutput(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
@@ -2683,31 +2327,23 @@ func TestOutputsBlockToRunConfigRequiresTheOutputsThatAreNotNullable(t *testing.
 	}{
 		{name: "a unit with no outputs block requires no outputs"},
 		{
-			name: "a nullable output is not required",
+			name: "every declared output is required, also one with a mock value",
 			config: `
 outputs {
   output "vpc_id" {}
 
   output "subnet_ids" {
-    nullable = false
+    mock_value = ["subnet-mock"]
   }
 
-  output "nat_id" {
-    nullable = true
-  }
+  output "nat_id" {}
 }
 `,
-			expected: []string{"subnet_ids", "vpc_id"},
+			expected: []string{"nat_id", "subnet_ids", "vpc_id"},
 		},
 		{
-			name: "a block of nullable outputs requires no outputs",
-			config: `
-outputs {
-  output "nat_id" {
-    nullable = true
-  }
-}
-`,
+			name:     "an outputs block without outputs requires no outputs",
+			config:   "outputs {}\n",
 			expected: []string{},
 		},
 	}
@@ -2816,13 +2452,6 @@ func requireNoSubnets(t *testing.T, cfg *config.TerragruntConfig, err error) {
 	require.Equal(t, false, cfg.Inputs["has_subnets"])
 }
 
-// requireUnsupportedAttribute requires that the dependent read an output that the dependency does not have.
-func requireUnsupportedAttribute(t *testing.T, _ *config.TerragruntConfig, err error) {
-	t.Helper()
-
-	requireDiagnostic(t, err, "Unsupported attribute")
-}
-
 // requireMissingSubnets requires a [config.DeclaredOutputMissingError] for subnet_ids.
 func requireMissingSubnets(t *testing.T, _ *config.TerragruntConfig, err error) {
 	t.Helper()
@@ -2833,14 +2462,6 @@ func requireMissingSubnets(t *testing.T, _ *config.TerragruntConfig, err error) 
 	require.Equal(t, "subnet_ids", missingErr.Output)
 }
 
-// requireNullOnlyNAT requires that the dependent read null for nat_id.
-func requireNullOnlyNAT(t *testing.T, cfg *config.TerragruntConfig, err error) {
-	t.Helper()
-
-	require.NoError(t, err)
-	require.Equal(t, true, cfg.Inputs["nat_is_null"])
-}
-
 // requireNoOutputs requires that the dependency resolved to no outputs and no mock values.
 func requireNoOutputs(t *testing.T, _ *config.TerragruntConfig, err error) {
 	t.Helper()
@@ -2848,15 +2469,6 @@ func requireNoOutputs(t *testing.T, _ *config.TerragruntConfig, err error) {
 	var noOutputsErr config.TerragruntOutputTargetNoOutputs
 
 	require.ErrorAs(t, err, &noOutputsErr)
-}
-
-// requireNullNAT requires that the dependent read the state value of vpc_id and null for nat_id.
-func requireNullNAT(t *testing.T, cfg *config.TerragruntConfig, err error) {
-	t.Helper()
-
-	require.NoError(t, err)
-	require.Equal(t, "vpc-real", cfg.Inputs["vpc_id"])
-	require.Equal(t, true, cfg.Inputs["nat_is_null"])
 }
 
 // requireDiagnostic requires that err carries HCL diagnostics, one of which has summary.

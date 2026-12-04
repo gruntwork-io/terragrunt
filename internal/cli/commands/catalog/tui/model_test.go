@@ -28,6 +28,11 @@ func copyFinishedFromNames(
 	required, optional []string,
 	valuesWritten, valuesSkipped bool,
 ) tui.CopyFinishedMsg {
+	req := make([]component.RequiredValue, len(required))
+	for i, name := range required {
+		req[i] = component.RequiredValue{Name: name}
+	}
+
 	opt := make([]component.OptionalValue, len(optional))
 	for i, name := range optional {
 		opt[i] = component.OptionalValue{Name: name}
@@ -36,7 +41,7 @@ func copyFinishedFromNames(
 	return tui.CopyFinishedMsg{
 		Result: component.Result{
 			Dir:           workingDir,
-			References:    component.ValuesReferences{Required: required, Optional: opt},
+			References:    component.ValuesReferences{Required: req, Optional: opt},
 			ValuesWritten: valuesWritten,
 			ValuesSkipped: valuesSkipped,
 		},

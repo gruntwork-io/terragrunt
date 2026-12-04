@@ -61,7 +61,7 @@ attributes:
       }
   - name: mock_outputs_allowed_terraform_commands
     type: list(string)
-    description: The commands that can use `mock_outputs`, e.g. `["validate", "plan"]`. When it's unset, every command can. Any other command fails when the dependency has no outputs, so `apply` can't run with mock values.
+    description: The commands that can use `mock_outputs`, e.g. `["validate", "plan"]`. When it's unset, every command can. Any other command gets no mock values, so `apply` can't run with them.
     example: |
       # terragrunt.hcl
 
@@ -108,6 +108,8 @@ attributes:
 import { Aside } from '@astrojs/starlight/components';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
 import StatefulTabs from '@components/StatefulTabs.astro';
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 
 A `dependency` block reads another unit's outputs:
 
@@ -134,7 +136,17 @@ inputs = {
 
 `app` passes the `vpc_id` output of `vpc` to its module. In a run queue, e.g. `terragrunt run --all -- apply`, `vpc` runs before `app`. To order units without reading outputs, use [`dependencies`](/reference/hcl/blocks/dependencies).
 
+<Before version="v1.3.0">
+
 Before `vpc` is applied, it has no outputs, and `app` fails to read them. Set [`mock_outputs`](/reference/hcl/blocks/dependency#mock_outputs) so `app` can run `plan` first:
+
+</Before>
+
+<Since version="v1.3.0">
+
+Before `vpc` is applied, it has no outputs. `dependency.vpc.outputs` is an empty object, and `app` fails to read `dependency.vpc.outputs.vpc_id`. A unit that reads no output of `vpc` runs. Set [`mock_outputs`](/reference/hcl/blocks/dependency#mock_outputs) so `app` can run `plan` first:
+
+</Since>
 
 ```hcl
 # app/terragrunt.hcl

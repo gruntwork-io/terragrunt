@@ -32,8 +32,7 @@ func TestTFPathVariableModuleIsRunDirectory(t *testing.T) {
 			t.Parallel()
 
 			root := copyPathVariableFixture(t)
-			flags := " --non-interactive --working-dir " + filepath.Join(root, "module", tc.unit) +
-				" --experiment no-dot-terragrunt-cache"
+			flags := " --non-interactive --working-dir " + filepath.Join(root, "module", tc.unit)
 
 			helpers.RunTerragrunt(t, "terragrunt apply -auto-approve"+flags)
 

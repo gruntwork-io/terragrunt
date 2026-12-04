@@ -76,8 +76,10 @@ func StackDirArgs(
 	opts *options.TerragruntOptions,
 ) *inthclparse.StackDirArgs {
 	return &inthclparse.StackDirArgs{
-		FuncsFor: StackFuncFactory(ctx, l, v, s, opts),
-		VarsFor:  StackVarFactory(ctx, l, NewParsingContext(opts)),
+		FuncsFor:        StackFuncFactory(ctx, l, v, s, opts),
+		VarsFor:         StackVarFactory(ctx, l, NewParsingContext(opts)),
+		RootWorkingDir:  opts.RootWorkingDir,
+		LogShowAbsPaths: opts.LogShowAbsPaths,
 	}
 }
 
@@ -116,6 +118,7 @@ func populateFromOpts(pctx *config.ParsingContext, opts *options.TerragruntOptio
 	pctx.BackendBootstrap = opts.BackendBootstrap
 	pctx.CheckDependentUnits = opts.CheckDependentUnits
 	pctx.Telemetry = opts.Telemetry
+	pctx.NoHooks = opts.NoRunHooks
 	pctx.NoStackValidate = opts.NoStackValidate
 	pctx.NoCAS = opts.NoCAS
 	pctx.CASCloneDepth = opts.CASCloneDepth

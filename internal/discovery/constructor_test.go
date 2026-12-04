@@ -242,6 +242,43 @@ func TestWorktreeBoundary(t *testing.T) {
 			expected: "",
 		},
 		{
+			name: "path filter outside the Git boundary",
+			v:    v,
+			opts: discovery.StackGenerateOptions{
+				WorkingDir: repoRoot,
+				Filters:    parseFilters("(./live)...[main...HEAD]", "./other"),
+			},
+			expected: "live",
+		},
+		{
+			name: "reading filter beside a Git boundary",
+			v:    v,
+			opts: discovery.StackGenerateOptions{
+				WorkingDir: repoRoot,
+				Filters:    parseFilters("(./live/staging)...[main...HEAD]", "reading=shared.hcl"),
+			},
+			expected: filepath.Join("live", "staging"),
+		},
+		{
+			name: "boundary of a filter with no Git expression",
+			v:    v,
+			opts: discovery.StackGenerateOptions{
+				WorkingDir: repoRoot,
+				Filters:    parseFilters("(./live/staging)...[main...HEAD]", "(./live/production)...app"),
+			},
+			expected: filepath.Join("live", "staging"),
+		},
+		{
+			name: "path filter beside a flag-bounded dependents filter",
+			v:    v,
+			opts: discovery.StackGenerateOptions{
+				WorkingDir:        repoRoot,
+				DiscoveryBoundary: "./live",
+				Filters:           parseFilters("...[main...HEAD]", "./other"),
+			},
+			expected: "live",
+		},
+		{
 			name: "flag is relative to the Git root for a dependents filter",
 			v:    v,
 			opts: discovery.StackGenerateOptions{

@@ -169,6 +169,54 @@ func TestHCLTemplatesCallFunctionsTheConfigDoesNotCall(t *testing.T) {
 	}
 }
 
+func TestHCLBase64DecodeDecodesInConfigsAndTemplates(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name string
+		hcl  string
+	}{
+		{name: "config", hcl: `locals {
+  data = base64decode("aGk=")
+}`},
+		{name: "template", hcl: `locals {
+  data = templatestring("$${base64decode(\"aGk=\")}", {})
+}`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			l := logger.CreateLogger()
+			v := venv.MemVenv().WithFS(memUnitFS(t, nil))
+			ctx, pctx := newTestParsingContext(t, memConfigPath)
+			ctx = config.WithCaches(ctx)
+
+			out, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, memConfigPath, tc.hcl)
+			require.NoError(t, err)
+			require.NotNil(t, out.Locals)
+			assert.Equal(t, "hi", out.Locals["data"])
+		})
+	}
+}
+
+func TestHCLBase64DecodeRejectsContentsThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+
+	l := logger.CreateLogger()
+	v := venv.MemVenv().WithFS(memUnitFS(t, nil))
+	ctx, pctx := newTestParsingContext(t, memConfigPath)
+	ctx = config.WithCaches(ctx)
+
+	const hcl = `locals {
+  data = base64decode("//4=")
+}`
+
+	_, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, memConfigPath, hcl)
+	require.Error(t, err)
+}
+
 // TestHCLUnknownFunctionSuggestsAFunctionOfAnyContext pins that a call to an unknown function suggests the closest
 // function whether a parse binds it, every parse shares it, or OpenTofu defines it.
 func TestHCLUnknownFunctionSuggestsAFunctionOfAnyContext(t *testing.T) {

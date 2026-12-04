@@ -485,6 +485,20 @@ How the sandbox is built, and how much it covers, differ by platform:
   </TabItem>
 </Tabs>
 
+#### Offline cache tests
+
+The tests behind the `offlinecache` build tag check the [`offline-cas`](/reference/experiments/active#offline-cas)
+experiment with no network at all, loopback included. Each test serves its sources on loopback, fills the CAS store
+from them, then runs Terragrunt in a child process under `sandbox-exec.sh --no-network`.
+
+```bash
+./.github/scripts/ci/offline-cache-test.sh
+```
+
+The suite needs the sandbox described above, set up the same way. `TestOfflineCacheSandboxBlocksNetwork` fails when a
+child can still reach loopback, so a green run means the sandbox held. The suite does not build on Windows, which has
+no sandbox wrapper.
+
 #### Benchmark tests
 
 Benchmark tests are run with the `-bench` flag to the `go test` command. They are used to measure the performance of

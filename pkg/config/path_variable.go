@@ -316,12 +316,7 @@ func unitModuleDir(ctx context.Context, l log.Logger, v *venv.Venv, s *Store, pc
 		return "", err
 	}
 
-	inPlace, err := runcfg.ShouldSkipCache(
-		unitPctx.Experiments.Evaluate(experiment.NoDotTerragruntCache),
-		unitPctx.Source,
-		unitPctx.TerragruntConfigPath,
-		cfg.ToRunConfig(l, v.FS),
-	)
+	inPlace, err := runcfg.ShouldSkipCache(unitPctx.Source, cfg.ToRunConfig(l, v.FS))
 	if err != nil {
 		l.Debugf("Resolving path.download of %s in the cache directory: %v", unitPctx.TerragruntConfigPath, err)
 	}

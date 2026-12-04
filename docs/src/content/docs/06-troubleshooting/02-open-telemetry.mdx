@@ -7,6 +7,7 @@ sidebar:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
 
 Terragrunt can be configured to emit telemetry in [OpenTelemetry](https://opentelemetry.io/) format in the form of traces, metrics, and logs.
 
@@ -44,9 +45,13 @@ Metrics configuration:
 
 Logs configuration:
 
+<Before version="v1.3.0">
+
 <Aside type="tip" title="Experimental">
 The logs signal is gated behind the [`otel-logs`](/reference/experiments/active#otel-logs) experiment. Enable it with `--experiment otel-logs` (or `TG_EXPERIMENT=otel-logs`); otherwise the logs exporter stays inert regardless of `TG_TELEMETRY_LOGS_EXPORTER`.
 </Aside>
+
+</Before>
 
 - `TG_TELEMETRY_LOGS_EXPORTER` - logs exporter type to be used. Currently supported values are:
   - `none` - no log exporting, default value.
@@ -150,7 +155,6 @@ This example runs an OpenTelemetry collector that receives Terragrunt's traces, 
   export TG_TELEMETRY_METRIC_EXPORTER_INSECURE_ENDPOINT=true
   export TG_TELEMETRY_LOGS_EXPORTER=otlpHttp
   export TG_TELEMETRY_LOGS_EXPORTER_INSECURE_ENDPOINT=true
-  export TG_EXPERIMENT=otel-logs
   export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
   ```
 

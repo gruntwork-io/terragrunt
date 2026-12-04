@@ -21,7 +21,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
 	"github.com/gruntwork-io/terragrunt/internal/codegen"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
@@ -178,12 +177,7 @@ func Run(
 		return err
 	}
 
-	skipCache, err := runcfg.ShouldSkipCache(
-		opts.Experiments.Evaluate(experiment.NoDotTerragruntCache),
-		opts.Source,
-		opts.TerragruntConfigPath,
-		cfg,
-	)
+	skipCache, err := runcfg.ShouldSkipCache(opts.Source, cfg)
 	if err != nil {
 		return err
 	}

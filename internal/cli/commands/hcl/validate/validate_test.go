@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/hcl/validate"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -325,7 +326,9 @@ func TestRunValidateInputsDoesNotLeakEnvBetweenUnits(t *testing.T) {
 
 	opts.AuthProviderCmd = "fake-auth-provider"
 
-	err = validate.RunValidateInputs(config.WithCaches(t.Context()), l, v, new(config.Store), opts)
+	ctx := externalcmd.ContextWithResponseCache(config.WithCaches(t.Context()))
+
+	err = validate.RunValidateInputs(ctx, l, v, new(config.Store), opts)
 	require.Error(
 		t,
 		err,

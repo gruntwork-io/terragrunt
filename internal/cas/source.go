@@ -119,7 +119,7 @@ const (
 // SourceRequest is the input to CAS.FetchSource.
 type SourceRequest struct {
 	// Resolver probes the source for a cache key. Nil means always
-	// download and hash.
+	// download and hash, which [WithOffline] refuses.
 	Resolver SourceResolver
 	// Fetch ingests the source. Required.
 	Fetch SourceFetcher
@@ -366,7 +366,8 @@ func (c *CAS) IngestDirectory(
 // returned rather than absorbed: an offline miss, because the fallback
 // fetch would contact the network the user forbade, and a caller whose
 // context has ended, because the fallback would start work nobody is
-// waiting for.
+// waiting for. Offline, a source with no resolver fails with
+// [OfflineUnrecordableError], since only a fetch can learn its key.
 func (c *CAS) probeSource(
 	ctx context.Context,
 	l log.Logger,
@@ -374,6 +375,10 @@ func (c *CAS) probeSource(
 	src SourceRequest,
 ) (string, error) {
 	if src.Resolver == nil {
+		if c.probeMode == ProbeModeOffline {
+			return "", &OfflineUnrecordableError{Source: src.URL}
+		}
+
 		return "", nil
 	}
 

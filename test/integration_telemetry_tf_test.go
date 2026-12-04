@@ -176,7 +176,7 @@ func TestTFTelemetryLogsCorrelateWithSpans(t *testing.T) {
 			stdout, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
 				t,
 				v,
-				"terragrunt "+tt.args+" --non-interactive --experiment otel-logs -no-color --working-dir "+workingDir,
+				"terragrunt "+tt.args+" --non-interactive -no-color --working-dir "+workingDir,
 			)
 			require.Error(t, err)
 
@@ -246,7 +246,7 @@ func TestTFTelemetryLogsLinkToUnitSpans(t *testing.T) {
 	stdout, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
 		t,
 		v,
-		"terragrunt run --all apply --non-interactive --experiment otel-logs -no-color --working-dir "+workingDir,
+		"terragrunt run --all apply --non-interactive -no-color --working-dir "+workingDir,
 	)
 	require.NoError(t, err)
 

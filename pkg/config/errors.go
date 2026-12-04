@@ -652,8 +652,8 @@ func (err TerragruntOutputListEncodingError) Error() string {
 	)
 }
 
-// TerragruntOutputTargetNoOutputs reports a dependency that returned no outputs when no mock outputs may
-// stand in for them. Its message suggests `mock_outputs` and the `dependencies` block.
+// TerragruntOutputTargetNoOutputs reports a reference to an output of a dependency that returned no outputs
+// when no mock outputs may stand in for them. Its message suggests `mock_outputs`.
 type TerragruntOutputTargetNoOutputs struct {
 	targetName    string
 	targetPath    string
@@ -684,9 +684,6 @@ dependency "` + err.targetName + `" {
 
 For more info, see:
 https://docs.terragrunt.com/features/stacks/#unapplied-dependency-and-mock-outputs
-
-If you do not require outputs from your dependency, consider using the dependencies block instead:
-https://docs.terragrunt.com/reference/config-blocks-and-attributes/#dependencies
 `
 
 	return fmt.Sprintf(
@@ -899,6 +896,23 @@ func (err Base64GzipCompatRequiresExperimentError) Error() string {
 	)
 }
 
+// SlashFnsRequiresExperimentError is returned when a config calls to_slash or from_slash while their experiment is
+// disabled.
+type SlashFnsRequiresExperimentError struct {
+	Func       string
+	ConfigPath string
+}
+
+func (err SlashFnsRequiresExperimentError) Error() string {
+	return fmt.Sprintf(
+		"%s in %s requires the '%s' experiment; enable it with --experiment %s",
+		err.Func,
+		err.ConfigPath,
+		experiment.SlashFns,
+		experiment.SlashFns,
+	)
+}
+
 // VersionAttributeNonRegistrySourceError is returned when the terraform block sets the
 // version attribute but its source is not a tfr:// registry URL, where a version
 // constraint has no meaning.
@@ -1096,6 +1110,7 @@ func (err DuplicateOutputDeclarationError) Error() string {
 type InvalidOutputsMergeStrategyError struct {
 	ConfigPath string
 	Strategy   string
+	Output     string
 }
 
 func (err InvalidOutputsMergeStrategyError) Error() string {
@@ -1104,9 +1119,15 @@ func (err InvalidOutputsMergeStrategyError) Error() string {
 		valid = append(valid, string(strategy))
 	}
 
+	block := "the outputs block"
+	if err.Output != "" {
+		block = fmt.Sprintf("output %q of the outputs block", err.Output)
+	}
+
 	return fmt.Sprintf(
-		"merge_with_state %q in the outputs block of %s is unknown. Valid values are: %s.",
+		"merge_with_state %q in %s of %s is unknown. Valid values are: %s.",
 		err.Strategy,
+		block,
 		err.ConfigPath,
 		strings.Join(valid, ", "),
 	)
@@ -1123,7 +1144,7 @@ func (err DeclaredOutputMissingError) Error() string {
 		"%s declares output %q in its outputs block, but its state has no output %q. "+
 			"Apply %s after adding the output to its module, remove the declaration, "+
 			"or set merge_with_state = \"shallow\" in its mock_strategy block, with the command in allowed_commands, "+
-			"to fill it from mock_value. Set nullable = true on the output if its value can be null.",
+			"to fill it from mock_value.",
 		err.TargetConfig,
 		err.Output,
 		err.Output,

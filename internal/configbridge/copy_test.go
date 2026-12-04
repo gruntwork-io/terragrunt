@@ -70,6 +70,7 @@ func TestNewParsingContextCopiesEveryOption(t *testing.T) {
 	assert.True(t, pctx.BackendBootstrap)
 	assert.True(t, pctx.CheckDependentUnits)
 	assert.Same(t, opts.Telemetry, pctx.Telemetry)
+	assert.True(t, pctx.NoHooks)
 	assert.True(t, pctx.NoStackValidate)
 	assert.True(t, pctx.NoCAS)
 	assert.Equal(t, opts.CASCloneDepth, pctx.CASCloneDepth)
@@ -112,7 +113,6 @@ func TestNewRunOptionsCopiesEveryOption(t *testing.T) {
 	opts.FailIfBucketCreationRequired = true
 	opts.DisableBucketUpdate = true
 	opts.SourceUpdate = true
-	opts.NoRunHooks = true
 	opts.Errors = &errorconfig.Config{
 		Retry: []*errorconfig.RetryConfig{
 			{Name: "transient", MaxAttempts: 3},
@@ -416,6 +416,7 @@ func optionsWithDistinctValues(t *testing.T) *options.TerragruntOptions {
 	opts.Headless = true
 	opts.BackendBootstrap = true
 	opts.CheckDependentUnits = true
+	opts.NoRunHooks = true
 	opts.NoStackValidate = true
 	opts.NoCAS = true
 	opts.CASOffline = true

@@ -58,6 +58,8 @@ var terragruntFuncNames = []string{
 	config.FuncNameConstraintCheck,
 	config.FuncNameDeepMerge,
 	config.FuncNameBase64GzipCompat,
+	config.FuncNameToSlash,
+	config.FuncNameFromSlash,
 }
 
 // newStackParsePctx builds a minimal ParsingContext sufficient for

@@ -251,14 +251,17 @@ type RunSettings struct {
 	// NoDependencyFetchOutputFromState stops dependencies reading their outputs straight from state.
 	NoDependencyFetchOutputFromState bool
 
+	// NoHooks skips the before, after, and error hooks of a dependency's output run.
+	NoHooks bool
+
 	// NoStackValidate skips validating generated stacks.
 	NoStackValidate bool
 
 	// NoCAS stops sources resolving through the content addressable store.
 	NoCAS bool
 
-	// CASOffline stops CAS contacting a Git remote. Git sources are answered from the local store and the
-	// persisted probe cache or fail.
+	// CASOffline stops CAS contacting a remote. Every source is answered from the local store and the
+	// persisted probe cache or fails.
 	CASOffline bool
 
 	// CASRefresh makes CAS ignore its persisted probe cache.
