@@ -91,6 +91,16 @@ func TestAzureBackendIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "azure-backend must be enabled by default")
 }
 
+func TestHookContextEnvIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.HookContextEnv)
+	require.NotNil(t, got, "hook-context-env experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "hook-context-env must be completed")
+	assert.True(t, got.Evaluate(), "hook-context-env must be enabled by default")
+}
+
 func TestOptionalHooksIsCompleted(t *testing.T) {
 	t.Parallel()
 
