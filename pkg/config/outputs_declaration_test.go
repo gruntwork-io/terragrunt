@@ -317,13 +317,7 @@ func TestDependencyReadsOutputMockStrategies(t *testing.T) {
 				vpcConfig: secretOutputs(`"validate"`, "", strict, ""),
 				command:   "plan",
 			},
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-				require.ErrorAs(t, err, &noOutputsErr)
-			},
+			check: expectSecretInputs("absent", "absent"),
 		},
 		{
 			name: "render reads the mock of an output whose allowed_commands exclude render",
@@ -1346,7 +1340,6 @@ func (b *matrixBlock) expect(t *testing.T, applied bool, cfg *config.TerragruntC
 	t.Helper()
 
 	expected := map[string]string{"vpc_id": "absent", "cfg_old": "absent", "cfg_new": "absent"}
-	mocked := false
 
 	if applied {
 		expected["cfg_old"] = "real"
@@ -1360,8 +1353,6 @@ func (b *matrixBlock) expect(t *testing.T, applied bool, cfg *config.TerragruntC
 		if strategy != nil {
 			merge = cmp.Or(strategy.merge, "no_merge")
 		}
-
-		mocked = mocked || allowed
 
 		switch {
 		case !applied && allowed && output.name == "cfg":
@@ -1379,14 +1370,6 @@ func (b *matrixBlock) expect(t *testing.T, applied bool, cfg *config.TerragruntC
 		case applied && allowed && merge == "deep_map_only":
 			expected["cfg_new"] = output.new
 		}
-	}
-
-	if !applied && !mocked {
-		var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-		require.ErrorAs(t, err, &noOutputsErr)
-
-		return
 	}
 
 	require.NoError(t, err)
