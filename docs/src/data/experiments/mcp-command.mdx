@@ -1,13 +1,16 @@
 ---
 name: mcp-command
 since: "v1.2.0"
+completedSince: "v1.3.0"
 ---
 
 Adds the `terragrunt mcp` command, which serves Terragrunt operations to AI agents over the [Model Context Protocol](https://modelcontextprotocol.io).
 
 ### `mcp-command` - What it does
 
-With the experiment enabled, `terragrunt mcp` speaks the Model Context Protocol over standard input and output, so an agent can ask Terragrunt questions about your estate instead of guessing at them from the HCL. It serves these tools:
+This experiment flag is no longer needed, as the [`mcp`](/reference/cli/commands/mcp) command is now available by default.
+
+`terragrunt mcp` speaks the Model Context Protocol over standard input and output, so an agent can ask Terragrunt questions about your estate instead of guessing at them from the HCL. It serves these tools:
 
 | Name            | What it does                                                                 |
 | --------------- | ---------------------------------------------------------------------------- |
@@ -47,47 +50,11 @@ None of this makes the server a sandbox. The restrictions limit what Terragrunt 
 
 A separate flag, [`--dangerously-allow-apply`](/reference/cli/commands/mcp#dangerously-allow-apply), adds `apply` and `destroy` tools on top of `--allow=exec` and `--allow=fs-rw`. It is spelled out in full rather than being a value of `--allow`, because it is the one that changes infrastructure. Without it neither tool is registered, so a client is never told they exist. With it, an agent can reach real infrastructure, though not on its own say-so. Each run is described to the person operating the client through an elicitation (the protocol's way for a server to ask the client's user a question), and starts only once they accept. A client that cannot ask anyone is refused. The client draws that prompt, so it stops an agent acting unobserved rather than acting without authorization. Read the flag documentation before granting it.
 
-Running `terragrunt mcp` without the experiment enabled is an error.
-
-### `mcp-command` - How to enable it
-
-```bash
-# Via CLI flag
-terragrunt --experiment mcp-command mcp
-
-# Via environment variable
-export TG_EXPERIMENT=mcp-command
-terragrunt mcp
-```
-
-Agents launch the server themselves, so the experiment is usually set in the client's server configuration:
-
-```json
-{
-  "mcpServers": {
-    "terragrunt": {
-      "command": "terragrunt",
-      "args": ["mcp"],
-      "env": {
-        "TG_EXPERIMENT": "mcp-command"
-      }
-    }
-  }
-}
-```
-
 ### `mcp-command` - How to provide feedback
 
-Provide your feedback in the [`mcp-command` GitHub Discussion](https://github.com/gruntwork-io/terragrunt/discussions/7115).
-When reporting issues or providing feedback, please include:
-
-- The agent or MCP client you connected with.
-- Which capabilities you granted, and what the `degraded` lists said for the ones you did not grant.
-- The questions you wanted to ask that no tool answered.
+Now that the `mcp-command` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
 
 ### `mcp-command` - Criteria for stabilization
-
-This will not stabilize before v1.3. The open items below include whether the mutating tools should be served at all and whether stdio is the right transport, and settling those needs feedback from people running the server against real estates. Until then, treat the tool set, the flag names, and the shape of every result as subject to change, and pin a Terragrunt version if you build against them.
 
 To transition the `mcp-command` feature to a stable release, the following must be addressed, at a minimum:
 
@@ -97,6 +64,6 @@ To transition the `mcp-command` feature to a stable release, the following must 
 - [x] A default that passes none of the server's environment variables to tool calls, with a capability that grants them.
 - [x] A boundary between the commands Terragrunt runs and the programs a configuration names that holds when a configuration names `tofu`, `terraform`, or `git` itself, so pointing the server at a repository does not hand it those programs.
 - [x] An approval step in front of every mutating run, carried by the protocol's own elicitation rather than left to the operator.
-- [ ] Whether serving mutating tools at all is the right call, given that the client draws the approval and Terragrunt cannot verify a person answered it.
-- [ ] A transport other than stdio, for clients that cannot launch a local process.
-- [ ] Feedback from agents driving the tool set against real estates.
+- [x] A decision on serving mutating tools, given that the client draws the approval and Terragrunt cannot verify a person answered it: they stay, opt-in through `--dangerously-allow-apply`.
+- [x] A decision on a transport other than stdio, for clients that cannot launch a local process: stdio ships alone, and another transport can be added later without breaking it.
+- [x] Feedback from agents driving the tool set against real estates.

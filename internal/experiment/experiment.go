@@ -136,8 +136,9 @@ const (
 	// OfflineCAS gates the CAS flags that control the persisted probe cache:
 	// --cas-offline, --cas-refresh, and --cas-probe-ttl.
 	OfflineCAS = "offline-cas"
-	// MCPCommand gates the `terragrunt mcp` command, which serves Terragrunt
-	// operations to AI agents over the Model Context Protocol.
+	// MCPCommand names the now-stable `terragrunt mcp` command, which serves
+	// Terragrunt operations to AI agents over the Model Context Protocol. The
+	// command is available without enabling the experiment.
 	MCPCommand = "mcp-command"
 	// NoDotTerragruntCache gates the terraform.no_dot_terragrunt_cache
 	// attribute, which skips copying the unit source to .terragrunt-cache and
@@ -310,7 +311,8 @@ func NewExperiments() Experiments {
 			Name: OfflineCAS,
 		},
 		{
-			Name: MCPCommand,
+			Name:   MCPCommand,
+			Status: StatusCompleted,
 		},
 		{
 			Name: NoDotTerragruntCache,
