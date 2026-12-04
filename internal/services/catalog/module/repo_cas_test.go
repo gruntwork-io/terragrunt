@@ -113,7 +113,6 @@ func TestNewRepoThroughCASOfflineReportsHead(t *testing.T) {
 		CloneURL:      "git::" + getter.FileURL(sourceDir).String(),
 		AllowCAS:      true,
 		CASCloneDepth: 1,
-		CASProbeCache: true,
 	}
 
 	online := opts

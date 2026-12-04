@@ -345,7 +345,7 @@ func TestFetchSource_OfflineRecordedProbeWithoutTreeFails(t *testing.T) {
 		Fetch:    failing,
 	}
 
-	online, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath), cas.WithProbeCache())
+	online, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath))
 	require.NoError(t, err)
 
 	_, err = online.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "online")}, request)
@@ -403,13 +403,9 @@ func TestFetchSource_OfflineLocalProber(t *testing.T) {
 					Fetch:    fakeFetcher(online, map[string]string{"main.tf": "# hello"}, &fetchCalls),
 				})
 			require.NoError(t, err)
+			require.NoError(t, v.FS.RemoveAll(filepath.Join(storePath, "probes")))
 
-			offline, err := cas.New(
-				venvtest.NewWithOSFS(),
-				cas.WithStorePath(storePath),
-				cas.WithProbeCache(),
-				cas.WithOffline(),
-			)
+			offline, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath), cas.WithOffline())
 			require.NoError(t, err)
 
 			dst := filepath.Join(t.TempDir(), "offline")

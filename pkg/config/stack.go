@@ -511,10 +511,6 @@ func setupCAS(l log.Logger, v *venv.Venv, pctx *ParsingContext, enabled bool) (c
 		cas.WithProbeTTL(pctx.CASProbeTTL),
 	}
 
-	if pctx.Experiments.Evaluate(experiment.OfflineCAS) {
-		casOpts = append(casOpts, cas.WithProbeCache())
-	}
-
 	if pctx.CASOffline {
 		casOpts = append(casOpts, cas.WithOffline())
 	}

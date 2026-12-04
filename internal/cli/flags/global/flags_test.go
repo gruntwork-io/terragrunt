@@ -174,9 +174,9 @@ func TestGlobalFlagsSetOptions(t *testing.T) {
 		},
 		{
 			name: "experiment by name",
-			args: clihelper.Args{"--experiment", experiment.OfflineCAS},
+			args: clihelper.Args{"--experiment", experiment.IacEngine},
 			got: func(_ log.Logger, opts *options.TerragruntOptions) any {
-				return opts.Experiments.Evaluate(experiment.OfflineCAS)
+				return opts.Experiments.Evaluate(experiment.IacEngine)
 			},
 			want: true,
 		},

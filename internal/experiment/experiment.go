@@ -133,8 +133,9 @@ const (
 	TGLogin = "tg-login"
 	// Base64GzipCompat enables the base64gzip_compat HCL function.
 	Base64GzipCompat = "base64gzip-compat"
-	// OfflineCAS gates the CAS flags that control the persisted probe cache:
-	// --cas-offline, --cas-refresh, and --cas-probe-ttl.
+	// OfflineCAS names the now-stable CAS probe cache and the flags that
+	// control it: --cas-offline, --cas-refresh, and --cas-probe-ttl. They are
+	// available without enabling the experiment.
 	OfflineCAS = "offline-cas"
 	// MCPCommand names the now-stable `terragrunt mcp` command, which serves
 	// Terragrunt operations to AI agents over the Model Context Protocol. The
@@ -311,7 +312,8 @@ func NewExperiments() Experiments {
 			Name: Base64GzipCompat,
 		},
 		{
-			Name: OfflineCAS,
+			Name:   OfflineCAS,
+			Status: StatusCompleted,
 		},
 		{
 			Name:   MCPCommand,
