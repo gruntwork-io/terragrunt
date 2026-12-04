@@ -43,7 +43,6 @@ func TestWrapWithTelemetryExportsLogsOfInterruptedRun(t *testing.T) {
 	testV := venv.MemVenv()
 	testV.Env["TG_TELEMETRY_TRACE_EXPORTER"] = "console"
 	testV.Env["TG_TELEMETRY_LOGS_EXPORTER"] = "console"
-	testV.Env["TG_EXPERIMENT"] = "otel-logs"
 
 	terragruntCommands := commands.New(l, opts, testV, new(config.Store))
 	setCommandAction(func(context.Context, *clihelper.Context) error {
@@ -125,7 +124,6 @@ func TestWrapWithTelemetryBoundsShutdownWhenExportStalls(t *testing.T) {
 
 		testV := venv.MemVenv()
 		testV.Env["TG_TELEMETRY_LOGS_EXPORTER"] = "console"
-		testV.Env["TG_EXPERIMENT"] = "otel-logs"
 
 		terragruntCommands := commands.New(l, opts, testV, new(config.Store))
 		setCommandAction(func(context.Context, *clihelper.Context) error {

@@ -19,10 +19,15 @@ examples:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
   `commands.accept_input` needs the [`commands-variable`](/reference/experiments/active#commands-variable) experiment. Enable it with `--experiment commands-variable` or `TG_EXPERIMENT=commands-variable`. Without the experiment, `commands` is not defined.
 </Aside>
+
+</Before>
 
 `commands.accept_input` holds these commands: `apply`, `import`, `init`, `plan`, and `refresh`.
 

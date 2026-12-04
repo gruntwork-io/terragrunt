@@ -8,7 +8,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 )
 
@@ -31,10 +30,6 @@ type dependencyAddress struct {
 // It reads the outputs from [ParsingContext.DecodedDependencies] and the dependency from
 // [ParsingContext.DependencyBlocks].
 func WithNoOutputsError(v *venv.Venv, pctx *ParsingContext, err error) error {
-	if !pctx.Experiments.Evaluate(experiment.EmptyDependencyOutputs) {
-		return err
-	}
-
 	var diags hcl.Diagnostics
 	if !errors.As(err, &diags) {
 		return err

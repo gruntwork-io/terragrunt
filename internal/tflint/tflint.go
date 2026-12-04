@@ -32,8 +32,6 @@ type TFLintOptions struct {
 const (
 	// tfVarPrefix Prefix to use for terraform variables set with environment variables.
 	tfVarPrefix      = "TF_VAR_"
-	argVarPrefix     = "-var="
-	argVarFilePrefix = "-var-file="
 	tfExternalTFLint = "--terragrunt-external-tflint"
 )
 
@@ -224,28 +222,13 @@ func TFArgumentsToVar(l log.Logger, fsys vfs.FS, hook *runcfg.Hook,
 						return nil, err
 					}
 
-					newVar := fmt.Sprintf("--var='%s=%s'", varName, varValue)
+					newVar := fmt.Sprintf("--var=%s=%s", varName, varValue)
 					variables = append(variables, newVar)
 				}
 			}
 		}
 
-		if len(arg.Arguments) > 0 {
-			// extract variables and var files from arguments
-			for _, value := range arg.Arguments {
-				if after, ok := strings.CutPrefix(value, argVarPrefix); ok {
-					varName := after
-					newVar := fmt.Sprintf("--var='%s'", varName)
-					variables = append(variables, newVar)
-				}
-
-				if after, ok := strings.CutPrefix(value, argVarFilePrefix); ok {
-					varName := after
-					newVar := "--var-file=" + varName
-					variables = append(variables, newVar)
-				}
-			}
-		}
+		variables = append(variables, varFlagsFromArguments(arg.Arguments)...)
 
 		if len(arg.RequiredVarFiles) > 0 {
 			// extract required variables
@@ -353,4 +336,38 @@ func ConfigFilePath(
 	}
 
 	return projectConfigFile, nil
+}
+
+// varFlagsFromArguments returns a tflint --var or --var-file flag for each -var and -var-file flag in args.
+//
+// It reads -var, --var, -var-file and --var-file, with the value after an equals sign or in the next argument, as
+// OpenTofu does.
+func varFlagsFromArguments(args []string) []string {
+	var flags []string
+
+	for i := 0; i < len(args); i++ {
+		flag, ok := strings.CutPrefix(args[i], "-")
+		if !ok {
+			continue
+		}
+
+		flag, value, inline := strings.Cut(strings.TrimPrefix(flag, "-"), "=")
+		if flag != "var" && flag != "var-file" {
+			continue
+		}
+
+		if !inline {
+			i++
+			if i == len(args) {
+				// A run can still give the flag its value, from the next extra_arguments block or the command line.
+				break
+			}
+
+			value = args[i]
+		}
+
+		flags = append(flags, "--"+flag+"="+value)
+	}
+
+	return flags
 }

@@ -2,11 +2,8 @@ package mcp_test
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
-	tgmcp "github.com/gruntwork-io/terragrunt/internal/cli/commands/mcp"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,10 +16,10 @@ inputs = {
 }
 `
 
-func TestRenderConfigToolResolvesCommandsVariableWithExperiment(t *testing.T) {
+func TestRenderConfigToolResolvesCommandsVariable(t *testing.T) {
 	t.Parallel()
 
-	session := newCommandsVariableSession(t, experiment.CommandsVariable)
+	session := newCommandsVariableSession(t)
 
 	var out struct {
 		Config struct {
@@ -40,25 +37,7 @@ func TestRenderConfigToolResolvesCommandsVariableWithExperiment(t *testing.T) {
 	require.Equal(t, want, out.Config.Inputs["vars"])
 }
 
-func TestRenderConfigToolNamesTheCommandsVariableExperimentWhenDisabled(t *testing.T) {
-	t.Parallel()
-
-	session := newCommandsVariableSession(t)
-
-	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "render_config",
-		Arguments: map[string]any{"working_dir": "commands", "format": "full"},
-	})
-	require.NoError(t, err)
-	require.True(t, res.IsError)
-	require.Len(t, res.Content, 1)
-
-	text, ok := res.Content[0].(*mcp.TextContent)
-	require.True(t, ok)
-	require.Equal(t, 1, strings.Count(text.Text, "--experiment "+experiment.CommandsVariable))
-}
-
-func newCommandsVariableSession(t *testing.T, experiments ...string) *mcp.ClientSession {
+func newCommandsVariableSession(t *testing.T) *mcp.ClientSession {
 	t.Helper()
 
 	dir := newTestTree(t)
@@ -71,9 +50,5 @@ func newCommandsVariableSession(t *testing.T, experiments ...string) *mcp.Client
 		vfs.WriteFile(fsys, filepath.Join(unit, "terragrunt.hcl"), []byte(unitCommandsVariableConfig), 0o644),
 	)
 
-	return newTestSessionWithOptions(t, dir, func(o *tgmcp.Options) {
-		for _, name := range experiments {
-			require.NoError(t, o.Experiments.EnableExperiment(name))
-		}
-	})
+	return newTestSession(t, dir)
 }

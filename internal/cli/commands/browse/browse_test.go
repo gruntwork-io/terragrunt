@@ -3,6 +3,7 @@ package browse_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestRunUnwindsCleanlyWhenContextCancelledWithRacing(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	v := venvtest.NewOSWithEmptyEnv()
+	v := venvtest.NewOSWithEmptyEnv().WithStdin(strings.NewReader(""))
 	v.Terminal = &venv.Terminal{
 		StdinIsTTY:  func() bool { return true },
 		StdoutIsTTY: func() bool { return true },

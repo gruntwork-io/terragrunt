@@ -169,7 +169,7 @@ jobs:
         run: .github/scripts/release/import-gpg-key.sh bin
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4
 
       - name: Sign SHA256SUMS
         env:

@@ -135,6 +135,14 @@ func (dep *Dependency) DeepMerge(sourceDepConfig *Dependency) error {
 		dep.SkipOutputs = sourceDepConfig.SkipOutputs
 	}
 
+	if sourceDepConfig.MockOutputsMergeWithState != nil {
+		dep.MockOutputsMergeWithState = sourceDepConfig.MockOutputsMergeWithState
+	}
+
+	if sourceDepConfig.MockOutputsMergeStrategyWithState != nil {
+		dep.MockOutputsMergeStrategyWithState = sourceDepConfig.MockOutputsMergeStrategyWithState
+	}
+
 	if err := dep.mergeMockOutputs(sourceDepConfig); err != nil {
 		return err
 	}
@@ -282,15 +290,7 @@ func (dep *Dependency) setRenderedOutputs(
 	}
 
 	if declared.dep.shouldGetOutputs(pctx) || declared.dep.shouldReturnMockOutputs(pctx) {
-		outputVal, err := getTerragruntOutputIfAppliedElseConfiguredDefault(
-			ctx,
-			l,
-			v,
-			s,
-			pctx,
-			declared.dep,
-			declared.outputs,
-		)
+		outputVal, err := getTerragruntOutputIfAppliedElseConfiguredDefault(ctx, l, v, s, pctx, declared)
 		if err != nil {
 			return err
 		}
@@ -700,10 +700,7 @@ func decodeDependencies(
 			return nil, err
 		}
 
-		depCtx = depCtx.WithDecodeList(TerragruntFlags).WithSkipOutputsResolution().WithDiagnosticsSuppressed()
-		if pctx.Experiments.Evaluate(experiment.OutputsBlock) {
-			depCtx = depCtx.WithDecodeList(TerragruntFlags, OutputsBlock)
-		}
+		depCtx = depCtx.WithDecodeList(TerragruntFlags, OutputsBlock).WithSkipOutputsResolution().WithDiagnosticsSuppressed()
 
 		depConfig, err := s.ResolvePartialConfig(ctx, l, v, depCtx, depPath)
 		if err != nil {
@@ -913,14 +910,6 @@ func DependencyBlocksToCtyValue(
 					return err
 				}
 
-				if experimentErr, ok := errors.AsType[OutputsBlockRequiresExperimentError](err); ok {
-					return DependencyBlockError{
-						Name:       dependencyConfig.Name,
-						ConfigPath: pctx.TerragruntConfigPath,
-						Err:        experimentErr,
-					}
-				}
-
 				return fmt.Errorf("resolving dependency %q outputs: %w", dependencyConfig.Name, err)
 			}
 
@@ -1024,49 +1013,56 @@ func DependencyBlocksToCtyValue(
 // behavior is different depending on the configuration of the dependency:
 //   - If the dependency block indicates a mock_outputs attribute, this will return that.
 //     If the dependency block indicates a mock_outputs_merge_strategy_with_state attribute, mock_outputs and state outputs will be merged following the merge strategy
-//   - If the dependency block does NOT indicate a mock_outputs attribute, this will return an error, or an empty
-//     object when the empty-dependency-outputs experiment is enabled.
+//   - If the dependency block does NOT indicate a mock_outputs attribute, this will return an empty object.
 func getTerragruntOutputIfAppliedElseConfiguredDefault(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
 	s *Store,
 	pctx *ParsingContext,
-	dependencyConfig *Dependency,
-	declared *OutputsConfig,
+	read declaredDependency,
 ) (*cty.Value, error) {
+	dependencyConfig, declared := read.dep, read.outputs
+
 	if dependencyConfig.isDisabled() {
 		l.Debugf("Skipping outputs reading for disabled dependency %s", dependencyConfig.Name)
 		return dependencyConfig.MockOutputs, nil
 	}
 
 	if dependencyConfig.shouldGetOutputs(pctx) {
-		outputVal, isEmpty, err := getTerragruntOutput(ctx, l, v, s, pctx, dependencyConfig, declared)
+		outputVal, isEmpty, err := getTerragruntOutput(ctx, l, v, s, pctx, read)
 		if err != nil {
 			return nil, err
+		}
+
+		if !isEmpty && declared != nil {
+			return declared.mergedWithState(*outputVal)
 		}
 
 		if !isEmpty && dependencyConfig.shouldMergeMockOutputsWithState(pctx) &&
 			dependencyConfig.MockOutputs != nil {
 			state, mocks := *outputVal, *dependencyConfig.MockOutputs
-			strategy := dependencyConfig.getMockOutputsMergeStrategy()
 
-			merged, err := mergeMockOutputsWithState(strategy, state, mocks)
-			if err != nil || declared == nil {
-				return merged, err
+			if read.stack == nil {
+				return mergeMockOutputsWithState(dependencyConfig.getMockOutputsMergeStrategy(), state, mocks)
 			}
 
-			marked := withDeclaredMockMarks(strategy, *merged, mocks, state)
+			merged, err := mergedKeepingMarks(dependencyConfig.getMockOutputsMergeStrategy(), state, mocks)
+			if err != nil {
+				return nil, err
+			}
 
-			return &marked, nil
-		} else if !isEmpty {
-			return outputVal, err
+			return &merged, nil
+		}
+
+		if !isEmpty {
+			return outputVal, nil
 		}
 	}
 
 	// When we get no output, it can be an indication that either the module has no outputs or the module is not
 	// applied. In either case, check if there are default output values to return. If yes, return that. Else,
-	// return error.
+	// return an empty object.
 	configPath, ok := dependencyConfig.configPathString()
 	if !ok {
 		if dependencyConfig.shouldReturnMockOutputs(pctx) {
@@ -1083,32 +1079,18 @@ func getTerragruntOutputIfAppliedElseConfiguredDefault(
 	)
 
 	if dependencyConfig.shouldReturnMockOutputs(pctx) {
-		logMockOutputsFallback(l, pctx, targetConfig, declared)
+		logMockOutputsFallback(l, pctx, targetConfig, read)
 
 		return dependencyConfig.MockOutputs, nil
 	}
 
-	if pctx.Experiments.Evaluate(experiment.EmptyDependencyOutputs) {
-		l.Debugf(
-			"Config %s is a dependency of %s that has no outputs, resolving its outputs to an empty object.",
-			targetConfig,
-			pctx.TerragruntConfigPath,
-		)
+	l.Debugf(
+		"Config %s is a dependency of %s that has no outputs, resolving its outputs to an empty object.",
+		targetConfig,
+		pctx.TerragruntConfigPath,
+	)
 
-		return new(cty.EmptyObjectVal), nil
-	}
-
-	// At this point, we expect outputs to exist because there is a `dependency` block without skip_outputs = true, and
-	// returning mocks is not allowed. So return a useful error message indicating that we expected outputs, but they
-	// did not exist.
-	err := TerragruntOutputTargetNoOutputs{
-		targetName:    dependencyConfig.Name,
-		targetPath:    configPath,
-		targetConfig:  targetConfig,
-		currentConfig: pctx.TerragruntConfigPath,
-	}
-
-	return nil, err
+	return new(cty.EmptyObjectVal), nil
 }
 
 // We should only return default outputs if the mock_outputs attribute is set, and if we are running one of the
@@ -1137,9 +1119,15 @@ func getTerragruntOutput(
 	v *venv.Venv,
 	s *Store,
 	pctx *ParsingContext,
-	dependencyConfig *Dependency,
-	declared *OutputsConfig,
+	read declaredDependency,
 ) (*cty.Value, bool, error) {
+	dependencyConfig, declared := read.dep, read.outputs
+
+	stackDependency := dependencyConfig
+	if read.stack != nil {
+		stackDependency = read.stack.dep
+	}
+
 	// target config check: make sure the target config exists
 	targetConfigPath := getCleanedTargetConfigPath(
 		v.FS,
@@ -1149,6 +1137,8 @@ func getTerragruntOutput(
 
 	// Check if config_path points to a directory containing a stack file. If so,
 	// resolve outputs from all units in the stack as a nested map.
+	collection := stackCollection{keyed: read.stack != nil}
+
 	stackOutput, handled, err := tryGetStackOutput(
 		ctx,
 		l,
@@ -1156,8 +1146,13 @@ func getTerragruntOutput(
 		s,
 		pctx,
 		targetConfigPath,
-		dependencyConfig,
+		stackDependency,
+		&collection,
 	)
+	if handled && err == nil && read.stack != nil && !collection.applied {
+		stackOutput = read.stack.withUnitMocks(stackOutput, dependencyConfig.MockOutputs)
+	}
+
 	if handled {
 		return stackOutput, stackOutput == nil, err
 	}
@@ -1200,7 +1195,7 @@ func getTerragruntOutput(
 	}
 
 	if fromState && !isEmpty {
-		if err := checkDeclaredOutputs(pctx, dependencyConfig, declared, targetConfigPath, outputMap); err != nil {
+		if err := checkDeclaredOutputs(pctx, declared, targetConfigPath, outputMap); err != nil {
 			return nil, isEmpty, DependencyBlockError{
 				Name:       dependencyConfig.Name,
 				ConfigPath: pctx.TerragruntConfigPath,
@@ -1247,11 +1242,19 @@ func CollectStackOutputs(
 		s,
 		pctx,
 		dependencyConfig,
+		&stackCollection{},
 		maxDepth,
+		0,
 		stackDir,
 		stackConfig,
-		nil,
+		stackOutputAddress{},
 	)
+}
+
+// stackCollection is how one read of the units of a stack keys elements, and what it found.
+type stackCollection struct {
+	applied bool
+	keyed   bool
 }
 
 // collectStackOutputs collects one stack level for [CollectStackOutputs] and recurses into the
@@ -1263,12 +1266,14 @@ func collectStackOutputs(
 	s *Store,
 	pctx *ParsingContext,
 	dependencyConfig *Dependency,
+	collection *stackCollection,
 	maxDepth int,
+	depth int,
 	stackDir string,
 	stackConfig *StackConfig,
-	stackAddress []string,
+	stackAddress stackOutputAddress,
 ) (map[string]cty.Value, error) {
-	if len(stackAddress) > maxDepth {
+	if depth > maxDepth {
 		return nil, inthclparse.StackRecursionDepthExceededError{
 			MaxDepth: maxDepth,
 			StackDir: stackDir,
@@ -1282,7 +1287,8 @@ func collectStackOutputs(
 			continue
 		}
 
-		unitAddress := slices.Concat(stackAddress, []string{unit.Name})
+		key, expanded := unit.InstanceKey()
+		unitAddress := stackAddress.child(unit.Name, key, expanded && collection.keyed)
 
 		value, ok, err := collectUnitOutput(
 			ctx,
@@ -1291,6 +1297,7 @@ func collectStackOutputs(
 			s,
 			pctx,
 			dependencyConfig,
+			collection,
 			stackDir,
 			unit,
 			unitAddress,
@@ -1303,7 +1310,6 @@ func collectStackOutputs(
 			continue
 		}
 
-		key, expanded := unit.InstanceKey()
 		if err := outputs.record(unit.Name, key, expanded, value); err != nil {
 			return nil, err
 		}
@@ -1328,6 +1334,8 @@ func collectStackOutputs(
 			return nil, fmt.Errorf("failed to parse stack config %s: %w", nestedFile, err)
 		}
 
+		key, expanded := stack.InstanceKey()
+
 		nested, err := collectStackOutputs(
 			ctx,
 			l,
@@ -1335,10 +1343,12 @@ func collectStackOutputs(
 			s,
 			pctx,
 			dependencyConfig,
+			collection,
 			maxDepth,
+			depth+1,
 			nestedDir,
 			nestedConfig,
-			slices.Concat(stackAddress, []string{stack.Name}),
+			stackAddress.child(stack.Name, key, expanded && collection.keyed),
 		)
 		if err != nil {
 			return nil, err
@@ -1348,7 +1358,6 @@ func collectStackOutputs(
 			continue
 		}
 
-		key, expanded := stack.InstanceKey()
 		if err := outputs.record(stack.Name, key, expanded, cty.ObjectVal(nested)); err != nil {
 			return nil, err
 		}
@@ -1357,9 +1366,7 @@ func collectStackOutputs(
 	return outputs.result()
 }
 
-// collectUnitOutput reads one stack unit's outputs, falling back to the mock_outputs entry at
-// unitAddress when the unit has no state and the command allows mocks. ok is false when the unit
-// contributes nothing: its config is not generated, it has no outputs, or it has no state and no mock.
+// collectUnitOutput returns the outputs of one stack unit, or the mock values the unit or the dependent gives it.
 func collectUnitOutput(
 	ctx context.Context,
 	l log.Logger,
@@ -1367,9 +1374,10 @@ func collectUnitOutput(
 	s *Store,
 	pctx *ParsingContext,
 	dependencyConfig *Dependency,
+	collection *stackCollection,
 	stackDir string,
 	unit *Unit,
-	unitAddress []string,
+	unitAddress stackOutputAddress,
 ) (cty.Value, bool, error) {
 	unitConfigPath := filepath.Join(unit.GeneratedPath(stackDir), DefaultTerragruntConfigPath)
 
@@ -1379,14 +1387,18 @@ func collectUnitOutput(
 		return cty.NilVal, false, nil
 	}
 
+	read, err := stackUnitRead(ctx, l, v, s, pctx, dependencyConfig, unitConfigPath, unitAddress)
+	if err != nil {
+		return cty.NilVal, false, err
+	}
+
 	jsonBytes, err := getOutputJSONWithCaching(ctx, l, v, s, pctx, unitConfigPath)
 	if err != nil {
-		if !shouldFallBackToMockOutputs(pctx, err) ||
-			!dependencyConfig.shouldReturnMockOutputs(pctx) {
+		if !shouldFallBackToMockOutputs(pctx, err) || !read.dep.shouldReturnMockOutputs(pctx) {
 			return cty.NilVal, false, StackUnitOutputFetchError{UnitName: unit.Name, Err: err}
 		}
 
-		mock, ok, mockErr := stackMockOutput(dependencyConfig, unitAddress)
+		mock, ok, mockErr := read.stackUnitMock(pctx, dependencyConfig, unitAddress)
 		if mockErr != nil {
 			return cty.NilVal, false, mockErr
 		}
@@ -1413,8 +1425,22 @@ func collectUnitOutput(
 		)
 	}
 
-	if len(outputMap) == 0 {
+	if len(outputMap) == 0 && read.outputs == nil {
 		return cty.NilVal, false, nil
+	}
+
+	if len(outputMap) == 0 {
+		return read.stackUnitMock(pctx, dependencyConfig, unitAddress)
+	}
+
+	collection.applied = true
+
+	if err := checkDeclaredOutputs(pctx, read.outputs, unitConfigPath, outputMap); err != nil {
+		return cty.NilVal, false, DependencyBlockError{
+			Name:       dependencyConfig.Name,
+			ConfigPath: pctx.TerragruntConfigPath,
+			Err:        err,
+		}
 	}
 
 	convertedOutput, err := gocty.ToCtyValue(outputMap, generateTypeFromValuesMap(outputMap))
@@ -1426,7 +1452,16 @@ func collectUnitOutput(
 		)
 	}
 
-	return convertedOutput, true, nil
+	if read.outputs == nil {
+		return convertedOutput, true, nil
+	}
+
+	merged, err := read.outputs.mergedWithState(convertedOutput)
+	if err != nil {
+		return cty.NilVal, false, err
+	}
+
+	return *merged, true, nil
 }
 
 // stackOutputs accumulates one stack level's outputs under the names dependency.<stack>.outputs
@@ -1504,15 +1539,16 @@ func stackMockOutput(dep *Dependency, address []string) (cty.Value, bool, error)
 			return cty.NilVal, false, nil
 		}
 
-		if mockType := mock.Type(); !mockType.IsObjectType() && !mockType.IsMapType() {
+		entries, ok := mockValueMap(&mock)
+		if !ok {
 			return cty.NilVal, false, StackMockOutputsTypeError{
 				DependencyName: dep.Name,
 				UnitName:       segment,
-				Actual:         mockType.FriendlyName(),
+				Actual:         mock.Type().FriendlyName(),
 			}
 		}
 
-		entry, ok := mock.AsValueMap()[segment]
+		entry, ok := entries[segment]
 		if !ok {
 			return cty.NilVal, false, nil
 		}
@@ -1535,6 +1571,7 @@ func tryGetStackOutput(
 	pctx *ParsingContext,
 	targetConfigPath string,
 	dependencyConfig *Dependency,
+	collection *stackCollection,
 ) (*cty.Value, bool, error) {
 	stackFilePath, isStackCandidate := resolveStackFilePath(
 		dependencyConfig.ConfigPath.AsString(),
@@ -1559,16 +1596,19 @@ func tryGetStackOutput(
 		return nil, true, fmt.Errorf("failed to parse stack config %s: %w", stackFilePath, err)
 	}
 
-	stackOutputs, err := CollectStackOutputs(
+	stackOutputs, err := collectStackOutputs(
 		ctx,
 		l,
 		v,
 		s,
 		pctx,
+		dependencyConfig,
+		collection,
+		inthclparse.DefaultMaxStackRecursionDepth,
+		0,
 		filepath.Dir(stackFilePath),
 		stackConfig,
-		dependencyConfig,
-		inthclparse.DefaultMaxStackRecursionDepth,
+		stackOutputAddress{},
 	)
 	if err != nil {
 		return nil, true, fmt.Errorf(
@@ -2721,6 +2761,7 @@ func RunOptionsFromParsingContext(pctx *ParsingContext, impl tfimpl.Type) *run.O
 	runOpts.BackendBootstrap = pctx.BackendBootstrap
 	runOpts.Telemetry = pctx.Telemetry
 	runOpts.AuthProviderCmd = pctx.AuthProviderCmd
+	runOpts.NoHooks = pctx.NoHooks
 	runOpts.NoCAS = pctx.NoCAS
 	runOpts.CASCloneDepth = pctx.CASCloneDepth
 	runOpts.CASOffline = pctx.CASOffline
@@ -2952,15 +2993,25 @@ func ValidateDependencyConfigPaths(fsys vfs.FS, cfg *TerragruntConfig, configPat
 	return errors.Join(errs...)
 }
 
-// logMockOutputsFallback logs the fall back to mock outputs, at debug level for the mocks an outputs block declares.
-func logMockOutputsFallback(l log.Logger, pctx *ParsingContext, targetConfig string, declared *OutputsConfig) {
-	if declared != nil {
-		logf := l.Infof
-		if pctx.SkipOutput || isRenderCommand(pctx) || isRenderJSONCommand(pctx) {
-			logf = l.Debugf
-		}
+// logMockOutputsFallback logs the fall back to mock outputs, a warning only for mocks that no outputs block declares.
+func logMockOutputsFallback(l log.Logger, pctx *ParsingContext, targetConfig string, read declaredDependency) {
+	logf := l.Infof
+	if pctx.SkipOutput || isRenderCommand(pctx) || isRenderJSONCommand(pctx) {
+		logf = l.Debugf
+	}
 
+	if read.outputs != nil {
 		logf("%s reads the mock values the outputs block of %s declares.", pctx.TerragruntConfigPath, targetConfig)
+
+		return
+	}
+
+	if read.stack != nil {
+		logf(
+			"%s reads the mock values of the units of stack %s.",
+			pctx.TerragruntConfigPath,
+			filepath.Dir(targetConfig),
+		)
 
 		return
 	}

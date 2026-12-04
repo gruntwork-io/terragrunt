@@ -5,8 +5,6 @@ import (
 	"slices"
 
 	"github.com/zclconf/go-cty/cty"
-
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 )
 
 const (
@@ -14,7 +12,7 @@ const (
 	MetadataOutputs = "outputs"
 	// MetadataOutput names the `output` blocks of the `outputs` block.
 	MetadataOutput = "output"
-	// MetadataMockStrategy names the `mock_strategy` block of the `outputs` block.
+	// MetadataMockStrategy names the `mock_strategy` block of an `outputs` block or of an `output` block.
 	MetadataMockStrategy = "mock_strategy"
 )
 
@@ -26,7 +24,7 @@ type OutputsConfig struct {
 	Outputs      []*OutputDeclaration `hcl:"output,block"`
 }
 
-// OutputsMockStrategy is the mock_strategy block of an outputs block.
+// OutputsMockStrategy is the mock_strategy block of an outputs block or of an output block.
 type OutputsMockStrategy struct {
 	AllowedCommands *[]string          `hcl:"allowed_commands,attr"`
 	MergeWithState  *MergeStrategyType `hcl:"merge_with_state,attr"`
@@ -34,9 +32,12 @@ type OutputsMockStrategy struct {
 
 // OutputDeclaration is an output block of an outputs block.
 type OutputDeclaration struct {
+	// MockValue is the mock value, or nil when the block sets none.
 	MockValue *cty.Value `hcl:"mock_value,optional"`
-	Nullable  *bool      `hcl:"nullable,optional"`
-	Name      string     `hcl:"name,label"`
+	// MockStrategy overrides the mock_strategy of the outputs block for this output, attribute by attribute.
+	MockStrategy *OutputsMockStrategy `hcl:"mock_strategy,block"`
+	// Name is the block label.
+	Name string `hcl:"name,label"`
 }
 
 // Clone returns a deep copy of c.
@@ -85,19 +86,16 @@ func (c *OutputsConfig) Merge(other *OutputsConfig) {
 	}
 }
 
-// Validate checks that the experiment is on, no output is declared twice and merge_with_state names a mock strategy.
-func (c *OutputsConfig) Validate(experiments experiment.Experiments, configPath string) error {
+// Validate checks that no output is declared twice and that merge_with_state names a mock strategy.
+func (c *OutputsConfig) Validate(configPath string) error {
 	if c == nil {
 		return nil
-	}
-
-	if !experiments.Evaluate(experiment.OutputsBlock) {
-		return OutputsBlockRequiresExperimentError{ConfigPath: configPath}
 	}
 
 	var errs []error
 
 	seen := make(map[string]struct{}, len(c.Outputs))
+	invalid := invalidMergeStrategy(configPath, "", c.MockStrategy)
 
 	for _, output := range c.Outputs {
 		if _, duplicate := seen[output.Name]; duplicate {
@@ -105,17 +103,10 @@ func (c *OutputsConfig) Validate(experiments experiment.Experiments, configPath 
 		}
 
 		seen[output.Name] = struct{}{}
+		invalid = append(invalid, invalidMergeStrategy(configPath, output.Name, output.MockStrategy)...)
 	}
 
-	if strategy := c.MockStrategy; strategy != nil && strategy.MergeWithState != nil &&
-		!slices.Contains(mockMergeStrategies, *strategy.MergeWithState) {
-		errs = append(errs, InvalidOutputsMergeStrategyError{
-			ConfigPath: configPath,
-			Strategy:   string(*strategy.MergeWithState),
-		})
-	}
-
-	return errors.Join(errs...)
+	return errors.Join(append(errs, invalid...)...)
 }
 
 // Names returns the declared output names in source order.
@@ -134,9 +125,23 @@ func (c *OutputsConfig) Names() []string {
 
 // Declares reports whether c declares an output named name.
 func (c *OutputsConfig) Declares(name string) bool {
-	return c != nil && slices.ContainsFunc(c.Outputs, func(output *OutputDeclaration) bool {
+	return c.Declaration(name) != nil
+}
+
+// Declaration returns the output block named name, or nil when c declares none.
+func (c *OutputsConfig) Declaration(name string) *OutputDeclaration {
+	if c == nil {
+		return nil
+	}
+
+	i := slices.IndexFunc(c.Outputs, func(output *OutputDeclaration) bool {
 		return output.Name == name
 	})
+	if i < 0 {
+		return nil
+	}
+
+	return c.Outputs[i]
 }
 
 // MockValues returns an object of the mock values the declared outputs set, by output name, or nil when none is set.
@@ -219,15 +224,25 @@ func (d *OutputDeclaration) Clone() *OutputDeclaration {
 		return nil
 	}
 
-	clone := &OutputDeclaration{Name: d.Name}
+	clone := &OutputDeclaration{Name: d.Name, MockStrategy: d.MockStrategy.Clone()}
 
 	if d.MockValue != nil {
 		clone.MockValue = new(*d.MockValue)
 	}
 
-	if d.Nullable != nil {
-		clone.Nullable = new(*d.Nullable)
+	return clone
+}
+
+// invalidMergeStrategy returns an [InvalidOutputsMergeStrategyError] when strategy sets an unknown merge_with_state.
+func invalidMergeStrategy(configPath, output string, strategy *OutputsMockStrategy) []error {
+	if strategy == nil || strategy.MergeWithState == nil ||
+		slices.Contains(mockMergeStrategies, *strategy.MergeWithState) {
+		return nil
 	}
 
-	return clone
+	return []error{InvalidOutputsMergeStrategyError{
+		ConfigPath: configPath,
+		Strategy:   string(*strategy.MergeWithState),
+		Output:     output,
+	}}
 }
