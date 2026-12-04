@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/hcl/validate"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -328,7 +327,7 @@ inputs = {
 			maps.Copy(files, outputsContractFiles)
 			maps.Copy(files, tc.overrides)
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			if tc.expectedSummary == "" {
 				require.NoError(t, result.err)
@@ -525,7 +524,6 @@ dependency "vpc" {
 
 			result := runValidate(t, &validateRun{
 				files:         withFiles(outputsContractFiles, tc.overrides),
-				experiments:   []string{experiment.OutputsBlock},
 				outputs:       !tc.withoutFlag,
 				outputsMocked: tc.outputsMocked,
 			})
@@ -577,7 +575,7 @@ dependency "dep" {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.Error(t, result.err)
 	require.Len(t, result.diags, 1)
@@ -660,7 +658,7 @@ dependency "guard" {
 				"app/terragrunt.hcl": appConfig,
 			})
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			require.Error(t, result.err)
 
@@ -753,7 +751,7 @@ inputs = {
 
 			files := withFiles(outputsContractFiles, overrides)
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			if tc.expectedLines == nil {
 				require.NoError(t, result.err)
@@ -810,7 +808,7 @@ inputs = {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.Error(t, result.err)
 	require.Len(t, result.diags, 1)
@@ -985,7 +983,7 @@ inputs = {
 			maps.Copy(files, expandedContractFiles)
 			files["app/terragrunt.hcl"] = tc.appConfig
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			if tc.expectedSummary == "" {
 				require.NoError(t, result.err)
@@ -1181,7 +1179,7 @@ inputs = {
 			}
 			maps.Copy(files, tc.files)
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			if tc.expectedFile == "" {
 				require.NoError(t, result.err)
@@ -1232,9 +1230,8 @@ variables {
 	})
 
 	result := runValidate(t, &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		outputs:     true,
+		files:   files,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -1266,7 +1263,7 @@ func TestRunValidateOutputsContractsLeavesUnitDirectory(t *testing.T) {
 	})
 
 	v := venv.MemVenv()
-	run := &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true}
+	run := &validateRun{files: files, outputs: true}
 	result := runValidateIn(t, v, venvtest.Root("/repo"), run)
 
 	require.NoError(t, result.err)
@@ -1308,10 +1305,9 @@ inputs = {
 	})
 
 	result := runValidate(t, &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		inputs:      true,
-		outputs:     true,
+		files:   files,
+		inputs:  true,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -1357,7 +1353,7 @@ outputs {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.NoError(t, result.err)
 	assert.Empty(t, result.diags)
@@ -1400,7 +1396,7 @@ output {
 
 			files := withFiles(outputsContractFiles, map[string]string{"vpc/main.tf": tc.module})
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			require.Error(t, result.err)
 			assert.NotErrorAs(t, result.err, new(validate.OutputsContractError), "reported as a diagnostic")
@@ -1445,7 +1441,7 @@ outputs {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.ErrorAs(t, result.err, new(validate.OutputsContractError))
 }
@@ -1464,10 +1460,9 @@ func TestRunValidateOutputsContractsReadsLinkedModuleFiles(t *testing.T) {
 	delete(files, "vpc/main.tf")
 
 	result := runValidateIn(t, venv.MemVenv().WithFS(vfs.NewOSFS()), t.TempDir(), &validateRun{
-		files:       files,
-		links:       map[string]string{"vpc/outputs.tf": "shared/outputs.tf"},
-		experiments: []string{experiment.OutputsBlock},
-		outputs:     true,
+		files:   files,
+		links:   map[string]string{"vpc/outputs.tf": "shared/outputs.tf"},
+		outputs: true,
 	})
 
 	require.NoError(t, result.err)
@@ -1499,7 +1494,7 @@ outputs {
 	delete(files, "vpc/main.tf")
 
 	v := venv.MemVenv()
-	run := &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true}
+	run := &validateRun{files: files, outputs: true}
 	result := runValidateIn(t, v, venvtest.Root("/repo"), run)
 
 	require.NoError(t, result.err)
@@ -1551,7 +1546,7 @@ outputs {
 			})
 			delete(files, "vpc/main.tf")
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			require.NoError(t, result.err)
 			assert.Empty(t, result.diags)
@@ -1605,7 +1600,7 @@ outputs {
 			})
 
 			v := venv.MemVenv()
-			run := &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true}
+			run := &validateRun{files: files, outputs: true}
 			result := runValidateIn(t, v, venvtest.Root("/repo"), run)
 
 			if tc.fails {
@@ -1712,10 +1707,9 @@ outputs {
 			t.Parallel()
 
 			result := runValidate(t, &validateRun{
-				files:       withFiles(outputsContractFiles, tc.files),
-				experiments: []string{experiment.OutputsBlock},
-				outputs:     true,
-				queries:     tc.queries,
+				files:   withFiles(outputsContractFiles, tc.files),
+				outputs: true,
+				queries: tc.queries,
 			})
 
 			require.Error(t, result.err)
@@ -1753,7 +1747,7 @@ outputs {
 		"web/terragrunt.hcl": outputsContractFiles["app/terragrunt.hcl"],
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.Error(t, result.err)
 	require.Len(t, result.diags, 1)
@@ -1803,7 +1797,7 @@ dependency "vpc" {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.Error(t, result.err)
 
@@ -1825,17 +1819,6 @@ dependency "vpc" {
 	slices.Sort(details)
 	assert.Contains(t, details[0], "Declared outputs: id.")
 	assert.Contains(t, details[1], "Declared outputs: legacy_id.")
-}
-
-func TestRunValidateOutputsBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	result := runValidate(t, &validateRun{files: outputsContractFiles})
-
-	var experimentErr config.OutputsBlockRequiresExperimentError
-
-	require.ErrorAs(t, result.err, &experimentErr)
-	assert.Equal(t, filepath.Join(result.root, "vpc", config.DefaultTerragruntConfigPath), experimentErr.ConfigPath)
 }
 
 // withFiles returns the files of base with those of overrides added or replaced.
@@ -1889,32 +1872,28 @@ func TestRunValidateOutputsContractsFollowsCopyExclusions(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		name        string
-		terraform   string
-		legacyFile  string
-		experiments []string
-		reported    bool
+		name       string
+		terraform  string
+		legacyFile string
+		reported   bool
 	}{
 		{
-			name:        "a file exclude_from_copy leaves out does not declare the output",
-			terraform:   `exclude_from_copy = ["legacy.tf"]`,
-			legacyFile:  "vpc/legacy.tf",
-			experiments: []string{experiment.OutputsBlock},
-			reported:    true,
+			name:       "a file exclude_from_copy leaves out does not declare the output",
+			terraform:  `exclude_from_copy = ["legacy.tf"]`,
+			legacyFile: "vpc/legacy.tf",
+			reported:   true,
 		},
 		{
-			name:        "a unit that runs in place keeps every file",
-			terraform:   "exclude_from_copy       = [\"legacy.tf\"]\n  no_dot_terragrunt_cache = true",
-			legacyFile:  "vpc/legacy.tf",
-			experiments: []string{experiment.OutputsBlock},
-			reported:    false,
+			name:       "a unit that runs in place keeps every file",
+			terraform:  "exclude_from_copy       = [\"legacy.tf\"]\n  no_dot_terragrunt_cache = true",
+			legacyFile: "vpc/legacy.tf",
+			reported:   false,
 		},
 		{
-			name:        "a file whose name starts with a dot does not declare the output, even in place",
-			terraform:   "no_dot_terragrunt_cache = true",
-			legacyFile:  "vpc/.legacy.tf",
-			experiments: []string{experiment.OutputsBlock},
-			reported:    true,
+			name:       "a file whose name starts with a dot does not declare the output, even in place",
+			terraform:  "no_dot_terragrunt_cache = true",
+			legacyFile: "vpc/.legacy.tf",
+			reported:   true,
 		},
 	}
 
@@ -1938,7 +1917,7 @@ outputs {
 `,
 			}
 
-			result := runValidate(t, &validateRun{files: files, experiments: tc.experiments, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			if !tc.reported {
 				require.NoError(t, result.err)
@@ -2051,10 +2030,9 @@ outputs {
 
 			v := venv.MemVenv().WithExec(versionProbe(tc.probes))
 			result := runValidateIn(t, v, venvtest.Root("/repo"), &validateRun{
-				files:       files,
-				experiments: []string{experiment.OutputsBlock},
-				outputs:     true,
-				tfPath:      tc.tfPath,
+				files:   files,
+				outputs: true,
+				tfPath:  tc.tfPath,
 			})
 
 			if tc.missing == "" {
@@ -2122,7 +2100,6 @@ outputs {
 
 	result := runValidateIn(t, venv.MemVenv().WithFS(fsys).WithExec(exec), venvtest.Root("/repo"), &validateRun{
 		files:           files,
-		experiments:     []string{experiment.OutputsBlock},
 		outputs:         true,
 		authProviderCmd: "fetch-creds",
 	})
@@ -2178,9 +2155,8 @@ terraform {
 	})
 
 	result := runValidateIn(t, v, venvtest.Root("/repo"), &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		outputs:     true,
+		files:   files,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -2227,9 +2203,8 @@ terraform {
 	v := venv.MemVenv().WithFS(vfs.NewOSFS()).WithHTTP(missing).WithExec(probe)
 
 	result := runValidateIn(t, v, t.TempDir(), &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		outputs:     true,
+		files:   files,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -2268,9 +2243,8 @@ outputs {
 
 	v := venv.MemVenv()
 	result := runValidateIn(t, v, venvtest.Root("/repo"), &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		outputs:     true,
+		files:   files,
+		outputs: true,
 	})
 
 	require.ErrorAs(t, result.err, new(validate.OutputsContractError))
@@ -2308,7 +2282,7 @@ inputs = {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.Error(t, result.err)
 	require.Len(t, result.diags, 2)
@@ -2410,7 +2384,7 @@ dependency "db" {
 			}
 			maps.Copy(files, tc.files)
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			found := 0
 
@@ -2742,7 +2716,7 @@ include "root" {
 				delete(files, "app/terragrunt.hcl")
 			}
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			require.Error(t, result.err)
 			require.Len(t, result.diags, 1)
@@ -2774,9 +2748,8 @@ func TestRunValidateChecksOutputsContractsOnlyWithTheFlag(t *testing.T) {
 			t.Parallel()
 
 			result := runValidate(t, &validateRun{
-				files:       files,
-				experiments: []string{experiment.OutputsBlock},
-				outputs:     tc.outputs,
+				files:   files,
+				outputs: tc.outputs,
 			})
 
 			if !tc.reported {
@@ -2808,7 +2781,7 @@ outputs {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}})
+	result := runValidate(t, &validateRun{files: files})
 
 	require.NoError(t, result.err)
 	require.Empty(t, result.diags)
@@ -2819,7 +2792,7 @@ func TestRunValidateOutputsContractsNamesAnEmptyOutputsBlock(t *testing.T) {
 
 	files := withFiles(outputsContractFiles, map[string]string{"vpc/terragrunt.hcl": "outputs {}\n"})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.Error(t, result.err)
 	require.Len(t, result.diags, 1)
@@ -2843,7 +2816,7 @@ dependency "vpc" {
 `,
 	})
 
-	result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+	result := runValidate(t, &validateRun{files: files, outputs: true})
 
 	require.Error(t, result.err)
 	require.Len(t, result.diags, 1)
@@ -3025,7 +2998,7 @@ outputs {
 				files["vpc/terragrunt.autoinclude.hcl"] = tc.autoInclude
 			}
 
-			result := runValidate(t, &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true})
+			result := runValidate(t, &validateRun{files: files, outputs: true})
 
 			require.Error(t, result.err)
 			require.Len(t, result.diags, 1)
@@ -3074,7 +3047,7 @@ include "origin" {
 
 	v := venv.MemVenv()
 	root := venvtest.Root("/repo")
-	run := &validateRun{files: files, experiments: []string{experiment.OutputsBlock}, outputs: true}
+	run := &validateRun{files: files, outputs: true}
 
 	require.NoError(t, runValidateIn(t, v, root, run).err)
 
@@ -3105,9 +3078,8 @@ func TestRunValidateOutputsContractsIgnoresAnAutoincludeFileThatFailsItsStat(t *
 	files := withFiles(outputsContractFiles, map[string]string{"vpc/terragrunt.hcl": includedOutputs})
 
 	result := runValidateIn(t, venv.MemVenv().WithFS(fsys), root, &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		outputs:     true,
+		files:   files,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -3180,10 +3152,9 @@ include "z" {
 			files[tc.unitFile] = tc.unit
 
 			result := runValidate(t, &validateRun{
-				files:       files,
-				experiments: []string{experiment.OutputsBlock},
-				inputs:      true,
-				outputs:     true,
+				files:   files,
+				inputs:  true,
+				outputs: true,
 			})
 
 			require.Error(t, result.err)
@@ -3233,10 +3204,9 @@ inputs = {
 	})
 
 	result := runValidate(t, &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		inputs:      true,
-		outputs:     true,
+		files:   files,
+		inputs:  true,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -3278,10 +3248,9 @@ dependency "vpc" {
 	delete(files, "app/terragrunt.hcl")
 
 	result := runValidate(t, &validateRun{
-		files:       files,
-		experiments: []string{experiment.OutputsBlock},
-		inputs:      true,
-		outputs:     true,
+		files:   files,
+		inputs:  true,
+		outputs: true,
 	})
 
 	require.Error(t, result.err)
@@ -3298,33 +3267,6 @@ dependency "vpc" {
 	require.Len(t, subjects, 1)
 	require.Equal(t, filepath.Join(result.root, "root.hcl"), subjects[0].Filename)
 	require.Equal(t, 6, subjects[0].Start.Line)
-}
-
-// TestRunOutputsFlagRequiresExperiment expects --outputs to fail while the outputs-block experiment is off.
-func TestRunOutputsFlagRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name   string
-		inputs bool
-	}{
-		{name: "the command fails before it reads a unit", inputs: true},
-		{name: "the check of a unit fails when it is reached directly"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			result := runValidate(t, &validateRun{
-				files:   map[string]string{"app/terragrunt.hcl": "\n"},
-				inputs:  tc.inputs,
-				outputs: true,
-			})
-
-			require.ErrorIs(t, result.err, validate.ErrOutputsExperimentRequired)
-		})
-	}
 }
 
 // TestRunValidateOutputsContractsOpenNoConfigAgain expects the contract check to open no config more often than a
@@ -3359,9 +3301,8 @@ dependency "network" {
 	opens := func(outputs bool) map[string]int {
 		fsys := newOpenCountingFS()
 		result := runValidateIn(t, venv.MemVenv().WithFS(fsys), venvtest.Root("/repo"), &validateRun{
-			files:       files,
-			experiments: []string{experiment.OutputsBlock},
-			outputs:     outputs,
+			files:   files,
+			outputs: outputs,
 		})
 
 		require.NoError(t, result.err)
@@ -3383,7 +3324,8 @@ dependency "network" {
 	}
 }
 
-// TestRunValidateOutputsContractsOpenNoConfigAgainWithoutAContract expects the experiment alone to reread no unit.
+// TestRunValidateOutputsContractsOpenNoConfigAgainWithoutAContract expects --outputs to reread no unit when no unit
+// declares outputs.
 func TestRunValidateOutputsContractsOpenNoConfigAgainWithoutAContract(t *testing.T) {
 	t.Parallel()
 
@@ -3413,13 +3355,9 @@ inputs = {
 `,
 	}
 
-	opens := func(experiments ...string) int {
+	opens := func(run *validateRun) int {
 		fsys := newOpenCountingFS()
-		result := runValidateIn(t, venv.MemVenv().WithFS(fsys), venvtest.Root("/repo"), &validateRun{
-			files:       files,
-			experiments: experiments,
-			outputs:     len(experiments) > 0,
-		})
+		result := runValidateIn(t, venv.MemVenv().WithFS(fsys), venvtest.Root("/repo"), run)
 
 		require.NoError(t, result.err)
 		assert.Empty(t, result.diags)
@@ -3427,8 +3365,8 @@ inputs = {
 		return fsys.count(filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath))
 	}
 
-	without := opens()
-	with := opens(experiment.OutputsBlock)
+	without := opens(&validateRun{files: files})
+	with := opens(&validateRun{files: files, outputs: true})
 
 	assert.Positive(t, without)
 	assert.Equal(t, without, with)

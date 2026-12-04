@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 )
@@ -58,7 +57,7 @@ func TestTFOutputsBlockDeclaredMocksStandInBeforeApply(t *testing.T) {
 
 			stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 				t,
-				"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+unitPath,
+				"terragrunt plan --non-interactive --working-dir "+unitPath,
 			)
 			require.NoError(t, err)
 			assert.Contains(t, stdout, tc.wantVPCID)
@@ -78,32 +77,12 @@ func TestTFOutputsBlockDeclaredMocksReachVariablesBlock(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+
+		"terragrunt plan --non-interactive --working-dir "+
 			filepath.Join(rootPath, "app"),
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-mock")
 	assert.Contains(t, stdout, "subnet-mock-1")
-}
-
-func TestTFOutputsBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.OutputsBlock)
-
-	rootPath := filepath.Join(helpers.CopyEnvironment(t, testFixtureOutputsBlock), testFixtureOutputsBlock)
-
-	_, _, err := helpers.RunTerragruntCommandWithOutput(
-		t,
-		"terragrunt plan --non-interactive --working-dir "+filepath.Join(rootPath, "vpc"),
-	)
-	require.ErrorContains(t, err, "--experiment outputs-block")
-
-	_, _, err = helpers.RunTerragruntCommandWithOutput(
-		t,
-		"terragrunt plan --non-interactive --working-dir "+filepath.Join(rootPath, "app"),
-	)
-	require.ErrorContains(t, err, "--experiment outputs-block")
 }
 
 func TestTFOutputsBlockStateOutputsReachDependents(t *testing.T) {
@@ -113,14 +92,14 @@ func TestTFOutputsBlockStateOutputsReachDependents(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt run --all apply --experiment outputs-block --non-interactive --working-dir "+rootPath,
+		"terragrunt run --all apply --non-interactive --working-dir "+rootPath,
 	)
 	require.NoError(t, err)
 
 	for _, unit := range []string{"app", "app-override"} {
 		stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 			t,
-			"terragrunt output -json --experiment outputs-block --non-interactive --working-dir "+filepath.Join(rootPath, unit),
+			"terragrunt output -json --non-interactive --working-dir "+filepath.Join(rootPath, unit),
 		)
 		require.NoError(t, err)
 
@@ -141,7 +120,7 @@ func TestTFOutputsBlockHCLValidateChecksContracts(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt hcl validate --outputs --experiment outputs-block --working-dir "+validPath,
+		"terragrunt hcl validate --outputs --working-dir "+validPath,
 	)
 	require.NoError(t, err)
 
@@ -152,7 +131,7 @@ func TestTFOutputsBlockHCLValidateChecksContracts(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt hcl validate --outputs --experiment outputs-block --working-dir "+invalidPath,
+		"terragrunt hcl validate --outputs --working-dir "+invalidPath,
 	)
 	require.Error(t, err)
 	assert.Contains(t, stdout, "Declared output not in module")
@@ -170,7 +149,7 @@ func TestTFOutputsBlockMergesMocksWithState(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt apply -auto-approve --experiment outputs-block --non-interactive --working-dir "+
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+
 			filepath.Join(rootPath, "vpc"),
 	)
 	require.NoError(t, err)
@@ -181,7 +160,7 @@ func TestTFOutputsBlockMergesMocksWithState(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+filepath.Join(rootPath, "app"),
+		"terragrunt plan --non-interactive --working-dir "+filepath.Join(rootPath, "app"),
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-real")
@@ -189,7 +168,7 @@ func TestTFOutputsBlockMergesMocksWithState(t *testing.T) {
 
 	_, _, err = helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt apply -auto-approve --experiment outputs-block --non-interactive --working-dir "+
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+
 			filepath.Join(rootPath, "app"),
 	)
 	require.ErrorContains(t, err, `has no output "nat_id"`)
@@ -203,7 +182,7 @@ func TestTFOutputsBlockOutputsFollowOutputStrategies(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+appPath,
+		"terragrunt plan --non-interactive --working-dir "+appPath,
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-mock")
@@ -212,14 +191,14 @@ func TestTFOutputsBlockOutputsFollowOutputStrategies(t *testing.T) {
 
 	_, _, err = helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt apply -auto-approve --experiment outputs-block --non-interactive --working-dir "+
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+
 			filepath.Join(rootPath, "vpc"),
 	)
 	require.NoError(t, err)
 
 	stdout, _, err = helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+appPath,
+		"terragrunt plan --non-interactive --working-dir "+appPath,
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-real")
@@ -235,32 +214,32 @@ func TestTFOutputsBlockStackUnitsGiveDeclaredMocks(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt stack generate --experiment outputs-block --non-interactive --working-dir "+livePath,
+		"terragrunt stack generate --non-interactive --working-dir "+livePath,
 	)
 	require.NoError(t, err)
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+appPath,
+		"terragrunt plan --non-interactive --working-dir "+appPath,
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-mock")
 
 	_, _, err = helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt apply -auto-approve --experiment outputs-block --non-interactive --working-dir "+appPath,
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+appPath,
 	)
 	require.Error(t, err)
 
 	_, _, err = helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt stack run apply --experiment outputs-block --non-interactive --working-dir "+livePath,
+		"terragrunt stack run apply --non-interactive --working-dir "+livePath,
 	)
 	require.NoError(t, err)
 
 	stdout, _, err = helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt plan --experiment outputs-block --non-interactive --working-dir "+appPath,
+		"terragrunt plan --non-interactive --working-dir "+appPath,
 	)
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "vpc-real")
@@ -275,7 +254,7 @@ func TestTFOutputsBlockDeclaredMocksReachEveryCommandWithoutAllowedCommands(t *t
 	for _, command := range []string{"plan", "apply -auto-approve"} {
 		stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 			t,
-			"terragrunt "+command+" --experiment outputs-block --non-interactive --working-dir "+appPath,
+			"terragrunt "+command+" --non-interactive --working-dir "+appPath,
 		)
 		require.NoError(t, err)
 		require.Contains(t, stdout, "vpc-mock")
@@ -289,7 +268,7 @@ func TestTFOutputsBlockApplyFailsOnANullOutput(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt run --all apply --experiment outputs-block --non-interactive --working-dir "+rootPath,
+		"terragrunt run --all apply --non-interactive --working-dir "+rootPath,
 	)
 
 	var missing run.RequiredOutputsMissingError

@@ -700,10 +700,7 @@ func decodeDependencies(
 			return nil, err
 		}
 
-		depCtx = depCtx.WithDecodeList(TerragruntFlags).WithSkipOutputsResolution().WithDiagnosticsSuppressed()
-		if pctx.Experiments.Evaluate(experiment.OutputsBlock) {
-			depCtx = depCtx.WithDecodeList(TerragruntFlags, OutputsBlock)
-		}
+		depCtx = depCtx.WithDecodeList(TerragruntFlags, OutputsBlock).WithSkipOutputsResolution().WithDiagnosticsSuppressed()
 
 		depConfig, err := s.ResolvePartialConfig(ctx, l, v, depCtx, depPath)
 		if err != nil {
@@ -911,14 +908,6 @@ func DependencyBlocksToCtyValue(
 			if err := dependencyConfig.setRenderedOutputs(ctx, l, v, s, pctx); err != nil {
 				if errors.As(err, new(DependencyBlockError)) {
 					return err
-				}
-
-				if experimentErr, ok := errors.AsType[OutputsBlockRequiresExperimentError](err); ok {
-					return DependencyBlockError{
-						Name:       dependencyConfig.Name,
-						ConfigPath: pctx.TerragruntConfigPath,
-						Err:        experimentErr,
-					}
 				}
 
 				return fmt.Errorf("resolving dependency %q outputs: %w", dependencyConfig.Name, err)

@@ -39,10 +39,6 @@ import (
 // Returns an error when --inputs is combined with --show-config-path or
 // --json, or when --strict is set without --inputs.
 func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *config.Store, opts *options.TerragruntOptions) error {
-	if err := outputsExperimentErr(opts); err != nil {
-		return err
-	}
-
 	if opts.HCLValidateInputs {
 		if opts.HCLValidateShowConfigPath {
 			return fmt.Errorf(

@@ -5,8 +5,6 @@ import (
 	"slices"
 
 	"github.com/zclconf/go-cty/cty"
-
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 )
 
 const (
@@ -88,14 +86,10 @@ func (c *OutputsConfig) Merge(other *OutputsConfig) {
 	}
 }
 
-// Validate checks that the experiment is on, no output is declared twice and merge_with_state names a mock strategy.
-func (c *OutputsConfig) Validate(experiments experiment.Experiments, configPath string) error {
+// Validate checks that no output is declared twice and that merge_with_state names a mock strategy.
+func (c *OutputsConfig) Validate(configPath string) error {
 	if c == nil {
 		return nil
-	}
-
-	if !experiments.Evaluate(experiment.OutputsBlock) {
-		return OutputsBlockRequiresExperimentError{ConfigPath: configPath}
 	}
 
 	var errs []error

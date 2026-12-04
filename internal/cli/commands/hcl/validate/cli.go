@@ -6,7 +6,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
@@ -71,11 +70,8 @@ func NewFlags(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) clihe
 				Name:        OutputsFlagName,
 				EnvVars:     tgPrefix.EnvVars(OutputsFlagName),
 				Destination: &opts.HCLValidateOutputs,
-				Usage: flags.ExperimentUsage(
-					opts.Experiments,
-					experiment.OutputsBlock,
-					"Checks that each output a unit declares exists in its OpenTofu/Terraform module and that its dependents read and mock only declared outputs.",
-				),
+				Usage: "Checks that each output a unit declares exists in its OpenTofu/Terraform module " +
+					"and that its dependents read and mock only declared outputs.",
 			},
 		),
 
@@ -84,11 +80,8 @@ func NewFlags(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) clihe
 				Name:        OutputsMockedFlagName,
 				EnvVars:     tgPrefix.EnvVars(OutputsMockedFlagName),
 				Destination: &opts.HCLValidateOutputsMocked,
-				Usage: flags.ExperimentUsage(
-					opts.Experiments,
-					experiment.OutputsBlock,
-					"Checks that each dependency output a unit reads has a mock value, in mock_outputs or in the outputs block of the dependency.",
-				),
+				Usage: "Checks that each dependency output a unit reads has a mock value, " +
+					"in mock_outputs or in the outputs block of the dependency.",
 			},
 		),
 
