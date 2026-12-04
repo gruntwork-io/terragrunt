@@ -64,8 +64,8 @@ func (client *Client) CreateGCSBucketIfNecessary(
 	bucketName string,
 	opts *backend.Options,
 ) error {
-	if client.DoesGCSBucketExist(ctx, bucketName) {
-		return nil
+	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil || exists {
+		return err
 	}
 
 	// A project must be specified in order for terragrunt to automatically create a storage bucket.
@@ -122,7 +122,9 @@ func (client *Client) CheckIfGCSVersioningEnabled(
 ) (bool, error) {
 	bucket := client.Bucket(bucketName)
 
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
+	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil {
+		return false, err
+	} else if !exists {
 		return false, backend.NewBucketDoesNotExistError(bucketName)
 	}
 
@@ -253,7 +255,7 @@ func (client *Client) WaitUntilGCSBucketExists(
 	l.Debugf("Waiting for bucket %s to be created", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if client.DoesGCSBucketExist(ctx, bucketName) {
+		if client.isGCSBucketVisible(ctx, l, bucketName) {
 			l.Debugf("GCS bucket %s created.", bucketName)
 			return nil
 		}
@@ -271,9 +273,8 @@ func (client *Client) WaitUntilGCSBucketExists(
 	return MaxRetriesWaitingForGCSBucketExceeded(bucketName)
 }
 
-// DoesGCSBucketExist returns true if the GCS bucket specified in the given config exists and the current user has the
-// ability to access it.
-func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string) bool {
+// DoesGCSBucketExist returns false with a nil error only when GCS reports the bucket as missing.
+func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string) (bool, error) {
 	bucketHandle := client.Bucket(bucketName)
 
 	// TODO - the code below attempts to determine whether the storage bucket exists by making a making a number of API
@@ -281,16 +282,28 @@ func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string)
 	// should be improved once the appropriate API call is added. For more info see:
 	// https://github.com/GoogleCloudPlatform/google-cloud-go/blob/de879f7be552d57556875b8aaa383bce9396cc8c/storage/integration_test.go#L1231
 	if _, err := bucketHandle.Attrs(ctx); err != nil {
-		// ErrBucketNotExist
-		return false
+		if errors.Is(err, storage.ErrBucketNotExist) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("error checking if GCS bucket %s exists: %w", bucketName, err)
 	}
 
 	it := bucketHandle.Objects(ctx, nil)
 	if _, err := it.Next(); errors.Is(err, storage.ErrBucketNotExist) {
-		return false
+		return false, nil
 	}
 
-	return true
+	return true, nil
+}
+
+func (client *Client) isGCSBucketVisible(ctx context.Context, l log.Logger, bucketName string) bool {
+	exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+	if err != nil {
+		l.Debugf("Treating GCS bucket %s as not visible: %v", bucketName, err)
+	}
+
+	return exists
 }
 
 // DeleteGCSBucketIfNecessary deletes the given GCS bucket with all its objects if it exists.
@@ -299,8 +312,8 @@ func (client *Client) DeleteGCSBucketIfNecessary(
 	l log.Logger,
 	bucketName string,
 ) error {
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return nil
+	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil || !exists {
+		return err
 	}
 
 	description := fmt.Sprintf("Delete GCS bucket %s with retry", bucketName)
@@ -346,7 +359,7 @@ func (client *Client) WaitUntilGCSBucketDeleted(
 	l.Debugf("Waiting for bucket %s to be deleted", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if !client.DoesGCSBucketExist(ctx, bucketName) {
+		if !client.isGCSBucketVisible(ctx, l, bucketName) {
 			l.Debugf("GCS bucket %s deleted.", bucketName)
 			return nil
 		} else if retries < maxRetriesWaitingForGcsBucket-1 {
@@ -368,8 +381,8 @@ func (client *Client) DeleteGCSObjectIfNecessary(
 	l log.Logger,
 	bucketName, prefix string,
 ) error {
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return nil
+	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil || !exists {
+		return err
 	}
 
 	description := fmt.Sprintf(
