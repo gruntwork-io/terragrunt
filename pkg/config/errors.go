@@ -839,19 +839,6 @@ func (err DeepMergeRequiresExperimentError) Error() string {
 	)
 }
 
-// VariablesBlockRequiresExperimentError is returned when a config sets a variables block without the
-// variables-block experiment enabled.
-type VariablesBlockRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err VariablesBlockRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"the variables block in %s requires the 'variables-block' experiment; enable it with --experiment variables-block",
-		err.ConfigPath,
-	)
-}
-
 // InvalidVariablesKindError is returned when a variables block sets a kind Terragrunt does not know.
 type InvalidVariablesKindError struct {
 	ConfigPath string

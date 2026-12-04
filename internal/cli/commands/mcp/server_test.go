@@ -18,7 +18,6 @@ import (
 
 	tgmcp "github.com/gruntwork-io/terragrunt/internal/cli/commands/mcp"
 	"github.com/gruntwork-io/terragrunt/internal/engine"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
@@ -618,9 +617,7 @@ func TestRenderConfigToolSummarizesVariablesBlocks(t *testing.T) {
 		0o644,
 	))
 
-	session := newTestSessionWithOptions(t, dir, func(o *tgmcp.Options) {
-		require.NoError(t, o.Experiments.EnableExperiment(experiment.VariablesBlock))
-	})
+	session := newTestSession(t, dir)
 
 	var out renderConfigOutput
 

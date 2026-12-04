@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds"
@@ -378,7 +377,6 @@ func TestRunNoDotTerragruntCacheInitKeepsFileOfUnusedKindWhenConfigIsElsewhere(t
 	}
 
 	opts := newAutoInitConfigElsewhereOpts(t, s)
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	require.NoError(t, run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()))
 

@@ -11,7 +11,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
@@ -285,20 +284,11 @@ func withoutInputs(inputs map[string]any, names map[string]struct{}) map[string]
 
 // convertVariablesBlocks parses the variables blocks of the config file at configPath.
 //
-// Returns [VariablesBlockRequiresExperimentError] when there are blocks and the variables-block experiment is off,
-// [InvalidVariablesKindError] when a block sets a kind other than env, tfvar, or json, and
+// Returns [InvalidVariablesKindError] when a block sets a kind other than env, tfvar, or json, and
 // [InvalidVariablesInputsError] when a block sets inputs to something other than a map.
-func convertVariablesBlocks(
-	pctx *ParsingContext,
-	configPath string,
-	blocks []VariablesBlock,
-) ([]VariablesConfig, error) {
+func convertVariablesBlocks(configPath string, blocks []VariablesBlock) ([]VariablesConfig, error) {
 	if len(blocks) == 0 {
 		return nil, nil
-	}
-
-	if !pctx.Experiments.Evaluate(experiment.VariablesBlock) {
-		return nil, VariablesBlockRequiresExperimentError{ConfigPath: configPath}
 	}
 
 	parsed := make([]VariablesConfig, 0, len(blocks))

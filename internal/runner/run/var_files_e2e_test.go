@@ -16,7 +16,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
 	"github.com/gruntwork-io/terragrunt/internal/report"
@@ -250,7 +249,6 @@ func TestRunRemovesStaleVarFilesFromCacheDir(t *testing.T) {
 	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 	l := logger.CreateLogger()
 	opts := newRunE2EOpts(t, s, "plan")
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	withFiles := &runcfg.RunConfig{
 		TFVarsInputs: map[string]any{"name": "value"},
@@ -269,51 +267,28 @@ func TestRunRemovesStaleVarFilesFromCacheDir(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(workingDir, run.JSONVarsFile))
 }
 
-func TestRunReservesVarFileNamesOnlyWithTheExperiment(t *testing.T) {
+func TestRunReservesVarFileNamesInCacheDir(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name       string
-		experiment bool
-	}{
-		{name: "experiment off", experiment: false},
-		{name: "experiment on", experiment: true},
-	}
+	s := setupRunE2EScaffold(t)
+	require.NoError(t, os.WriteFile(filepath.Join(s.dir, run.TFVarsFile), []byte(`name = "mine"`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(s.dir, run.JSONVarsFile), []byte(`{"other": "mine"}`), 0o644))
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	rec := &recorder{}
+	v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
 
-			s := setupRunE2EScaffold(t)
-			require.NoError(t, os.WriteFile(filepath.Join(s.dir, run.TFVarsFile), []byte(`name = "mine"`), 0o644))
-			require.NoError(t, os.WriteFile(filepath.Join(s.dir, run.JSONVarsFile), []byte(`{"other": "mine"}`), 0o644))
+	require.NoError(
+		t,
+		run.Run(
+			t.Context(), logger.CreateLogger(), v, newRunE2EOpts(t, s, "plan"),
+			report.NewReport(), &runcfg.RunConfig{}, creds.NewGetter(),
+		),
+	)
 
-			rec := &recorder{}
-			v := venv.MemVenv().WithExec(vexec.NewMemExec(rec.handler(vexec.Result{}))).WithFS(vfs.NewOSFS())
+	workingDir := cacheWorkingDir(t, s)
 
-			opts := newRunE2EOpts(t, s, "plan")
-			if tc.experiment {
-				require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
-			}
-
-			require.NoError(
-				t,
-				run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), &runcfg.RunConfig{}, creds.NewGetter()),
-			)
-
-			workingDir := cacheWorkingDir(t, s)
-
-			if tc.experiment {
-				assert.NoFileExists(t, filepath.Join(workingDir, run.TFVarsFile))
-				assert.NoFileExists(t, filepath.Join(workingDir, run.JSONVarsFile))
-
-				return
-			}
-
-			assert.FileExists(t, filepath.Join(workingDir, run.TFVarsFile))
-			assert.FileExists(t, filepath.Join(workingDir, run.JSONVarsFile))
-		})
-	}
+	assert.NoFileExists(t, filepath.Join(workingDir, run.TFVarsFile))
+	assert.NoFileExists(t, filepath.Join(workingDir, run.JSONVarsFile))
 }
 
 func TestRunNoDotTerragruntCacheVarFilesAreWrittenForTheRun(t *testing.T) {
@@ -425,7 +400,6 @@ func TestRunNoDotTerragruntCacheKeepsFileOfUnusedKind(t *testing.T) {
 	}
 
 	opts := newRunE2EOpts(t, s, "plan")
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	require.NoError(t, run.Run(t.Context(), logger.CreateLogger(), v, opts, report.NewReport(), cfg, creds.NewGetter()))
 
