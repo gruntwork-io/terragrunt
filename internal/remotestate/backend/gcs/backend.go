@@ -68,11 +68,12 @@ func (backend *Backend) NeedsBootstrap(
 		}
 	}()
 
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return true, nil
+	exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+	if err != nil {
+		return false, err
 	}
 
-	return false, nil
+	return !exists, nil
 }
 
 // Bootstrap the remote state GCS bucket specified in the given config. This function will validate the config

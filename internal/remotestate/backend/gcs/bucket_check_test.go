@@ -113,6 +113,42 @@ func TestDeleteReportsFailedBucketCheck(t *testing.T) {
 	}
 }
 
+// TestDoesGCSBucketExist checks that a bucket counts as missing only when GCS reports it as missing.
+func TestDoesGCSBucketExist(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		fake       *fakeGCS
+		name       string
+		wantExists bool
+		wantErr    bool
+	}{
+		{name: "bucket exists", fake: &fakeGCS{buckets: []string{checkedBucket}}, wantExists: true},
+		{name: "bucket reported missing", fake: &fakeGCS{}},
+		{name: "access denied", fake: &fakeGCS{denied: true}, wantErr: true},
+		{name: "credentials refused", fake: &fakeGCS{refusal: errCredentialsRefused}, wantErr: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			client, err := gcsbackend.NewClient(
+				t.Context(),
+				gcsVenv(tc.fake),
+				&gcsbackend.ExtendedRemoteStateConfigGCS{},
+				&backend.Options{},
+			)
+			require.NoError(t, err)
+
+			exists, err := client.DoesGCSBucketExist(t.Context(), checkedBucket)
+
+			assert.Equal(t, tc.wantExists, exists)
+			assert.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+		})
+	}
+}
+
 // TestBootstrapCreatesMissingBucket checks that a bucket GCS reports as missing is created with a single request.
 func TestBootstrapCreatesMissingBucket(t *testing.T) {
 	t.Parallel()
@@ -160,6 +196,8 @@ type fakeGCS struct {
 	buckets []string
 	log     []string
 	mu      sync.Mutex
+	// denied makes GCS answer every request with 403.
+	denied bool
 }
 
 // changes returns the requests that were not reads, in the order they arrived, as "METHOD path".
@@ -186,6 +224,10 @@ func (fake *fakeGCS) handle(_ context.Context, req *http.Request) (*http.Respons
 }
 
 func (fake *fakeGCS) answer(req *http.Request) (*http.Response, error) {
+	if fake.denied {
+		return gcsError(http.StatusForbidden), nil
+	}
+
 	if req.Method == http.MethodPost && req.URL.Path == bucketsPath {
 		return fake.createBucket(req)
 	}
