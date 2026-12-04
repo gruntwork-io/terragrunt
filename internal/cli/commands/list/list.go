@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,8 +20,10 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/os/stdout"
 	"github.com/gruntwork-io/terragrunt/internal/queue"
+	"github.com/gruntwork-io/terragrunt/internal/spinner"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/view/dag"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -28,7 +31,7 @@ import (
 )
 
 // Run runs the list command.
-func Run(ctx context.Context, l log.Logger, v *venv.Venv, opts *Options) error {
+func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *config.Store, opts *Options) error {
 	d, err := discovery.NewForDiscoveryCommand(l, v.FS, &discovery.DiscoveryCommandOptions{
 		WorkingDir:        opts.WorkingDir,
 		QueueConstructAs:  opts.QueueConstructAs,
@@ -42,7 +45,7 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, opts *Options) error {
 		return err
 	}
 
-	d, cleanupWorktrees, err := discoverysetup.Worktrees(ctx, l, v, opts.TerragruntOptions, d)
+	d, cleanupWorktrees, err := discoverysetup.Worktrees(ctx, l, v, s, opts.TerragruntOptions, d)
 
 	defer cleanupWorktrees(ctx)
 
@@ -61,7 +64,16 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, opts *Options) error {
 		"no_hidden":    opts.NoHidden,
 		"dependencies": opts.Dependencies || opts.Mode == ModeDAG,
 	}, func(ctx context.Context, l log.Logger) error {
-		components, discoverErr = d.Discover(ctx, l, v, opts.TerragruntOptions)
+		discoverErr = spinner.ShowAfter(ctx, l, spinner.Messages{
+			Working: "Discovering units...",
+			Done:    "Discovered units",
+		}, func() error {
+			var err error
+
+			components, err = d.Discover(ctx, l, v, s, opts.TerragruntOptions)
+
+			return err
+		})
 
 		if span := trace.SpanFromContext(ctx); span.IsRecording() {
 			span.SetAttributes(attribute.Int("component_count", len(components)))
@@ -70,8 +82,16 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, opts *Options) error {
 		return discoverErr
 	})
 	if err != nil {
+		// Discover returns no components with this error, so logging it
+		// and carrying on would print an empty result.
+		if coexistenceErr, ok := errors.AsType[discovery.CoexistenceError](err); ok {
+			return coexistenceErr
+		}
+
 		l.Debugf("Errors encountered while discovering components:\n%s", err)
 	}
+
+	order := dependenciesFirst
 
 	switch opts.Mode {
 	case ModeNormal:
@@ -87,6 +107,10 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, opts *Options) error {
 			}
 
 			components = q.Components()
+
+			if !slices.ContainsFunc(q.Entries, (*queue.Entry).IsUp) {
+				order = dependentsFirst
+			}
 
 			return nil
 		})
@@ -122,7 +146,7 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, opts *Options) error {
 	case FormatText:
 		return outputText(l, v, listedComponents)
 	case FormatTree:
-		return outputTree(l, v, opts, listedComponents, opts.Mode)
+		return outputTree(l, v, opts, listedComponents, order)
 	case FormatLong:
 		return outputLong(l, v, opts, listedComponents)
 	case FormatDot:
@@ -133,6 +157,16 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, opts *Options) error {
 		return errors.New("invalid format: " + opts.Format)
 	}
 }
+
+// treeOrder is the order in which a DAG tree nests units.
+type treeOrder int
+
+const (
+	// dependenciesFirst nests each unit below its dependencies, the order of an apply.
+	dependenciesFirst treeOrder = iota
+	// dependentsFirst nests each unit below its dependents, the order of a destroy.
+	dependentsFirst
+)
 
 func discoveredToListed(
 	l log.Logger,
@@ -319,11 +353,11 @@ func outputTree(
 	v *venv.Venv,
 	opts *Options,
 	components dag.ListedComponents,
-	sort string,
+	order treeOrder,
 ) error {
 	s := dag.NewTreeStyler(stdout.ShouldColor(l, v))
 
-	return renderTree(v.Writers.Writer, opts, components, s, sort)
+	return renderTree(v.Writers.Writer, opts, components, s, order)
 }
 
 // outputDot outputs the discovered components in GraphViz DOT format.
@@ -398,11 +432,15 @@ func renderTree(
 	opts *Options,
 	components dag.ListedComponents,
 	s *dag.TreeStyler,
-	_ string,
+	order treeOrder,
 ) error {
 	var t *tree.Tree
 
 	if opts.Mode == ModeDAG {
+		if order == dependentsFirst {
+			components = invertDependencies(components)
+		}
+
 		t = dag.GenerateDAGTree(components, s)
 	} else {
 		t = generateTree(components, s)
@@ -416,6 +454,34 @@ func renderTree(
 	}
 
 	return nil
+}
+
+// invertDependencies returns copies of components whose Dependencies list the
+// components that depend on them. [dag.GenerateDAGTree] then nests each unit
+// below its dependents, as [dag.FromComponentsReversed] does for the destroy
+// order of a run. An edge to a component missing from components is dropped.
+func invertDependencies(components dag.ListedComponents) dag.ListedComponents {
+	inverted := make(dag.ListedComponents, len(components))
+	byPath := make(map[string]*dag.ListedComponent, len(components))
+
+	for i, c := range components {
+		inverted[i] = &dag.ListedComponent{
+			Type:     c.Type,
+			Path:     c.Path,
+			Excluded: c.Excluded,
+		}
+		byPath[c.Path] = inverted[i]
+	}
+
+	for i, c := range components {
+		for _, dep := range c.Dependencies {
+			if target, ok := byPath[dep.Path]; ok {
+				target.Dependencies = append(target.Dependencies, inverted[i])
+			}
+		}
+	}
+
+	return inverted
 }
 
 // getMaxCols returns the maximum number of columns

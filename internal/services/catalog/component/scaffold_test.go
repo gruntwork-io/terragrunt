@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -31,7 +32,13 @@ func TestScaffoldCopiesIntoDestination(t *testing.T) {
 
 	require.NoError(t, fsys.MkdirAll(testDstDir, 0o755))
 
-	result, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	result, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 	require.NoError(t, err)
 	assert.Equal(t, testDstDir, result.Dir)
 
@@ -59,11 +66,17 @@ inputs = {
 
 	require.NoError(t, fsys.MkdirAll(testDstDir, 0o755))
 
-	result, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	result, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 	require.NoError(t, err)
 	assert.True(t, result.ValuesWritten)
 	assert.False(t, result.ValuesSkipped)
-	assert.Equal(t, []string{"app", "env", "region"}, result.References.Required)
+	assert.Equal(t, []string{"app", "env", "region"}, requiredNames(result.References))
 
 	valuesPath := filepath.Join(testDstDir, "terragrunt.values.hcl")
 	assertFileExistsFS(t, fsys, valuesPath)
@@ -96,7 +109,11 @@ func TestScaffoldWritesSuppliedValues(t *testing.T) {
 		`locals { region = values.region }`)
 	require.NoError(t, fsys.MkdirAll(testDstDir, 0o755))
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
 		map[string]string{"region": `"us-east-1"`},
 	)
 	require.NoError(t, err)
@@ -118,7 +135,13 @@ func TestScaffoldLeavesExistingValuesFileAlone(t *testing.T) {
 	valuesPath := filepath.Join(testDstDir, "terragrunt.values.hcl")
 	require.NoError(t, vfs.WriteFile(fsys, valuesPath, existing, 0o644))
 
-	result, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	result, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 	require.NoError(t, err)
 	assert.False(t, result.ValuesWritten)
 	assert.True(t, result.ValuesSkipped)
@@ -136,7 +159,13 @@ func TestScaffoldRefusesToOverwriteExistingFile(t *testing.T) {
 	writeFileFS(t, fsys, filepath.Join(testSrcDir, "terragrunt.stack.hcl"), "# stack\n")
 	writeFileFS(t, fsys, filepath.Join(testDstDir, "terragrunt.stack.hcl"), "# preexisting")
 
-	_, err := component.Scaffold(fsys, component.KindStack, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindStack,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 
 	var destErr *component.DestinationExistsError
 
@@ -155,7 +184,13 @@ func TestScaffoldLeavesDestinationUntouchedOnCollision(t *testing.T) {
 	writeFileFS(t, fsys, filepath.Join(testSrcDir, "inputs.hcl"), "# inputs\n")
 	writeFileFS(t, fsys, filepath.Join(testDstDir, "inputs.hcl"), "# preexisting")
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 	require.Error(t, err)
 
 	assertNotExistsFS(t, fsys, filepath.Join(testDstDir, "terragrunt.hcl"))
@@ -170,7 +205,13 @@ func TestScaffoldRefusesToCopyIntoNonDirectory(t *testing.T) {
 	writeFileFS(t, fsys, filepath.Join(testSrcDir, "scripts", "run.sh"), "#!/bin/sh\n")
 	writeFileFS(t, fsys, filepath.Join(testDstDir, "scripts"), "# preexisting")
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 
 	var notDirErr *component.DestinationNotDirectoryError
 
@@ -192,7 +233,13 @@ func TestScaffoldCopiesIntoExistingDirectory(t *testing.T) {
 	writeFileFS(t, fsys, filepath.Join(testSrcDir, "scripts", "run.sh"), "#!/bin/sh\n")
 	writeFileFS(t, fsys, filepath.Join(testDstDir, "scripts", "keep.sh"), "# mine\n")
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 	require.NoError(t, err)
 
 	assertFileExistsFS(t, fsys, filepath.Join(testDstDir, "terragrunt.hcl"))
@@ -210,7 +257,13 @@ func TestScaffoldRejectsNonCopyableKind(t *testing.T) {
 			fsys := vfs.NewMemMapFS()
 			writeFileFS(t, fsys, filepath.Join(testSrcDir, "main.tf"), "# module\n")
 
-			_, err := component.Scaffold(fsys, kind, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+			_, err := component.Scaffold(
+				fsys,
+				experiment.NewExperiments(),
+				kind,
+				component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+				nil,
+			)
 			require.ErrorIs(t, err, component.ErrNotCopyable)
 
 			assertNotExistsFS(t, fsys, filepath.Join(testDstDir, "main.tf"))
@@ -224,7 +277,13 @@ func TestScaffoldFailsWhenSourceMissing(t *testing.T) {
 	fsys := vfs.NewMemMapFS()
 	require.NoError(t, fsys.MkdirAll(testDstDir, 0o755))
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 	require.Error(t, err)
 }
 
@@ -237,7 +296,13 @@ func TestScaffoldRejectsValuesStubWhenPathIsDirectory(t *testing.T) {
 		`locals { region = values.region }`)
 	require.NoError(t, fsys.MkdirAll(filepath.Join(testDstDir, "terragrunt.values.hcl"), 0o755))
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+		nil,
+	)
 
 	var notRegularErr *component.DestinationNotRegularError
 
@@ -261,7 +326,13 @@ func TestScaffoldReproducesSymlinksWithinComponent(t *testing.T) {
 
 	dstDir := t.TempDir()
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
+		nil,
+	)
 	require.NoError(t, err)
 
 	assert.FileExists(t, filepath.Join(dstDir, "real.txt"))
@@ -305,7 +376,13 @@ func TestScaffoldReproducesSymlinkedRootConfig(t *testing.T) {
 
 	dstDir := t.TempDir()
 
-	result, err := component.Scaffold(fsys, kind, component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir}, nil)
+	result, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		kind,
+		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
+		nil,
+	)
 	require.NoError(t, err)
 
 	contents, err := os.ReadFile(filepath.Join(dstDir, "terragrunt.hcl"))
@@ -313,7 +390,7 @@ func TestScaffoldReproducesSymlinkedRootConfig(t *testing.T) {
 	assert.Equal(t, "locals { region = values.region }", string(contents))
 
 	// The references behind the link are still collected.
-	assert.Equal(t, []string{"region"}, result.References.Required)
+	assert.Equal(t, []string{"region"}, requiredNames(result.References))
 	assert.True(t, result.ValuesWritten)
 }
 
@@ -333,7 +410,13 @@ func TestScaffoldReproducesDirectorySymlinks(t *testing.T) {
 
 	dstDir := t.TempDir()
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		experiment.NewExperiments(),
+		component.KindUnit,
+		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
+		nil,
+	)
 	require.NoError(t, err)
 
 	target, err := os.Readlink(filepath.Join(dstDir, "bin"))

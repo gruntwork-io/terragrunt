@@ -20,7 +20,9 @@ const (
 )
 
 const (
+	// SingleDashFlag rewrites `--flag` to `-flag`.
 	SingleDashFlag NormalizeActsType = iota
+	// DoubleDashFlag rewrites `-flag` to `--flag`.
 	DoubleDashFlag
 )
 
@@ -29,27 +31,53 @@ var (
 	doubleDashRegexp = regexp.MustCompile(`^--([^-]|$)`)
 )
 
+// NormalizeActsType is a rewrite that [IacArgs.Normalize] applies to each flag.
 type NormalizeActsType byte
 
-// valueTakingFlags contains flags that require space-separated values.
-// Only flags that commonly use a space-separated format need to be listed here.
-var valueTakingFlags = []string{
-	"chdir",
-	"config",
-	"from-module",
-	"fs-mirror",
-	"lock-timeout",
-	"net-mirror",
-	"out",
-	"parallelism",
-	"platform",
-	"plugin-dir",
-	"state",
-	"state-out",
-	"backup",
-	"target",
-	"var",
-	"var-file",
+// valueTakingFlags is the set of flags whose value may follow as a separate argument.
+//
+// The set applies to every command, so a name that is a boolean flag in one command
+// still takes a following non-flag argument as its value.
+var valueTakingFlags = map[string]struct{}{
+	"backend-config":      {},
+	"backup":              {},
+	"backup-out":          {},
+	"chdir":               {},
+	"cloud-run":           {},
+	"config":              {},
+	"deprecation":         {},
+	"exclude":             {},
+	"exclude-file":        {},
+	"filter":              {},
+	"format":              {},
+	"from-module":         {},
+	"fs-mirror":           {},
+	"generate-config-out": {},
+	"id":                  {},
+	"json-into":           {},
+	"junit-xml":           {},
+	"lint":                {},
+	"lock-timeout":        {},
+	"lockfile":            {},
+	"module":              {},
+	"module-depth":        {},
+	"net-mirror":          {},
+	"oci-mirror":          {},
+	"out":                 {},
+	"parallelism":         {},
+	"plan":                {},
+	"platform":            {},
+	"plugin-dir":          {},
+	"replace":             {},
+	"scope":               {},
+	"state":               {},
+	"state-out":           {},
+	"target":              {},
+	"target-file":         {},
+	"test-directory":      {},
+	"type":                {},
+	"var":                 {},
+	"var-file":            {},
 }
 
 // normalizeFlag strips leading dashes from a flag name.
@@ -182,7 +210,7 @@ func (a *IacArgs) RemoveFlag(name string) *IacArgs {
 			// Skip value too if: no =value, next entry is a value, and it's a known value-taking flag
 			hasNextValue := !strings.Contains(f, "=") && i+1 < len(a.Flags) &&
 				!strings.HasPrefix(a.Flags[i+1], "-")
-			if hasNextValue && slices.Contains(valueTakingFlags, current) {
+			if _, takesValue := valueTakingFlags[current]; hasNextValue && takesValue {
 				i++ // skip the value
 			}
 
@@ -391,32 +419,37 @@ func (a *IacArgs) CommandName(cmd string) string {
 	return cmd
 }
 
-// HasDestroyFlag reports whether args set the destroy flag to true.
-//
-// It reads the flag as tofu does. `-destroy` and `--destroy` are the same flag,
-// a value is parsed with [strconv.ParseBool], and the last occurrence wins.
+// HasDestroyFlag reports whether args set the destroy flag to true, as [HasBoolFlag] reads it.
 func HasDestroyFlag(args []string) bool {
-	destroy := false
-
-	for _, arg := range args {
-		if value, ok := destroyFlagValue(arg); ok {
-			destroy = value
-		}
-	}
-
-	return destroy
+	return HasBoolFlag(args, destroyFlagName)
 }
 
 // IsDestroyFlag reports whether arg is the destroy flag, with one dash or two and with any value.
 func IsDestroyFlag(arg string) bool {
-	_, ok := destroyFlagValue(arg)
+	_, ok := boolFlagValue(arg, destroyFlagName)
 
 	return ok
 }
 
-func destroyFlagValue(arg string) (value, ok bool) {
-	name, raw, hasValue := strings.Cut(arg, "=")
-	if name != destroyFlagName && name != "-"+destroyFlagName {
+// HasBoolFlag reports whether args set the boolean flag name to true.
+//
+// name is the single-dash spelling, such as `-detailed-exitcode`. It reads the flag as tofu does:
+// the double-dash spelling is the same flag, a value is parsed with [strconv.ParseBool], and the last occurrence wins.
+func HasBoolFlag(args []string, name string) bool {
+	set := false
+
+	for _, arg := range args {
+		if value, ok := boolFlagValue(arg, name); ok {
+			set = value
+		}
+	}
+
+	return set
+}
+
+func boolFlagValue(arg, name string) (value, ok bool) {
+	argName, raw, hasValue := strings.Cut(arg, "=")
+	if argName != name && argName != "-"+name {
 		return false, false
 	}
 
@@ -498,7 +531,7 @@ func (a *IacArgs) processFlag(arg string, args []string, i int) bool {
 	flagName := normalizeFlag(extractFlagName(arg))
 	hasNextValue := i+1 < len(args) && !strings.HasPrefix(args[i+1], "-")
 
-	if slices.Contains(valueTakingFlags, flagName) && hasNextValue {
+	if _, takesValue := valueTakingFlags[flagName]; takesValue && hasNextValue {
 		a.Flags = append(a.Flags, arg, args[i+1])
 		return true
 	}

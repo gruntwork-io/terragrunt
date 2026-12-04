@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -34,6 +35,25 @@ terraform {
 inputs = {
   name   = values.name
   region = try(values.region, "us-east-1")
+}
+`
+
+// declaringUnitConfig is a catalog unit that declares the values it reads.
+const declaringUnitConfig = `values {
+  value "name" {
+    type        = string
+    description = "Name of the app."
+  }
+
+  value "region" {
+    type    = string
+    default = "us-east-1"
+  }
+}
+
+inputs = {
+  name   = values.name
+  region = values.region
 }
 `
 
@@ -63,6 +83,37 @@ func TestScaffoldCopiesUnit(t *testing.T) {
 	assert.Contains(t, values, `name`)
 	assert.Contains(t, values, `ref`)
 	assert.Contains(t, values, `region = "us-east-1"`, "try() fallbacks seed the optional section")
+}
+
+// TestScaffoldCopiesUnitWithDeclaredValues pins that the values file of a unit
+// declaring its values lists each one as its values block describes it.
+func TestScaffoldCopiesUnitWithDeclaredValues(t *testing.T) {
+	t.Parallel()
+
+	source := writeComponent(t, "units/app", map[string]string{
+		"terragrunt.hcl": declaringUnitConfig,
+	})
+
+	outputDir := helpers.TmpDirWOSymlinks(t)
+
+	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(outputDir, "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	opts.WorkingDir = outputDir
+	opts.NonInteractive = true
+	require.NoError(t, opts.Experiments.EnableExperiment(experiment.ValuesBlock))
+
+	ctx := config.WithCaches(t.Context())
+	require.NoError(
+		t,
+		scaffold.Run(ctx, logger.CreateLogger(), venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, source, ""),
+	)
+
+	assert.Equal(t, declaringUnitConfig, readFile(t, filepath.Join(outputDir, "terragrunt.hcl")))
+
+	values := readFile(t, filepath.Join(outputDir, "terragrunt.values.hcl"))
+	assert.Contains(t, values, "# Name of the app.\n# Type: string\nname = \"TODO\"\n")
+	assert.Contains(t, values, "# Type: string\n# region = \"us-east-1\"\n")
 }
 
 // TestScaffoldCopiesUnitAddressedWithoutSubdirectory pins that a local unit
@@ -311,6 +362,7 @@ dependencies:
 		config.WithCaches(t.Context()),
 		l,
 		v,
+		new(config.Store),
 		opts,
 		getter.FileURL(repoDir).String()+"//modules/vpc",
 		getter.FileURL(repoDir).String()+"//templates/root",
@@ -349,7 +401,7 @@ func TestGeneratedFilesEmptyAfterCopyingUnit(t *testing.T) {
 	v := venvtest.NewOSWithEmptyEnv()
 	l := logger.CreateLogger()
 
-	plan, err := scaffold.Prepare(config.WithCaches(t.Context()), l, v, opts, source, "")
+	plan, err := scaffold.Prepare(config.WithCaches(t.Context()), l, v, new(config.Store), opts, source, "")
 	require.NoError(t, err)
 
 	t.Cleanup(func() { plan.Cleanup(v.FS) })
@@ -381,7 +433,7 @@ func TestScaffoldRefusesToOverwriteWhenCopying(t *testing.T) {
 	opts.NonInteractive = true
 
 	ctx := config.WithCaches(t.Context())
-	err = scaffold.Run(ctx, logger.CreateLogger(), venvtest.NewOSWithEmptyEnv(), opts, source, "")
+	err = scaffold.Run(ctx, logger.CreateLogger(), venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, source, "")
 	require.Error(t, err)
 
 	assert.NoFileExists(t, filepath.Join(outputDir, "terragrunt.hcl"))
@@ -427,7 +479,7 @@ func runScaffoldWithTemplate(t *testing.T, source, templateURL string) string {
 
 	require.NoError(
 		t,
-		scaffold.Run(ctx, logger.CreateLogger(), venvtest.NewOSWithEmptyEnv(), opts, source, templateURL),
+		scaffold.Run(ctx, logger.CreateLogger(), venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, source, templateURL),
 	)
 
 	return outputDir

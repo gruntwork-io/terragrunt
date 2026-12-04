@@ -1,0 +1,26 @@
+---
+version: "v1.2.4"
+category: "experiments-added"
+---
+
+#### `slash-fns` — Convert path separators with `to_slash` and `from_slash`
+
+On Windows, the Terragrunt functions that return a path, e.g. `path_relative_to_include()`, separate its parts with backslashes. Enable the [`slash-fns`](/reference/experiments/active#slash-fns) experiment to convert them: [`to_slash(path)`](/reference/hcl/functions/to_slash) replaces each path separator of the operating system with a forward slash, and [`from_slash(path)`](/reference/hcl/functions/from_slash) replaces each forward slash with the path separator of the operating system.
+
+```hcl
+# root.hcl
+remote_state {
+  backend = "s3"
+  config = {
+    bucket = "my-tofu-state"
+    key    = "${to_slash(path_relative_to_include())}/tofu.tfstate"
+    region = "us-east-1"
+  }
+}
+```
+
+```bash
+terragrunt run --all --experiment slash-fns -- plan
+```
+
+On Linux and macOS, both functions return the path unchanged.

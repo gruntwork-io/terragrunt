@@ -11,11 +11,11 @@ import (
 	"strings"
 
 	semver "github.com/gruntwork-io/terragrunt/internal/semver"
-	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/version"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
+	"github.com/gruntwork-io/terragrunt/pkg/venv"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -30,14 +30,11 @@ type serverDeps struct {
 	tgVersion   *semver.Version
 	launchDir   string
 	stdoutDir   string
-	allowCmds   []AllowCmd
+	granted     venv.Capabilities
+	allowCmds   []venv.AllowCmd
 	approved    []string
 	approvalKey []byte
-	refusal     refusal
-	allowExec   bool
-	allowHTTP   bool
-	allowSops   bool
-	allowEnv    bool
+	refusal     venv.Refusal
 	allowApply  bool
 }
 
@@ -55,7 +52,7 @@ func (d *serverDeps) forCall(approved []string) *serverDeps {
 
 // withRefusal returns a copy of d whose calls answer a program nothing allowed
 // according to mode.
-func (d *serverDeps) withRefusal(mode refusal) *serverDeps {
+func (d *serverDeps) withRefusal(mode venv.Refusal) *serverDeps {
 	c := *d
 	c.refusal = mode
 
@@ -72,20 +69,26 @@ func (d *serverDeps) operatorTFPath() string {
 	return d.baseOpts.TFPath
 }
 
+// runsIaC reports whether a tool call can run tofu or terraform, which takes
+// exec and fs-rw.
+func (d *serverDeps) runsIaC() bool {
+	return d.granted.Has(venv.CapabilityExec) && d.granted.Has(venv.CapabilityFSRW)
+}
+
 // reachesNetwork reports whether a tool call can leave the machine, either
 // because Terragrunt makes the request or because a subprocess it spawns does.
 // Even the tools that only read can, because parsing evaluates locals: a
 // run_cmd() spawns, and a dependency fetch inits, downloads, and reads a state
 // backend.
 func (d *serverDeps) reachesNetwork() bool {
-	return d.allowExec || d.allowHTTP
+	return d.granted.Has(venv.CapabilityExec) || d.granted.Has(venv.CapabilityHTTP)
 }
 
 // callEnv returns the environment one tool call starts from: a copy of the
 // server's own under --allow=env, and an empty one otherwise. Each call gets
 // its own map, because a call writes the credentials it obtains into it.
 func (d *serverDeps) callEnv(rootVenv *venv.Venv) map[string]string {
-	if !d.allowEnv {
+	if !d.granted.Has(venv.CapabilityEnv) {
 		return map[string]string{}
 	}
 
@@ -137,12 +140,16 @@ func Serve(
 		return fmt.Errorf("resolving launch dir %s: %w", opts.WorkingDir, err)
 	}
 
-	granted, err := ParseCapabilities(opts.Allow)
+	granted, err := venv.ParseCapabilities(opts.Allow, allCapabilities)
 	if err != nil {
 		return err
 	}
 
-	allowCmds, err := parseAllowCmds(opts.AllowCmds)
+	if err := checkAllowApply(opts, granted); err != nil {
+		return err
+	}
+
+	allowCmds, err := venv.ParseAllowCmds(opts.AllowCmds)
 	if err != nil {
 		return err
 	}
@@ -152,32 +159,28 @@ func Serve(
 		return err
 	}
 
-	stdoutDir, err := vfs.MkdirTemp(rootVenv.FS, "", "terragrunt-mcp-stdout-")
-	if err != nil {
-		return fmt.Errorf("creating the stdout directory: %w", err)
-	}
-
 	deps := &serverDeps{
 		launchDir:   launchDir,
 		baseOpts:    opts.TerragruntOptions,
 		tgVersion:   tgVersion,
-		allowExec:   granted.Has(CapabilityExec),
-		allowHTTP:   granted.Has(CapabilityHTTP),
-		allowSops:   granted.Has(CapabilitySops),
-		allowEnv:    granted.Has(CapabilityEnv),
+		granted:     granted,
 		allowApply:  opts.AllowApply,
 		allowCmds:   allowCmds,
 		approvalKey: []byte(rand.Text()),
-		refusal:     refusalStubs,
+		refusal:     venv.RefuseWithStub,
 		runSem:      make(chan struct{}, 1),
-		stdoutDir:   stdoutDir,
 	}
+
+	docs := startDocsProxy(ctx, l, rootVenv, granted, docsTimeouts{
+		startup: opts.DocsStartupTimeout,
+		call:    opts.DocsCallTimeout,
+	})
 
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "terragrunt",
 		Version: version.GetVersion(),
 	}, &mcp.ServerOptions{
-		Instructions: serverInstructions(deps),
+		Instructions: serverInstructions(deps) + " " + docs.instructions(),
 	})
 
 	registerDiscover(srv, l, deps, rootVenv)
@@ -185,17 +188,37 @@ func Serve(
 	registerValidate(srv, l, deps, rootVenv)
 	registerRunOrder(srv, l, deps, rootVenv)
 	registerGetOutputs(srv, l, deps, rootVenv)
-	registerPlan(srv, l, deps, rootVenv)
+	registerCatalog(srv, l, deps, rootVenv)
+	registerFmt(srv, l, deps, rootVenv)
 
-	if opts.AllowApply {
-		registerMutatingTools(srv, l, deps, rootVenv)
+	if granted.Has(venv.CapabilityFSRW) {
+		registerScaffold(srv, l, deps, rootVenv)
+	}
+
+	docs.register(srv, l)
+
+	if deps.runsIaC() {
+		deps.stdoutDir, err = vfs.MkdirTemp(rootVenv.FS, "", "terragrunt-mcp-stdout-")
+		if err != nil {
+			return fmt.Errorf("creating the stdout directory: %w", err)
+		}
+
+		registerPlan(srv, l, deps, rootVenv)
+
+		if opts.AllowApply {
+			registerMutatingTools(srv, l, deps, rootVenv)
+		}
 	}
 
 	serveErr := serve(ctx, l, srv, in, out)
 
 	deps.runSem <- struct{}{}
 
-	return errors.Join(serveErr, removeStdoutDir(rootVenv.FS, stdoutDir))
+	if deps.stdoutDir == "" {
+		return serveErr
+	}
+
+	return errors.Join(serveErr, removeStdoutDir(rootVenv.FS, deps.stdoutDir))
 }
 
 // removeStdoutDir removes the directory the plan, apply, and destroy tools
@@ -278,9 +301,9 @@ func serverInstructions(d *serverDeps) string {
 		granted bool
 	}{
 		{
-			granted: d.allowExec,
-			on: "The server was started with --allow=exec, so the tools run the tofu, terraform, and " +
-				"git that Terragrunt starts to do its own work. A program a configuration names, through " +
+			granted: d.granted.Has(venv.CapabilityExec),
+			on: "The server was started with --allow=exec, so the tools run the git that Terragrunt " +
+				"starts to do its own work. A program a configuration names, through " +
 				"run_cmd(), a hook, or an auth-provider command, is refused unless an --allow-cmd pattern " +
 				"or an approval allows it, and that includes a tofu, terraform, or git the configuration " +
 				"names for itself. The read-only tools offer such a program for approval rather than " +
@@ -288,22 +311,39 @@ func serverInstructions(d *serverDeps) string {
 				"to the person operating this client. A command that does run reaches the network on its " +
 				"own account, whatever the HTTP policy below says. ",
 			off: "Subprocess execution is disabled. The server cannot spawn tofu, git, or " +
-				"run_cmd processes at all, and the plan tool needs the server restarted with " +
-				"--allow=exec. ",
+				"run_cmd processes at all. ",
 		},
 		{
-			granted: d.allowHTTP,
+			granted: d.granted.Has(venv.CapabilityFSRW),
+			on: "The server was started with --allow=fs-rw, so the tools write to disk: Terragrunt keeps " +
+				"its caches there, fmt rewrites files, and scaffold generates them. ",
+			off: "Filesystem writes are disabled. The tools read the tree from disk and nothing " +
+				"Terragrunt writes reaches it, so fmt only reports with check=true and there is no scaffold tool. " +
+				"A remote catalog repository cannot be cloned and a git-range filter cannot be resolved " +
+				"until the server is restarted with --allow=exec and --allow=fs-rw. ",
+		},
+		{
+			granted: d.runsIaC(),
+			on: "With both --allow=exec and --allow=fs-rw, Terragrunt runs tofu and terraform, so the " +
+				"plan tool is served and dependency outputs are read for real. ",
+			off: "Terragrunt runs tofu and terraform only with both --allow=exec and --allow=fs-rw, " +
+				"because neither can see what Terragrunt writes in memory. Unless both are set there is no plan " +
+				"tool, dependency outputs fall back to mock_outputs, and get_outputs reads remote state " +
+				"itself. ",
+		},
+		{
+			granted: d.granted.Has(venv.CapabilityHTTP),
 			on: "The server was started with --allow=http, so Terragrunt may reach state " +
 				"backends, registries, and module sources itself. ",
 			off: "Outbound HTTP is disabled. Every request Terragrunt itself makes fails, so " +
 				"state backends, registries, and module sources are unreachable. A unit whose terraform " +
 				"source is remote cannot be planned at all, and reports the failed download as its cause. " +
-				"Without --allow=exec, get_outputs reads remote state itself, which needs --allow=http and " +
+				"Where Terragrunt cannot run tofu, get_outputs reads remote state itself, which needs --allow=http and " +
 				"works for the backends the direct state read supports; any other unit reports that it " +
 				"fetched nothing. ",
 		},
 		{
-			granted: d.allowSops,
+			granted: d.granted.Has(venv.CapabilitySops),
 			on: "The server was started with --allow=sops, so a configuration that calls " +
 				"sops_decrypt_file gets its cleartext, and that cleartext reaches you. ",
 			off: "SOPS decryption is disabled. A configuration calling sops_decrypt_file fails " +
@@ -311,7 +351,7 @@ func serverInstructions(d *serverDeps) string {
 				"rendered until the server is restarted with --allow=sops. ",
 		},
 		{
-			granted: d.allowEnv,
+			granted: d.granted.Has(venv.CapabilityEnv),
 			on: "The server was started with --allow=env, so configurations and the commands the tools " +
 				"run see every environment variable the server has, credentials included, and get_env() " +
 				"can put any of them in a result. ",

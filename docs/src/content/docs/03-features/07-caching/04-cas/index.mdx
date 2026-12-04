@@ -38,6 +38,8 @@ Each getter has a dedicated page describing its exact mechanics:
 | [SMB](/features/caching/cas/smb) | None; always downloads | Content-addressed on the downloaded tree |
 | [Local paths](/features/caching/cas/local) | None; always copies | Content-addressed on the copied tree |
 
+An HTTP or HTTPS URL with a literal `checksum=` pin skips the `HEAD` probe: the checksum, scoped to the URL, is the key.
+
 Regardless of the probe, every getter shares the same back half: download (or copy) the source, hash its files into the store as content-addressed blobs, record a tree describing their layout, and hard link the result into the target directory. Identical files therefore occupy disk space once no matter which getter fetched them or how many configurations use them.
 
 
@@ -47,15 +49,21 @@ Units in one run that resolve the same source at the same time share a single pr
 
 Recording those answers for later runs is gated behind the [`offline-cas`](/reference/experiments/active#offline-cas) experiment. With it enabled, every probe answer is written under `probes/` in the store, keyed by the source URL, so a later run can resolve a source without asking its remote again. Whether a recorded answer is served in place of a fresh probe depends on whether the source can change upstream:
 
-- **Pinned sources are trusted for 24 hours.** A source is pinned when its URL names a specific revision that a publisher does not reissue: a Git semantic version tag, an S3 object version, an OCI manifest digest, an exact registry module version, or a full Mercurial changeset node.
-- **Everything else is probed on every run.** A push or an upload is seen immediately. That covers Git branches and `HEAD`, HTTP endpoints, GCS objects, OCI tags, and Mercurial branch names. [`--cas-probe-ttl`](/reference/cli/commands/run#cas-probe-ttl) trusts these answers for a chosen duration, for example `--cas-probe-ttl 10m` for a batch of runs that need not each pay for a probe.
+- **Pinned sources are trusted for 24 hours.** A source is pinned when its URL names a specific revision that a publisher does not reissue: a Git semantic version tag, an S3 object version, an OCI manifest digest, an exact registry module version, or a full Mercurial changeset node. An HTTP URL with a literal `checksum=` pin is pinned too.
+- **Everything else is probed on every run.** A push or an upload is seen immediately. That covers Git branches and `HEAD`, HTTP endpoints without a `checksum=` pin, GCS objects, OCI tags, and Mercurial branch names. [`--cas-probe-ttl`](/reference/cli/commands/run#cas-probe-ttl) trusts these answers for a chosen duration, for example `--cas-probe-ttl 10m` for a batch of runs that need not each pay for a probe.
 
 Two flags change how the recorded answers are used:
 
 - [`--cas-offline`](/reference/cli/commands/run#cas-offline) never contacts a remote. Every source is resolved from its recorded answer, however old, and linked from the store. A source with no recorded answer, or whose content is not in the store, fails with an error naming it rather than being fetched. Run once without the flag to fill the store first.
 - [`--cas-refresh`](/reference/cli/commands/run#cas-refresh) ignores the recorded answers and asks every remote again, then records what it learns. Use it when a version tag has been moved and the cache still remembers the previous revision.
 
-The two flags cannot be combined, and both need the experiment. A source with no cheap probe, such as an SMB share or a local path, has no answer to record and is fetched on every run, `--cas-offline` included. Recorded answers that have expired stay on disk until the store is deleted.
+The two flags cannot be combined, and both need the experiment. A local path has no cheap probe and is copied on every run, `--cas-offline` included. An SMB share has no cheap probe either, so nothing is recorded for it and `--cas-offline` fails on it, unless it is an archive pinned with a literal `checksum=`. Recorded answers that have expired stay on disk until the store is deleted.
+
+### Copying a store to another host
+
+A host with no network can run with `--cas-offline` from a store populated on a connected host. Run the configurations on the connected host with the experiment enabled, then copy the `store` directory inside its [CAS directory](#storage) to the CAS directory on the other host while no Terragrunt process is using either. Both hosts must use the same source URLs, since recorded answers are keyed by URL.
+
+Keep file permissions in the copy, e.g. with `cp -a` or `tar -p`. Terragrunt hard links a stored file into a unit only when the file has the permissions it was stored with, and copies it otherwise.
 
 ## Usage
 
@@ -113,9 +121,9 @@ terraform {
 }
 ```
 
-During stack generation, Terragrunt rewrites these relative sources to `cas::` references that point to content stored in the CAS. The repository is cloned once, and subsequent stack generations resolve content from the local store without network access. Generated `.terragrunt-stack` files contain deterministic CAS references instead of version variables, so they do not produce diffs on regeneration.
+During stack generation, Terragrunt rewrites these relative sources to `cas::` references that point to content stored in the CAS. The catalog is fetched once; later stack generations link the stored content, with only a cheap probe for a source that can change upstream. Generated `.terragrunt-stack` files contain deterministic CAS references instead of version variables, so they do not produce diffs on regeneration.
 
-The catalog source can be either a remote Git URL or a local filesystem path (absolute, or relative to the current working directory). Local sources are copied into a temporary directory before rewriting, so the original catalog directory is never modified. This makes the same catalog layout usable against a published Git ref or a local checkout, which is useful when iterating on a catalog before tagging a release.
+The catalog source can be a remote URL or a local filesystem path (absolute, or relative to the current working directory). Local sources are copied into a temporary directory before rewriting, so the original catalog directory is never modified. This makes the same catalog layout usable against a published Git ref or a local checkout, which is useful when iterating on a catalog before tagging a release.
 
 For more details on using this with stacks, see [Explicit Stacks: CAS Integration](/features/stacks/explicit#cas-integration).
 
@@ -273,7 +281,7 @@ On APFS, btrfs, and XFS volumes with reflink support, that file is a copy-on-wri
 
 Outside the CAS, fetched sources are already plain writable copies, so `mutable` only takes effect when the CAS is enabled.
 
-Files produced by [`generate`](/reference/hcl/blocks#generate) blocks are stored in the CAS too. Terragrunt hard links the stored content read-only into each working directory, so units generating identical content share one file. A `generate` block with `mutable = true` gets an ordinary writable file of its own. The backend file generated by a `remote_state` block is written directly and is not stored in the CAS.
+Files produced by [`generate`](/reference/hcl/blocks/generate) blocks are stored in the CAS too. Terragrunt hard links the stored content read-only into each working directory, so units generating identical content share one file. A `generate` block with `mutable = true` gets an ordinary writable file of its own. The backend file generated by a `remote_state` block is written directly and is not stored in the CAS.
 
 #### Graceful Fallbacks
 

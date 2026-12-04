@@ -22,7 +22,11 @@ type ctyFeatureFlag struct {
 	Name  string    `cty:"name"`
 }
 
-// DeepMerge merges the source FeatureFlag into the target FeatureFlag.
+// DeepMerge merges the source FeatureFlag into the target FeatureFlag. The defaults merge the way one attribute of
+// `inputs` does under the deep merge strategy: two maps merge key by key, two lists append, and otherwise a source
+// default that is not a list replaces the target's.
+//
+// Returns an error when the source default is a list and the target default is not, as the merge of `inputs` does.
 func (feature *FeatureFlag) DeepMerge(source *FeatureFlag) error {
 	if source.Name != "" {
 		feature.Name = source.Name
@@ -37,12 +41,18 @@ func (feature *FeatureFlag) DeepMerge(source *FeatureFlag) error {
 		return nil
 	}
 
-	updatedDefaults, err := deepMergeCtyMaps(*feature.Default, *source.Default)
+	// deepMergeCtyMaps merges only maps and objects, so each default goes under one shared key.
+	const key = "default"
+
+	merged, err := deepMergeCtyMaps(
+		cty.ObjectVal(map[string]cty.Value{key: *feature.Default}),
+		cty.ObjectVal(map[string]cty.Value{key: *source.Default}),
+	)
 	if err != nil {
 		return err
 	}
 
-	feature.Default = updatedDefaults
+	feature.Default = new(merged.GetAttr(key))
 
 	return nil
 }
@@ -56,7 +66,10 @@ func deepMergeFeatureBlocks(
 }
 
 // mergeFeatureBlocks merges feature flags by name using the given merge function.
-func mergeFeatureBlocks(targetFeatureFlags, sourceFeatureFlags []*FeatureFlag, mergeFlag func(*FeatureFlag, *FeatureFlag) error) ([]*FeatureFlag, error) {
+func mergeFeatureBlocks(
+	targetFeatureFlags, sourceFeatureFlags []*FeatureFlag,
+	mergeFlag func(*FeatureFlag, *FeatureFlag) error,
+) ([]*FeatureFlag, error) {
 	if sourceFeatureFlags == nil && targetFeatureFlags == nil {
 		return nil, nil
 	}

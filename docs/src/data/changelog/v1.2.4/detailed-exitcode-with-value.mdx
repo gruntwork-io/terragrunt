@@ -1,0 +1,19 @@
+---
+version: "v1.2.4"
+category: "bug-fixes"
+---
+
+#### `-detailed-exitcode=true` is treated like `-detailed-exitcode`
+
+OpenTofu and Terraform accept `-detailed-exitcode=true` as the same flag as `-detailed-exitcode`, but Terragrunt recognized only the bare spelling. A `plan -detailed-exitcode=true` with changes exits 2, and Terragrunt reported that exit as a failure:
+
+```
+ERROR  Run failed: 2 errors occurred:
+* Failed to execute "tofu plan -detailed-exitcode=true -no-color -input=false" in ./a/.terragrunt-cache/...
+  exit status 2
+* Unit 'b' did not run due to a failure in 'a'
+```
+
+Under `run --all`, the unit was reported `Failed` and its dependents were skipped.
+
+Terragrunt now reads `-detailed-exitcode` the way it reads `-destroy`: with one dash or two, from the command line or from [`extra_arguments`](/features/units/extra-arguments), and with a value parsed the way OpenTofu and Terraform parse boolean flags (`1`, `t`, `T`, `TRUE`, `true` and `True`). `run --all` returns the [aggregate exit code](/reference/cli/commands/run#all) for every true spelling.

@@ -44,6 +44,59 @@ const (
 	// missingDependencyConfigFix is the advice both missing-dependency-config messages end with.
 	missingDependencyConfigFix = "Update or remove that block. `terragrunt hcl validate` lists every such block."
 
+	// InputsReadNotTracked is the name of the tip that [ReadNotTracked] replaced. It is never
+	// shown, and disabling it disables [ReadNotTracked].
+	InputsReadNotTracked = "inputs-read-not-tracked"
+
+	// ReadNotTracked is the tip shown when read tracking is on and a configuration calls a
+	// file-reading function in a part that Terragrunt evaluates only when it runs the unit, such as
+	// `inputs`, `generate`, or a hook, where Terragrunt does not record reads.
+	ReadNotTracked = "read-not-tracked"
+
+	// ReadNotTrackedMessage is the default message for the read-not-tracked tip.
+	// The runtime message is assembled at evaluation time so it can list the reads it found.
+	ReadNotTrackedMessage = readNotTrackedIntro + " " +
+		"Read each file in `locals` and reference the local where the file is used. " +
+		"In a stack file, read it in the stack's `locals` and reference the local from the `autoinclude` block. " +
+		"See " + readingDocsURL
+
+	// readNotTrackedIntro is the sentence both read-not-tracked messages open with.
+	readNotTrackedIntro = "Terragrunt does not track files read in the parts of a config it evaluates only " +
+		"when it runs the unit, such as `inputs`, `generate`, and hooks, " +
+		"so reading and Git filters miss the units and stacks that read them."
+
+	// OutputsBlock is the tip shown when a dependency reads a unit that declares no outputs block.
+	OutputsBlock = "outputs-block"
+
+	// OutputsBlockMessage is the default message for the outputs block tip.
+	OutputsBlockMessage = "A `dependency` block reads a unit that declares no `outputs` block. " + outputsBlockFix
+
+	outputsBlockFix = "Declare its outputs and their mock values there once, so every dependent shares them. " +
+		"See https://docs.terragrunt.com/reference/experiments/active#outputs-block"
+
+	// ValuesBlock is the tip shown when stack generation writes values for a config that declares no values block and
+	// reads a value inside try().
+	ValuesBlock = "values-block"
+
+	// ValuesBlockMessage is the default message for the values block tip.
+	ValuesBlockMessage = "A config without a `values` block reads a value inside `try()` to fall back to a default. " +
+		valuesBlockFix
+
+	valuesBlockFix = "Declare the value with a default in a `values` block instead. " +
+		"See https://docs.terragrunt.com/reference/hcl/blocks/values"
+
+	// VariablesBlock is the tip shown when the TF_VAR_ environment variables Terragrunt sets for inputs are large
+	// enough that OpenTofu/Terraform may fail with `argument list too long`.
+	VariablesBlock = "variables-block"
+
+	// VariablesBlockMessage is the default message for the variables block tip. The runtime message is assembled
+	// at evaluation time so it can name the large variables and their sizes.
+	VariablesBlockMessage = "Terragrunt passes inputs to OpenTofu/Terraform as `TF_VAR_` environment variables, " +
+		"and inputs this large can make OpenTofu/Terraform fail with `argument list too long`. " +
+		"Pass large inputs in a `variables` block with `kind = \"tfvar\"`, " +
+		"which writes them to a variables file. " +
+		"See https://docs.terragrunt.com/reference/hcl/blocks/variables"
+
 	// WindowsSymlinkWarningMessage is the default message for the Windows symlink warning tip.
 	WindowsSymlinkWarningMessage = "Windows users may encounter silent fallback behavior to provider copying " +
 		"instead of symlinking in OpenTofu/Terraform. " +
@@ -87,6 +140,26 @@ func NewTips() Tips {
 		{
 			Name:    MissingDependencyConfig,
 			Message: MissingDependencyConfigMessage,
+		},
+		{
+			Name:       InputsReadNotTracked,
+			ReplacedBy: ReadNotTracked,
+		},
+		{
+			Name:    ReadNotTracked,
+			Message: ReadNotTrackedMessage,
+		},
+		{
+			Name:    OutputsBlock,
+			Message: OutputsBlockMessage,
+		},
+		{
+			Name:    ValuesBlock,
+			Message: ValuesBlockMessage,
+		},
+		{
+			Name:    VariablesBlock,
+			Message: VariablesBlockMessage,
 		},
 	}
 }

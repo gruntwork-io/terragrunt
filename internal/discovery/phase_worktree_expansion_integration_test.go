@@ -12,7 +12,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/stacks/generate"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/worktrees"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -97,7 +96,7 @@ func discoverExpansionChanges(
 
 	filters = append(filters, extraFilters...)
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 	opts.Filters = filters
@@ -108,7 +107,7 @@ func discoverExpansionChanges(
 
 	require.NoError(
 		t,
-		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), opts, w),
+		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
 	)
 
 	d := discovery.NewDiscovery(tmpDir).
@@ -120,7 +119,13 @@ func discoverExpansionChanges(
 		d = d.WithSuppressParseErrors()
 	}
 
-	components, err := d.Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := d.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	pair, ok := w.WorktreePairs["[HEAD~1...HEAD]"]

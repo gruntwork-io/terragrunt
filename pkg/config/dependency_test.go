@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -131,7 +132,9 @@ func TestParseDependencyBlockMultiple(t *testing.T) {
 	v := venvtest.NewWithOSFS()
 	ctx, pctx := newTestParsingContext(t, filename)
 	v.Env = venvtest.NewOSWithEmptyEnv().Env
-	tfConfig, err := config.ParseConfigFile(ctx, logger.CreateLogger(), v, pctx, filename, nil)
+	s := new(config.Store)
+
+	tfConfig, err := s.ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, filename)
 	require.NoError(t, err)
 	assert.Len(t, tfConfig.TerragruntDependencies, 2)
 	assert.Equal(t, "dependency_1", tfConfig.TerragruntDependencies[0].Name)
@@ -186,19 +189,20 @@ dependency "enabled" {
 	pctx = pctx.WithDecodeList(config.DependencyBlock)
 
 	// Should not panic - disabled deps bypass config_path validation
-	terragruntConfig, err := config.PartialParseConfigString(
+	terragruntConfig, err := resolvePartialConfigString(
+		t,
 		ctx,
 		l,
 		v,
+		new(config.Store),
 		pctx,
 		config.DefaultTerragruntConfigPath,
 		cfg,
-		nil,
 	)
 	require.NoError(t, err)
-
-	// Only enabled dependency should be in the paths
-	assert.Len(t, terragruntConfig.Dependencies.Paths, 1)
+	require.Len(t, terragruntConfig.TerragruntDependencies, 2)
+	require.NotNil(t, terragruntConfig.TerragruntDependencies[0].Enabled)
+	assert.False(t, *terragruntConfig.TerragruntDependencies[0].Enabled)
 }
 
 // TestDependencyOriginalTerragruntDir verifies that when parsing a dependency's
@@ -229,7 +233,9 @@ func TestDependencyOriginalTerragruntDir(t *testing.T) {
 	pctx.OriginalTerragruntConfigPath = filename
 	pctx.SkipOutput = true
 
-	tfConfig, err := config.ParseConfigFile(ctx, logger.CreateLogger(), v, pctx, filename, nil)
+	s := new(config.Store)
+
+	tfConfig, err := s.ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, filename)
 	require.NoError(t, err)
 	require.NotNil(t, tfConfig)
 
@@ -252,13 +258,12 @@ func TestDependencyOriginalTerragruntDir(t *testing.T) {
 	ctxB, pctxB := newTestParsingContext(t, unitBFilename)
 	pctxB.OriginalTerragruntConfigPath = unitBFilename
 
-	unitBConfig, err := config.ParseConfigFile(
+	unitBConfig, err := s.ResolveRunConfig(
 		ctxB,
 		logger.CreateLogger(),
 		vB,
 		pctxB,
 		unitBFilename,
-		nil,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, unitBConfig)
@@ -286,19 +291,20 @@ dependency "enabled" {
 	pctx = pctx.WithDecodeList(config.DependencyBlock)
 
 	// Should not error - disabled deps bypass config_path validation
-	terragruntConfig, err := config.PartialParseConfigString(
+	terragruntConfig, err := resolvePartialConfigString(
+		t,
 		ctx,
 		l,
 		v,
+		new(config.Store),
 		pctx,
 		config.DefaultTerragruntConfigPath,
 		cfg,
-		nil,
 	)
 	require.NoError(t, err)
-
-	// Only enabled dependency should be in the paths
-	assert.Len(t, terragruntConfig.Dependencies.Paths, 1)
+	require.Len(t, terragruntConfig.TerragruntDependencies, 2)
+	require.NotNil(t, terragruntConfig.TerragruntDependencies[0].Enabled)
+	assert.False(t, *terragruntConfig.TerragruntDependencies[0].Enabled)
 }
 
 // TestDependencyDeepMergeExpansion pins that an expansion block survives the deep
@@ -365,26 +371,105 @@ func TestDependencyDeepMergeExpansion(t *testing.T) {
 	}
 }
 
+// TestDependencyDeepMergeMockOutputsMergeStrategy pins that both attributes that set how
+// mock outputs merge with state survive the deep merge an include performs.
+func TestDependencyDeepMergeMockOutputsMergeStrategy(t *testing.T) {
+	t.Parallel()
+
+	shallow := config.ShallowMerge
+	deepMapOnly := config.DeepMergeMapOnly
+
+	testCases := []struct {
+		target           config.Dependency
+		source           config.Dependency
+		expectedStrategy *config.MergeStrategyType
+		expectedBool     *bool
+		name             string
+	}{
+		{
+			name:             "source strategy is adopted when the target has none",
+			source:           config.Dependency{MockOutputsMergeStrategyWithState: &shallow},
+			expectedStrategy: &shallow,
+		},
+		{
+			name:             "target strategy is retained when the source has none",
+			target:           config.Dependency{MockOutputsMergeStrategyWithState: &shallow},
+			expectedStrategy: &shallow,
+		},
+		{
+			name:             "source strategy replaces the target strategy",
+			target:           config.Dependency{MockOutputsMergeStrategyWithState: &shallow},
+			source:           config.Dependency{MockOutputsMergeStrategyWithState: &deepMapOnly},
+			expectedStrategy: &deepMapOnly,
+		},
+		{
+			name:         "source deprecated bool is adopted when the target has none",
+			source:       config.Dependency{MockOutputsMergeWithState: new(true)},
+			expectedBool: new(true),
+		},
+		{
+			name:         "target deprecated bool is retained when the source has none",
+			target:       config.Dependency{MockOutputsMergeWithState: new(true)},
+			expectedBool: new(true),
+		},
+		{
+			name:         "source deprecated bool replaces the target deprecated bool",
+			target:       config.Dependency{MockOutputsMergeWithState: new(true)},
+			source:       config.Dependency{MockOutputsMergeWithState: new(false)},
+			expectedBool: new(false),
+		},
+		{
+			name:             "a strategy and a deprecated bool from different sides are both kept",
+			target:           config.Dependency{MockOutputsMergeWithState: new(true)},
+			source:           config.Dependency{MockOutputsMergeStrategyWithState: &deepMapOnly},
+			expectedStrategy: &deepMapOnly,
+			expectedBool:     new(true),
+		},
+		{
+			name: "neither side sets either attribute",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dep := tc.target
+			dep.Name = "vpc"
+			dep.ConfigPath = cty.StringVal("../vpc")
+
+			source := tc.source
+			source.Name = "vpc"
+			source.ConfigPath = cty.StringVal("../vpc")
+
+			require.NoError(t, dep.DeepMerge(&source))
+			assert.Equal(t, tc.expectedStrategy, dep.MockOutputsMergeStrategyWithState)
+			assert.Equal(t, tc.expectedBool, dep.MockOutputsMergeWithState)
+		})
+	}
+}
+
 // parseDependencyStringStrict parses cfg with the duplicate-dependency-labels strict
 // control enabled.
 func parseDependencyStringStrict(tb testing.TB, cfg string) (*config.TerragruntConfig, error) {
 	tb.Helper()
 
-	v := venvtest.New()
+	v := venv.MemVenv()
 	ctx, pctx := newTestParsingContext(tb, config.DefaultTerragruntConfigPath)
 
 	control := pctx.StrictControls.Find(controls.DuplicateDependencyLabels)
 	require.NotNil(tb, control)
 	control.Enable()
 
-	return config.PartialParseConfigString(
+	return resolvePartialConfigString(
+		tb,
 		ctx,
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		pctx.WithDecodeList(config.DependencyBlock),
 		config.DefaultTerragruntConfigPath,
 		cfg,
-		nil,
 	)
 }
 
@@ -579,7 +664,7 @@ func parseDependencyConfigPath(
 	root := venvtest.Root("/repo")
 	configPath := filepath.Join(root, "app", config.DefaultTerragruntConfigPath)
 
-	v := venvtest.New().WithFS(venvtest.NewFS(t, root, files))
+	v := venv.MemVenv().WithFS(venvtest.NewFS(t, root, files))
 	ctx, pctx := newTestParsingContext(t, configPath)
 
 	for _, name := range strictControls {
@@ -588,14 +673,15 @@ func parseDependencyConfigPath(
 		control.Enable()
 	}
 
-	return config.PartialParseConfigString(
+	return resolvePartialConfigString(
+		t,
 		ctx,
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		pctx.WithDecodeList(config.DependencyBlock),
 		configPath,
 		"dependency \"db\" {\n"+args+"\n}\n",
-		nil,
 	)
 }
 

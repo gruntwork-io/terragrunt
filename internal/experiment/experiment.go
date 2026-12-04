@@ -92,9 +92,11 @@ const (
 	// block, which resolves a tfr:// registry module from a version constraint.
 	// It is enabled by default.
 	VersionAttribute = "version-attribute"
-	// OtelLogs enables the OpenTelemetry logs signal, exporting Terragrunt's log
-	// records through the configured logs exporter and correlating them with
-	// traces via the active span.
+	// OtelLogs names the now-stable OpenTelemetry logs signal, which exports
+	// Terragrunt's log records through the exporter that TG_TELEMETRY_LOGS_EXPORTER
+	// selects and correlates them with traces via the active span. It is
+	// available by default and the flag is retained only for backwards
+	// compatibility.
 	OtelLogs = "otel-logs"
 	// CatalogFormat names the now-stable non-interactive output formats for the
 	// catalog command, which render discovered components as JSON Lines or
@@ -134,6 +136,34 @@ const (
 	// MCPCommand gates the `terragrunt mcp` command, which serves Terragrunt
 	// operations to AI agents over the Model Context Protocol.
 	MCPCommand = "mcp-command"
+	// NoDotTerragruntCache gates the terraform.no_dot_terragrunt_cache
+	// attribute, which skips copying the unit source to .terragrunt-cache and
+	// runs OpenTofu/Terraform directly from the unit directory when no source
+	// is configured.
+	NoDotTerragruntCache = "no-dot-terragrunt-cache"
+	// VariablesBlock gates the variables block, which sets OpenTofu/Terraform
+	// variables through TF_VAR_ environment variables or through auto-loaded
+	// .tfvars and .tfvars.json files.
+	VariablesBlock = "variables-block"
+	// OutputsBlock gates the outputs block, which declares the outputs of a unit and their mock values.
+	OutputsBlock = "outputs-block"
+	// EmptyDependencyOutputs resolves the outputs of a dependency block to an
+	// empty object when the dependency has no outputs or has not been applied
+	// and no mock outputs apply, where Terragrunt otherwise returns an error.
+	EmptyDependencyOutputs = "empty-dependency-outputs"
+	// AuthProviderCache names the now-stable cache object of the
+	// --auth-provider-cmd response, which lets Terragrunt reuse the response for
+	// every unit whose directory matches its globs. It is enabled by default.
+	AuthProviderCache = "auth-provider-cache"
+	// ValuesBlock gates the values block, which declares the values a unit or stack accepts, each with an optional type,
+	// default, description, and nullable setting.
+	ValuesBlock = "values-block"
+	// PathVariable gates the `path` variable, which exposes the paths of a unit and of a stack by name.
+	PathVariable = "path-variable"
+	// CommandsVariable gates the `commands` variable, which exposes the lists of OpenTofu/Terraform commands by name.
+	CommandsVariable = "commands-variable"
+	// SlashFns enables the to_slash and from_slash HCL functions.
+	SlashFns = "slash-fns"
 )
 
 const (
@@ -143,6 +173,7 @@ const (
 	StatusCompleted
 )
 
+// Experiments is the set of known experiments with their enabled state and status.
 type Experiments []*Experiment
 
 // NewExperiments returns a new Experiments map with all experiments disabled.
@@ -238,7 +269,8 @@ func NewExperiments() Experiments {
 			Status: StatusCompleted,
 		},
 		{
-			Name: OtelLogs,
+			Name:   OtelLogs,
+			Status: StatusCompleted,
 		},
 		{
 			Name:   CatalogFormat,
@@ -274,6 +306,34 @@ func NewExperiments() Experiments {
 		},
 		{
 			Name: MCPCommand,
+		},
+		{
+			Name: NoDotTerragruntCache,
+		},
+		{
+			Name: VariablesBlock,
+		},
+		{
+			Name: OutputsBlock,
+		},
+		{
+			Name: EmptyDependencyOutputs,
+		},
+		{
+			Name:   AuthProviderCache,
+			Status: StatusCompleted,
+		},
+		{
+			Name: ValuesBlock,
+		},
+		{
+			Name: PathVariable,
+		},
+		{
+			Name: CommandsVariable,
+		},
+		{
+			Name: SlashFns,
 		},
 	}
 }

@@ -12,14 +12,16 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
+	"github.com/hashicorp/hcl/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const (
-	testExcludeComprehensive    = "fixtures/exclude/comprehensive"
-	testExcludeNullString       = "fixtures/exclude/null-string"
-	testExcludeDependencyOutput = "fixtures/exclude/dependency-output"
+	testExcludeComprehensive                     = "fixtures/exclude/comprehensive"
+	testExcludeNullString                        = "fixtures/exclude/null-string"
+	testExcludeDependencyOutput                  = "fixtures/exclude/dependency-output"
+	testExcludeExposedIncludeMissingDependencies = "fixtures/exclude/exposed-include-missing-dependencies"
 )
 
 // expectedResult defines the expected outcome for a unit in a test case.
@@ -395,7 +397,7 @@ func TestTFExcludeBlockNullStringDiscovery(t *testing.T) {
 	}
 }
 
-// TestTFExcludeBlockNullStringRunAll tests that run --all fails only the null string unit.
+// TestTFExcludeBlockNullStringRunAll tests that run --all with a null string unit fails before any unit runs.
 func TestTFExcludeBlockNullStringRunAll(t *testing.T) {
 	t.Parallel()
 
@@ -411,24 +413,43 @@ func TestTFExcludeBlockNullStringRunAll(t *testing.T) {
 		reportFile,
 	)
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
-	require.Error(t, err)
-	assert.Contains(t, stderr, "null value is not allowed")
+	_, _, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+
+	var diags hcl.Diagnostics
+
+	require.ErrorAs(t, err, &diags)
+	require.Len(t, diags, 1)
+	assert.Equal(t, "Unsuitable value: null value is not allowed", diags[0].Detail)
+
+	runs, err := report.ParseJSONRunsFromFile(vfs.NewOSFS(), reportFile)
+	require.NoError(t, err)
+	assert.Empty(t, runs, "Found: %v", runs.Names())
+}
+
+func TestTFExcludeBlockReadsExposedIncludeWithMissingDependenciesDir(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testExcludeExposedIncludeMissingDependencies)
+	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeExposedIncludeMissingDependencies)
+	rootPath := filepath.Join(tmpEnvPath, testExcludeExposedIncludeMissingDependencies)
+
+	reportFile := filepath.Join(t.TempDir(), "report.json")
+
+	cmd := fmt.Sprintf(
+		"terragrunt run --all --non-interactive --working-dir %s --report-file %s --report-format json -- plan",
+		rootPath,
+		reportFile,
+	)
+
+	_, _, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+	require.NoError(t, err)
 
 	runs, err := report.ParseJSONRunsFromFile(vfs.NewOSFS(), reportFile)
 	require.NoError(t, err)
 
-	want := map[string]string{
-		"dep":         "succeeded",
-		"null-string": "failed",
-	}
-	require.Len(t, runs, len(want), "Found: %v", runs.Names())
-
-	for unit, result := range want {
-		run := runs.FindByName(unit)
-		require.NotNil(t, run, "unit %s not found in report. Found: %v", unit, runs.Names())
-		assert.Equal(t, result, run.Result, "unit %s", unit)
-	}
+	run := runs.FindByName("unit")
+	require.NotNil(t, run, "Found: %v", runs.Names())
+	assert.Equal(t, string(report.ResultExcluded), run.Result)
 }
 
 // TestTFExcludeBlockDependencyOutputErrors tests that run --all and single unit runs reject an exclude block that reads a dependency output.

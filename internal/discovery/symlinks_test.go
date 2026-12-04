@@ -7,7 +7,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -49,7 +48,7 @@ func TestDiscoverySymlinksExperiment(t *testing.T) {
 	discover := func(t *testing.T, experiments ...string) []string {
 		t.Helper()
 
-		opts := options.NewTerragruntOptions(vexec.NewOSExec())
+		opts := options.NewTerragruntOptions()
 		opts.WorkingDir = root
 		opts.RootWorkingDir = root
 
@@ -58,7 +57,7 @@ func TestDiscoverySymlinksExperiment(t *testing.T) {
 		}
 
 		components, err := discovery.NewDiscovery(root).
-			Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, opts)
+			Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 		require.NoError(t, err)
 
 		return components.Filter(component.UnitKind).Paths()
@@ -101,7 +100,7 @@ func TestDiscoverySymlinkedWorkingDir(t *testing.T) {
 	discover := func(t *testing.T, experiments ...string) []string {
 		t.Helper()
 
-		opts := options.NewTerragruntOptions(vexec.NewOSExec())
+		opts := options.NewTerragruntOptions()
 		opts.WorkingDir = linkDir
 		opts.RootWorkingDir = linkDir
 
@@ -110,7 +109,7 @@ func TestDiscoverySymlinkedWorkingDir(t *testing.T) {
 		}
 
 		components, err := discovery.NewDiscovery(linkDir).
-			Discover(t.Context(), logger.CreateLogger(), v, opts)
+			Discover(t.Context(), logger.CreateLogger(), v, new(config.Store), opts)
 		require.NoError(t, err)
 
 		return components.Filter(component.UnitKind).Paths()

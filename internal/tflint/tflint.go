@@ -32,8 +32,6 @@ type TFLintOptions struct {
 const (
 	// tfVarPrefix Prefix to use for terraform variables set with environment variables.
 	tfVarPrefix      = "TF_VAR_"
-	argVarPrefix     = "-var="
-	argVarFilePrefix = "-var-file="
 	tfExternalTFLint = "--terragrunt-external-tflint"
 )
 
@@ -150,6 +148,8 @@ func InputsToTflintVar(inputs map[string]any) ([]string, error) {
 
 // Custom error types
 
+// ErrorRunningTflint is returned when `tflint --init` or the `tflint` run itself fails. A non-zero exit
+// because tflint reported issues counts as a failure.
 type ErrorRunningTflint struct {
 	Err  error
 	Args []string
@@ -171,12 +171,14 @@ func (err ErrorRunningTflint) Unwrap() error {
 	return err.Err
 }
 
+// IssuesFound is the error for a tflint run that reported issues.
 type IssuesFound struct{}
 
 func (err IssuesFound) Error() string {
 	return "Tflint found issues in the project. Check for the tflint logs."
 }
 
+// UnknownError is the error for a tflint exit status that has no defined meaning.
 type UnknownError struct {
 	statusCode int
 }
@@ -185,6 +187,8 @@ func (err UnknownError) Error() string {
 	return fmt.Sprintf("Unknown status code from tflint: %d", err.statusCode)
 }
 
+// ConfigNotFound is returned when no .tflint.hcl exists in the unit's directory or its parents, searching up to
+// the root or the folder limit.
 type ConfigNotFound struct {
 	cause string
 }
@@ -218,28 +222,13 @@ func TFArgumentsToVar(l log.Logger, fsys vfs.FS, hook *runcfg.Hook,
 						return nil, err
 					}
 
-					newVar := fmt.Sprintf("--var='%s=%s'", varName, varValue)
+					newVar := fmt.Sprintf("--var=%s=%s", varName, varValue)
 					variables = append(variables, newVar)
 				}
 			}
 		}
 
-		if len(arg.Arguments) > 0 {
-			// extract variables and var files from arguments
-			for _, value := range arg.Arguments {
-				if after, ok := strings.CutPrefix(value, argVarPrefix); ok {
-					varName := after
-					newVar := fmt.Sprintf("--var='%s'", varName)
-					variables = append(variables, newVar)
-				}
-
-				if after, ok := strings.CutPrefix(value, argVarFilePrefix); ok {
-					varName := after
-					newVar := "--var-file=" + varName
-					variables = append(variables, newVar)
-				}
-			}
-		}
+		variables = append(variables, varFlagsFromArguments(arg.Arguments)...)
 
 		if len(arg.RequiredVarFiles) > 0 {
 			// extract required variables
@@ -347,4 +336,38 @@ func ConfigFilePath(
 	}
 
 	return projectConfigFile, nil
+}
+
+// varFlagsFromArguments returns a tflint --var or --var-file flag for each -var and -var-file flag in args.
+//
+// It reads -var, --var, -var-file and --var-file, with the value after an equals sign or in the next argument, as
+// OpenTofu does.
+func varFlagsFromArguments(args []string) []string {
+	var flags []string
+
+	for i := 0; i < len(args); i++ {
+		flag, ok := strings.CutPrefix(args[i], "-")
+		if !ok {
+			continue
+		}
+
+		flag, value, inline := strings.Cut(strings.TrimPrefix(flag, "-"), "=")
+		if flag != "var" && flag != "var-file" {
+			continue
+		}
+
+		if !inline {
+			i++
+			if i == len(args) {
+				// A run can still give the flag its value, from the next extra_arguments block or the command line.
+				break
+			}
+
+			value = args[i]
+		}
+
+		flags = append(flags, "--"+flag+"="+value)
+	}
+
+	return flags
 }

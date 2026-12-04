@@ -109,3 +109,41 @@ func TestFormFieldsFromValuesReferences_StringAndComplexDefaults(t *testing.T) {
 	assert.Equal(t, "any", fields[1].TypeStr)
 	assert.Equal(t, `["a", "b"]`, fields[1].Initial, "complex default is pre-formatted as HCL")
 }
+
+// TestFormFieldsFromValuesReferences_DeclaredValues covers values a values
+// block declares: each field shows the declared type and description, a
+// declared required bool is a checkbox, and a null default stays raw HCL.
+func TestFormFieldsFromValuesReferences_DeclaredValues(t *testing.T) {
+	t.Parallel()
+
+	refs := component.ValuesReferences{
+		Origin: component.OriginDeclarations,
+		Required: []component.RequiredValue{
+			{Type: cty.Bool, Name: "enabled", Description: "Turns it on.\x1b[2J"},
+			{Type: cty.List(cty.String), Name: "zones"},
+		},
+		Optional: []component.OptionalValue{
+			{Type: cty.String, Name: "suffix", Default: cty.NullVal(cty.String)},
+			{Type: cty.Map(cty.String), Name: "tags", Default: cty.MapValEmpty(cty.String)},
+		},
+	}
+
+	fields := form.FieldsFromValuesReferences(refs)
+	require.Len(t, fields, 4)
+
+	assert.True(t, fields[0].Required)
+	assert.True(t, fields[0].Checkbox, "a declared bool is a checkbox")
+	assert.Equal(t, "bool", fields[0].TypeStr)
+	assert.NotContains(t, fields[0].Description, "\x1b", "a description from a catalog cannot reach the terminal raw")
+
+	assert.True(t, fields[1].Required)
+	assert.False(t, fields[1].Literal)
+	assert.Equal(t, "list(string)", fields[1].TypeStr)
+
+	assert.False(t, fields[2].Literal, "a null default stays raw HCL")
+	assert.Equal(t, "string", fields[2].TypeStr)
+	assert.Equal(t, "null", fields[2].Initial)
+
+	assert.Equal(t, "map(string)", fields[3].TypeStr)
+	assert.Equal(t, "{}", fields[3].Initial)
+}

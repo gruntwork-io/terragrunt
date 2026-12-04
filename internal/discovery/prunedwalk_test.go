@@ -10,7 +10,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 )
@@ -34,13 +34,13 @@ func TestPrunedWalkListsLeavesConcurrentlyWithRacing(t *testing.T) {
 	filters, err := filter.ParseFilterQueries(l, []string{"./apps/*"})
 	require.NoError(t, err)
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = corpusRepoRoot
 
 	_, err = discovery.NewDiscovery(corpusRepoRoot).
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: corpusRepoRoot}).
 		WithFilters(filters).
-		Discover(t.Context(), l, v, opts)
+		Discover(t.Context(), l, v, new(config.Store), opts)
 	require.NoError(t, err)
 }
 
@@ -54,7 +54,7 @@ func TestPrunedWalkStopsOnCancellation(t *testing.T) {
 		repoPath("apps", "a", "terragrunt.hcl"): "",
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = corpusRepoRoot
 
 	l := logger.CreateLogger()
@@ -68,6 +68,6 @@ func TestPrunedWalkStopsOnCancellation(t *testing.T) {
 	_, err = discovery.NewDiscovery(corpusRepoRoot).
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: corpusRepoRoot}).
 		WithFilters(filters).
-		Discover(ctx, l, v, opts)
+		Discover(ctx, l, v, new(config.Store), opts)
 	require.ErrorIs(t, err, context.Canceled)
 }

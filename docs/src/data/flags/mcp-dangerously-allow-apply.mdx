@@ -1,7 +1,7 @@
 ---
 name: dangerously-allow-apply
 description: |
-  Serve apply and destroy tools, which change and tear down real infrastructure. Each run is gated on a person accepting it in your MCP client. Requires --allow=exec.
+  Serve apply and destroy tools, which change and tear down real infrastructure. Each run is gated on a person accepting it in your MCP client. Requires --allow=exec and --allow=fs-rw.
 type: bool
 env:
   - TG_DANGEROUSLY_ALLOW_APPLY
@@ -22,7 +22,7 @@ Grant it against infrastructure you are willing to lose, such as a throwaway or 
 
 Without this flag the server has no `apply` or `destroy` tool at all. The tools are not registered, so a client is never told they exist.
 
-The flag requires [`--allow=exec`](/reference/cli/commands/mcp#allow), since applying is running OpenTofu/Terraform. Passing it alone is refused at startup.
+The flag requires [`--allow=exec`](/reference/cli/commands/mcp#allow) and [`--allow=fs-rw`](/reference/cli/commands/mcp#fs-rw), since applying runs OpenTofu/Terraform, which cannot see files Terragrunt keeps in memory. Passing it without either is refused at startup.
 
 ## What the tools do
 
@@ -75,7 +75,7 @@ The server root already bounds every tool: a `working_dir` resolving outside the
   "mcpServers": {
     "terragrunt-throwaway": {
       "command": "terragrunt",
-      "args": ["mcp", "--working-dir", "/path/to/estate/throwaway", "--allow=exec", "--dangerously-allow-apply"],
+      "args": ["mcp", "--working-dir", "/path/to/estate/throwaway", "--allow=exec", "--allow=fs-rw", "--dangerously-allow-apply"],
       "env": {
         "TG_EXPERIMENT": "mcp-command"
       }
