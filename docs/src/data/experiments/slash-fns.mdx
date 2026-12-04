@@ -1,15 +1,14 @@
 ---
 name: slash-fns
 since: "v1.2.4"
+completedSince: "v1.3.0"
 ---
 
 Support for the `to_slash` and `from_slash` HCL functions, which convert the path separators of a string.
 
-This experiment is ongoing and disabled by default. The functions are not generally available while the experiment runs, and calling either without the experiment enabled returns an error. They become generally available once every item in the stabilization criteria below is met.
-
 ### `slash-fns` - What it does
 
-When enabled, Terragrunt exposes two HCL functions:
+This experiment flag is no longer needed, as Terragrunt exposes two HCL functions by default:
 
 - [`to_slash(path)`](/reference/hcl/functions/to_slash) replaces each path separator of the operating system with a forward slash.
 - [`from_slash(path)`](/reference/hcl/functions/from_slash) replaces each forward slash with the path separator of the operating system.
@@ -30,18 +29,12 @@ remote_state {
 
 On Windows, `path_relative_to_include()` returns `prod\mysql` for `prod/mysql/terragrunt.hcl`, and the `key` is `prod/mysql/tofu.tfstate`. On Linux and macOS, both functions return `path` unchanged.
 
-```bash
-terragrunt run --all --experiment slash-fns -- plan
-```
-
 ### `slash-fns` - How to provide feedback
 
-{/* TODO: link the experiment's GitHub Discussion once it exists. */}
-
-Provide your feedback in the [Terragrunt GitHub Discussions](https://github.com/gruntwork-io/terragrunt/discussions).
+Now that the `slash-fns` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
 
 ### `slash-fns` - Criteria for stabilization
 
-To transition the `slash-fns` feature to a stable release, the following must be addressed:
+Criteria for moving `slash-fns` to a stable release:
 
-- [ ] Community feedback on real-world usage.
+- [x] Community feedback on real-world usage.

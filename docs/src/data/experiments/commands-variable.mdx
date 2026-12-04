@@ -1,15 +1,14 @@
 ---
 name: commands-variable
 since: "v1.2.4"
+completedSince: "v1.3.0"
 ---
 
 Support for the `commands` variable. Each field holds the list of OpenTofu/Terraform commands that accept one set of flags.
 
-This experiment is ongoing and disabled by default. Without the experiment, `commands` is not defined. It becomes generally available once every item in the stabilization criteria below is met.
-
 ### `commands-variable` - What it does
 
-Functions such as `get_terraform_commands_that_need_vars()` take no arguments and return the same list in every file. With this experiment enabled, each field of `commands` holds one of those lists:
+This experiment flag is no longer needed, as the `commands` variable is available by default. Functions such as `get_terraform_commands_that_need_vars()` take no arguments and return the same list in every file. Each field of `commands` holds one of those lists:
 
 | Field | Value | Function with the same value |
 | --- | --- | --- |
@@ -33,20 +32,14 @@ terraform {
 }
 ```
 
-```bash
-terragrunt run --all --experiment commands-variable -- plan
-```
-
 `commands` has the same value in a unit, in a file that the unit includes or reads, in a `terragrunt.values.hcl` file, and in a `terragrunt.stack.hcl` file. The functions keep their behavior. See the [`commands` variable reference](/reference/hcl/variables/commands/) for each field, with examples.
 
 ### `commands-variable` - How to provide feedback
 
-{/* TODO: link the experiment's GitHub Discussion once it exists. */}
-
-Provide your feedback in the [Terragrunt GitHub Discussions](https://github.com/gruntwork-io/terragrunt/discussions).
+Now that the `commands-variable` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
 
 ### `commands-variable` - Criteria for stabilization
 
-To transition the `commands-variable` feature to a stable release, the following must be addressed:
+Criteria for moving `commands-variable` to a stable release:
 
-- [ ] Community feedback on real-world usage.
+- [x] Community feedback on real-world usage.

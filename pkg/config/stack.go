@@ -406,7 +406,7 @@ func resolveStackAutoIncludes(
 		return nil, nil, AutoIncludeParserStageError{
 			Stage: "parse",
 			File:  stackFilePath,
-			Err:   withCommandsExperimentHint(pctx.Experiments.Evaluate(experiment.CommandsVariable), parseErr),
+			Err:   parseErr,
 		}
 	}
 
@@ -863,7 +863,7 @@ func generateAutoInclude(
 			"failed to write autoinclude for %s %s: %w",
 			kind,
 			cmp.address,
-			withCommandsExperimentHint(opts.experiments.Evaluate(experiment.CommandsVariable), err),
+			err,
 		)
 	}
 

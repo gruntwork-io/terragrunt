@@ -1127,9 +1127,7 @@ func TestPathVariableInStackFileEvalVariables(t *testing.T) {
 	vars, err := config.TerragruntEvalVariables(ctx, l, stackPctx, stackPath, nil)
 	require.NoError(t, err)
 
-	assert.Equal(t, map[string]cty.Value{
-		config.MetadataPath: cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}),
-	}, vars)
+	assert.Equal(t, cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}), vars[config.MetadataPath])
 }
 
 func TestPathVariableResolvesInEachFixtureUnit(t *testing.T) {

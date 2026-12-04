@@ -12,7 +12,6 @@ import (
 
 	"errors"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/topo"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -112,7 +111,7 @@ func evaluateLocals(
 				continue
 			}
 
-			diags := canEvaluateLocals(attr.Expr, evaluatedLocals, localsRootsFor(pctx))
+			diags := canEvaluateLocals(attr.Expr, evaluatedLocals, localsRoots)
 			if err := file.HandleDiagnostics(diags); err != nil {
 				errs = append(errs, err)
 			}
@@ -147,7 +146,7 @@ func evaluateLocalsInOrder(
 	attrs hclparse.Attributes,
 	evalVars func() (map[string]cty.Value, error),
 ) (map[string]cty.Value, error) {
-	graph, byName := localsGraph(attrs, localsRootsFor(pctx))
+	graph, byName := localsGraph(attrs, localsRoots)
 	ready := graph.Roots()
 	evaluatedLocals := make(map[string]cty.Value, len(attrs))
 
@@ -336,17 +335,8 @@ func canEvaluateLocals(
 }
 
 // localsRoots lists the variables a locals block can reference.
-var localsRoots = []string{MetadataLocal, MetadataInclude, MetadataFeatureFlag, MetadataValues, MetadataPath}
-
-// localsRootsFor returns the variables a locals block parsed with pctx can reference.
-func localsRootsFor(pctx *ParsingContext) []string {
-	roots := localsRoots
-
-	if pctx.Experiments.Evaluate(experiment.CommandsVariable) {
-		roots = append(slices.Clone(roots), MetadataCommands)
-	}
-
-	return roots
+var localsRoots = []string{
+	MetadataLocal, MetadataInclude, MetadataFeatureFlag, MetadataValues, MetadataPath, MetadataCommands,
 }
 
 // localReference classifies a variable referenced from a locals block. It returns the name of the local the reference
@@ -361,10 +351,6 @@ func localReference(localVar hcl.Traversal, roots []string) (localName, detail s
 			strings.Join(roots, ", "),
 			rootName,
 		)
-
-		if rootName == MetadataCommands {
-			detail += commandsExperimentHint
-		}
 
 		return "", detail
 	}
