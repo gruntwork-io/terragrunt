@@ -137,6 +137,16 @@ func TestMutableGenerateIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "mutable-generate must be enabled by default")
 }
 
+func TestEmptyDependencyOutputsIsCompleted(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.EmptyDependencyOutputs)
+	require.NotNil(t, got, "empty-dependency-outputs experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "empty-dependency-outputs must be completed")
+	assert.True(t, got.Evaluate(), "empty-dependency-outputs must be enabled by default")
+}
+
 func TestBase64GzipCompatIsOngoing(t *testing.T) {
 	t.Parallel()
 

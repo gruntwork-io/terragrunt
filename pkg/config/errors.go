@@ -652,8 +652,8 @@ func (err TerragruntOutputListEncodingError) Error() string {
 	)
 }
 
-// TerragruntOutputTargetNoOutputs reports a dependency that returned no outputs when no mock outputs may
-// stand in for them. Its message suggests `mock_outputs` and the `dependencies` block.
+// TerragruntOutputTargetNoOutputs reports a reference to an output of a dependency that returned no outputs
+// when no mock outputs may stand in for them. Its message suggests `mock_outputs`.
 type TerragruntOutputTargetNoOutputs struct {
 	targetName    string
 	targetPath    string
@@ -684,9 +684,6 @@ dependency "` + err.targetName + `" {
 
 For more info, see:
 https://docs.terragrunt.com/features/stacks/#unapplied-dependency-and-mock-outputs
-
-If you do not require outputs from your dependency, consider using the dependencies block instead:
-https://docs.terragrunt.com/reference/config-blocks-and-attributes/#dependencies
 `
 
 	return fmt.Sprintf(

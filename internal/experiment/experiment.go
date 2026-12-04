@@ -147,9 +147,9 @@ const (
 	VariablesBlock = "variables-block"
 	// OutputsBlock gates the outputs block, which declares the outputs of a unit and their mock values.
 	OutputsBlock = "outputs-block"
-	// EmptyDependencyOutputs resolves the outputs of a dependency block to an
-	// empty object when the dependency has no outputs or has not been applied
-	// and no mock outputs apply, where Terragrunt otherwise returns an error.
+	// EmptyDependencyOutputs names the now-stable resolution of the outputs of
+	// a dependency block to an empty object when the dependency has no outputs
+	// or has not been applied and no mock outputs apply. It is enabled by default.
 	EmptyDependencyOutputs = "empty-dependency-outputs"
 	// AuthProviderCache names the now-stable cache object of the
 	// --auth-provider-cmd response, which lets Terragrunt reuse the response for
@@ -317,7 +317,8 @@ func NewExperiments() Experiments {
 			Name: OutputsBlock,
 		},
 		{
-			Name: EmptyDependencyOutputs,
+			Name:   EmptyDependencyOutputs,
+			Status: StatusCompleted,
 		},
 		{
 			Name:   AuthProviderCache,
