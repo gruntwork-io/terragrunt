@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -369,8 +367,6 @@ inputs = {
 		}),
 		configure: func(pctx *config.ParsingContext) {
 			pctx.OriginalTerragruntConfigPath = pctx.TerragruntConfigPath
-
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.PathVariable))
 		},
 	})
 
@@ -466,8 +462,6 @@ locals {
 				}),
 				configure: func(pctx *config.ParsingContext) {
 					pctx.OriginalTerragruntConfigPath = pctx.TerragruntConfigPath
-
-					require.NoError(t, pctx.Experiments.EnableExperiment(experiment.PathVariable))
 				},
 			})
 
@@ -486,8 +480,8 @@ func TestPathVariableLeavesAMalformedLocalsBlockToTheLocalsEvaluation(t *testing
 		name string
 		unit string
 	}{
-		{name: "two locals blocks", unit: "locals {}\nlocals {}\n"},
-		{name: "block in the locals block", unit: "locals {\n  nested {}\n}\n"},
+		{name: "two locals blocks", unit: "locals {}\nlocals {}\ninputs = { unit = path.unit }\n"},
+		{name: "block in the locals block", unit: "locals {\n  nested {}\n}\ninputs = { unit = path.unit }\n"},
 	}
 
 	for _, tc := range testCases {
@@ -508,6 +502,23 @@ func TestPathVariableLeavesAMalformedLocalsBlockToTheLocalsEvaluation(t *testing
 			assert.NotNil(t, path)
 		})
 	}
+}
+
+func TestPathVariableIsNilForAFileThatReferencesNoPath(t *testing.T) {
+	t.Parallel()
+
+	cfgPath := filepath.Join(venvtest.Root("/fixture"), "app", config.DefaultTerragruntConfigPath)
+	ctx, pctx := newPathParsingContext(t, cfgPath)
+	l := logger.CreateLogger()
+	v := venv.MemVenv()
+
+	file, err := pctx.NewParser(l, v).ParseFromString("inputs = { dir = path_relative_to_include() }\n", cfgPath)
+	require.NoError(t, err)
+
+	path, err := config.PathVariable(ctx, l, v, new(config.Store), pctx, file, nil)
+
+	require.NoError(t, err)
+	assert.Nil(t, path)
 }
 
 func TestPathVariableModuleEvaluatesTheSourceWithTheIAMRoleOfTheUnit(t *testing.T) {
@@ -833,7 +844,7 @@ func TestPathVariableInFileReadByGeneratedStack(t *testing.T) {
 	v, root := pathFixture(t)
 	stackDir := filepath.Join(root, "stack-read", "live")
 
-	require.NoError(t, generatePathStack(t, v, stackDir, experiment.PathVariable))
+	require.NoError(t, generatePathStack(t, v, stackDir))
 
 	want := stackReadValues(stackDir)
 	want["auto_read_stack"] = stackDir
@@ -849,7 +860,7 @@ func TestPathVariableInDependencyThatIsTheOriginalConfigOfStackRun(t *testing.T)
 	stackDir := filepath.Join(root, "stack-read", "live")
 	original := filepath.Join(root, "stack-read", "base", config.DefaultTerragruntConfigPath)
 
-	require.NoError(t, generatePathStackFrom(t, v, stackDir, original, experiment.PathVariable))
+	require.NoError(t, generatePathStackFrom(t, v, stackDir, original))
 
 	want := stackReadValues(stackDir)
 	want["auto_read_stack"] = stackDir
@@ -906,7 +917,7 @@ func TestPathVariableStackBesideStackBlocks(t *testing.T) {
 	}
 }
 
-func TestPathVariableUnitInStackLocalsNamesTheExperimentOnlyWhenDisabled(t *testing.T) {
+func TestPathVariableUnitIsNotDefinedInStackLocals(t *testing.T) {
 	t.Parallel()
 
 	const stackFile = `
@@ -920,37 +931,17 @@ unit "app" {
 }
 `
 
-	testCases := []struct {
-		name        string
-		experiments []string
-		hint        bool
-	}{
-		{name: "experiment disabled", hint: true},
-		{name: "experiment enabled", experiments: []string{experiment.PathVariable}},
-	}
+	root := venvtest.Root("/fixture")
+	stackPath := filepath.Join(root, config.DefaultStackFile)
+	v := venv.MemVenv().WithFS(memFS(root, map[string]string{config.DefaultStackFile: stackFile})(t))
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	ctx, pctx := newTestParsingContext(t, stackPath)
 
-			root := venvtest.Root("/fixture")
-			stackPath := filepath.Join(root, config.DefaultStackFile)
-			v := venv.MemVenv().WithFS(memFS(root, map[string]string{config.DefaultStackFile: stackFile})(t))
+	_, err := config.ReadStackConfigFile(ctx, logger.CreateLogger(), v, new(config.Store), pctx, stackPath)
 
-			ctx, pctx := newTestParsingContext(t, stackPath)
+	var diags hcl.Diagnostics
 
-			for _, name := range tc.experiments {
-				require.NoError(t, pctx.Experiments.EnableExperiment(name))
-			}
-
-			_, err := config.ReadStackConfigFile(ctx, logger.CreateLogger(), v, new(config.Store), pctx, stackPath)
-
-			var diags hcl.Diagnostics
-
-			require.ErrorAs(t, err, &diags)
-			assert.Equal(t, tc.hint, namesPathExperiment(diags))
-		})
-	}
+	require.ErrorAs(t, err, &diags)
 }
 
 func TestPathVariableInStackFileReadFromUnit(t *testing.T) {
@@ -1032,7 +1023,7 @@ func TestPathVariableInGeneratedAutoInclude(t *testing.T) {
 	stackDir := filepath.Join(root, "autoinclude", "live")
 	unitDir := filepath.Join(stackDir, config.StackDir, "app")
 
-	require.NoError(t, generatePathStack(t, v, stackDir, experiment.PathVariable))
+	require.NoError(t, generatePathStack(t, v, stackDir))
 
 	inputs := parsePathUnit(t, v, unitDir)
 
@@ -1048,53 +1039,18 @@ func TestPathVariableInGeneratedAutoInclude(t *testing.T) {
 	}, inputs)
 }
 
-func TestPathVariableInAutoIncludeBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	v, root := pathFixture(t)
-
-	err := generatePathStack(t, v, filepath.Join(root, "autoinclude", "live"))
-
-	var unresolved inthclparse.PartialEvalUnresolvedError
-
-	require.ErrorAs(t, err, &unresolved)
-
-	var diags hcl.Diagnostics
-
-	require.ErrorAs(t, err, &diags)
-	assert.True(t, namesPathExperiment(diags))
-}
-
 func TestPathVariableInAutoIncludeDependencyConfigPath(t *testing.T) {
 	t.Parallel()
 
 	v, root := pathFixture(t)
 	stackDir := filepath.Join(root, "autoinclude-dependency", "live")
 
-	require.NoError(t, generatePathStack(t, v, stackDir, experiment.PathVariable, experiment.StackDependencies))
+	require.NoError(t, generatePathStack(t, v, stackDir, experiment.StackDependencies))
 
 	paths, err := inthclparse.AutoIncludeDependencyPaths(v.FS, filepath.Join(stackDir, config.StackDir, "app"))
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{filepath.Join(stackDir, config.StackDir, "db")}, paths)
-}
-
-func TestPathVariableInAutoIncludeDependencyConfigPathRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	v, root := pathFixture(t)
-
-	err := generatePathStack(
-		t,
-		v,
-		filepath.Join(root, "autoinclude-dependency", "live"),
-		experiment.StackDependencies,
-	)
-
-	var diags hcl.Diagnostics
-
-	require.ErrorAs(t, err, &diags)
-	assert.True(t, namesPathExperiment(diags))
 }
 
 func TestPathVariableInStackInclude(t *testing.T) {
@@ -1140,7 +1096,7 @@ func TestPathVariableInGeneratedStackInclude(t *testing.T) {
 	rootDir := filepath.Join(stackDir, config.StackDir, "root")
 	appDir := filepath.Join(stackDir, config.StackDir, "catalog-app")
 
-	require.NoError(t, generatePathStack(t, v, stackDir, experiment.PathVariable))
+	require.NoError(t, generatePathStack(t, v, stackDir))
 
 	assert.Equal(t, map[string]any{
 		"unit":      rootDir,
@@ -1162,40 +1118,16 @@ func TestPathVariableInStackFileEvalVariables(t *testing.T) {
 	t.Parallel()
 
 	stackDir := venvtest.Root("/repo/stack")
+	stackPath := filepath.Join(stackDir, config.DefaultStackFile)
+	ctx, pctx := newTestParsingContext(t, stackPath)
 
-	testCases := []struct {
-		want        cty.Value
-		name        string
-		experiments []string
-	}{
-		{name: "experiment disabled", want: cty.NilVal},
-		{
-			name:        "experiment enabled",
-			experiments: []string{experiment.PathVariable},
-			want:        cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}),
-		},
-	}
+	l, stackPctx, err := pctx.WithStackConfigPath(logger.CreateLogger(), stackPath)
+	require.NoError(t, err)
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	vars, err := config.TerragruntEvalVariables(ctx, l, stackPctx, stackPath, nil)
+	require.NoError(t, err)
 
-			stackPath := filepath.Join(stackDir, config.DefaultStackFile)
-			ctx, pctx := newTestParsingContext(t, stackPath)
-
-			for _, name := range tc.experiments {
-				require.NoError(t, pctx.Experiments.EnableExperiment(name))
-			}
-
-			l, stackPctx, err := pctx.WithStackConfigPath(logger.CreateLogger(), stackPath)
-			require.NoError(t, err)
-
-			vars, err := config.TerragruntEvalVariables(ctx, l, stackPctx, stackPath, nil)
-			require.NoError(t, err)
-
-			assert.Equal(t, tc.want, vars[config.MetadataPath])
-		})
-	}
+	assert.Equal(t, cty.ObjectVal(map[string]cty.Value{"stack": cty.StringVal(stackDir)}), vars[config.MetadataPath])
 }
 
 func TestPathVariableResolvesInEachFixtureUnit(t *testing.T) {
@@ -1221,8 +1153,6 @@ func TestPathVariableResolvesInEachFixtureUnit(t *testing.T) {
 					pctx.SkipOutput = true
 					pctx.OriginalTofuCommand = "plan"
 					pctx.OriginalTerragruntConfigPath = fixture.path
-
-					require.NoError(t, pctx.Experiments.EnableExperiment(experiment.PathVariable))
 				},
 			})
 
@@ -1254,61 +1184,6 @@ func TestPathVariableUnitOfDependencyConfig(t *testing.T) {
 	assert.Equal(t, dependencyDir, cfg.Inputs["env_unit"])
 }
 
-func TestPathVariableRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	v, root := pathFixture(t)
-	cfgPath := filepath.Join(root, "values", "app", config.DefaultTerragruntConfigPath)
-
-	ctx, pctx := newTestParsingContext(t, cfgPath)
-	pctx.OriginalTerragruntConfigPath = cfgPath
-
-	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-
-	var diags hcl.Diagnostics
-
-	require.ErrorAs(t, err, &diags)
-}
-
-func TestPathVariableErrorNamesTheExperimentWhenDisabled(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name   string
-		config string
-	}{
-		{name: "no source", config: filepath.Join("module", "local", config.DefaultTerragruntConfigPath)},
-		{name: "inputs", config: filepath.Join("module", "remote", config.DefaultTerragruntConfigPath)},
-		{name: "values file", config: filepath.Join("values", "app", config.DefaultTerragruntConfigPath)},
-		{name: "JSON config", config: filepath.Join("live", "json", config.DefaultTerragruntJSONConfigPath)},
-		{name: "path.unit in locals", config: filepath.Join("all", "app", config.DefaultTerragruntConfigPath)},
-		{
-			name:   "unit below a stack file",
-			config: filepath.Join("stack", "live", "manual", config.DefaultTerragruntConfigPath),
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			v, root := pathFixture(t)
-			cfgPath := filepath.Join(root, tc.config)
-
-			ctx, pctx := newTestParsingContext(t, cfgPath)
-			pctx.OriginalTerragruntConfigPath = cfgPath
-
-			_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-
-			var diags hcl.Diagnostics
-
-			require.ErrorAs(t, err, &diags)
-			assert.True(t, namesPathExperiment(diags))
-		})
-	}
-}
-
-// pathFixture mirrors the path-variable fixture into memory and returns the venv and the fixture root.
 func pathFixture(t *testing.T) (*venv.Venv, string) {
 	t.Helper()
 
@@ -1317,13 +1192,12 @@ func pathFixture(t *testing.T) (*venv.Venv, string) {
 	return venv.MemVenv().WithFS(fsys), root
 }
 
-// newPathParsingContext returns a parsing context for the unit at cfgPath with the path-variable experiment enabled.
+// newPathParsingContext returns a parsing context for the unit at cfgPath, which the run starts from.
 func newPathParsingContext(t *testing.T, cfgPath string) (context.Context, *config.ParsingContext) {
 	t.Helper()
 
 	ctx, pctx := newTestParsingContext(t, cfgPath)
 	pctx.OriginalTerragruntConfigPath = cfgPath
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.PathVariable))
 
 	return ctx, pctx
 }
@@ -1391,7 +1265,7 @@ func generatePathStackFrom(t *testing.T, v *venv.Venv, stackDir, originalPath st
 	return pool.Wait()
 }
 
-// parsePathInputs parses the unit at cfgPath with the path-variable experiment enabled and returns its inputs.
+// parsePathInputs parses the unit at cfgPath and returns its inputs.
 func parsePathInputs(ctx context.Context, t *testing.T, v *venv.Venv, cfgPath string) map[string]any {
 	t.Helper()
 
@@ -1467,15 +1341,6 @@ inputs = {
 		}),
 		configure: func(pctx *config.ParsingContext) {
 			pctx.OriginalTerragruntConfigPath = pctx.TerragruntConfigPath
-
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.PathVariable))
 		},
-	})
-}
-
-// namesPathExperiment reports whether a diagnostic tells how to enable the path-variable experiment.
-func namesPathExperiment(diags hcl.Diagnostics) bool {
-	return slices.ContainsFunc(diags, func(diag *hcl.Diagnostic) bool {
-		return strings.Contains(diag.Detail, "--experiment "+experiment.PathVariable)
 	})
 }

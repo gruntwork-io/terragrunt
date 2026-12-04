@@ -410,17 +410,14 @@ func TestValuesBlockIsOngoing(t *testing.T) {
 	assert.True(t, got.Evaluate(), "values-block must be enabled once explicitly requested")
 }
 
-func TestPathVariableIsOngoing(t *testing.T) {
+func TestPathVariableIsCompleted(t *testing.T) {
 	t.Parallel()
 
 	exps := experiment.NewExperiments()
 	got := exps.Find(experiment.PathVariable)
 	require.NotNil(t, got, "path-variable experiment must be registered in NewExperiments()")
-	assert.Equal(t, experiment.StatusOngoing, got.Status, "path-variable must be ongoing")
-	assert.False(t, got.Evaluate(), "path-variable must be disabled by default")
-
-	require.NoError(t, exps.EnableExperiment(experiment.PathVariable))
-	assert.True(t, got.Evaluate(), "path-variable must be enabled once explicitly requested")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "path-variable must be completed")
+	assert.True(t, got.Evaluate(), "path-variable must be enabled by default")
 }
 
 func TestCommandsVariableIsCompleted(t *testing.T) {

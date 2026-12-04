@@ -277,7 +277,6 @@ func TestStackDirArgsScopesVariablesToStackDir(t *testing.T) {
 
 	opts, err := options.NewTerragruntOptionsForTest("/mem/root/live/terragrunt.hcl")
 	require.NoError(t, err)
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.PathVariable))
 
 	args := configbridge.StackDirArgs(t.Context(), logger.CreateLogger(), venv.MemVenv(), new(config.Store), opts)
 	require.NotNil(t, args.FuncsFor)

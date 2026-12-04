@@ -32,8 +32,7 @@ func TestTFPathVariableModuleIsRunDirectory(t *testing.T) {
 			t.Parallel()
 
 			root := copyPathVariableFixture(t)
-			flags := " --non-interactive --working-dir " + filepath.Join(root, "module", tc.unit) +
-				pathVariableExperimentFlag
+			flags := " --non-interactive --working-dir " + filepath.Join(root, "module", tc.unit)
 
 			helpers.RunTerragrunt(t, "terragrunt apply -auto-approve"+flags)
 
@@ -58,7 +57,7 @@ func TestTFPathVariableInDependencyOfUnitThatStackReads(t *testing.T) {
 	stackDir := filepath.Join(root, "stack-read-dependency", "live")
 	unitDir := filepath.Join(stackDir, ".terragrunt-stack", "app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+pathVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	assert.Equal(t, map[string]any{
 		"app_stack":      stackDir,
@@ -77,7 +76,7 @@ func TestTFPathVariableUnitInAwsProviderPatchAll(t *testing.T) {
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
 		"terragrunt aws-provider-patch --all --override-attr region=eu-west-1 --non-interactive --working-dir "+
-			workingDir+pathVariableExperimentFlag,
+			workingDir,
 	)
 	require.NoError(t, err)
 
