@@ -25,7 +25,7 @@ func TestDependencyExpansionReportsEveryInstanceAsDependency(t *testing.T) {
 
 	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt find --no-color --dependencies --json --working-dir "+
+		"terragrunt find --no-color --log-level warn --dependencies --json --working-dir "+
 			testFixtureDependencyExpansionKeyed,
 	)
 	require.NoError(t, err)
