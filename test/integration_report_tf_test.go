@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -87,12 +86,11 @@ func TestTFTerragruntReport(t *testing.T) {
 // OpenTofu/Terraform runs still carries the failure text as its report cause.
 //
 // Only chain-b is put on the queue: its dependency chain-a is neither in the
-// queue (so there is no failed ancestor to blame) nor applied (so resolving its
-// outputs fails during config evaluation, before OpenTofu/Terraform runs).
+// queue (so there is no failed ancestor to blame) nor applied (so the output
+// chain-b reads from it is missing during config evaluation, before
+// OpenTofu/Terraform runs).
 func TestTFTerragruntReportRunErrorCause(t *testing.T) {
 	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.EmptyDependencyOutputs)
 
 	helpers.CleanupTerraformFolder(t, testFixtureReportPath)
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureReportPath)

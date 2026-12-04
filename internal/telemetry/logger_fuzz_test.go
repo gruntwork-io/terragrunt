@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// FuzzNewTelemeterWithLogs checks that any batch size values start the logs signal or return ErrorInvalidEnvVariable.
-func FuzzNewTelemeterWithLogs(f *testing.F) {
+// FuzzNewTelemeterLogsBufferSizes checks that any buffer size values start the logs signal or return
+// [telemetry.ErrorInvalidEnvVariable].
+func FuzzNewTelemeterLogsBufferSizes(f *testing.F) {
 	for _, seed := range []struct {
 		queue string
 		batch string
@@ -42,7 +43,7 @@ func FuzzNewTelemeterWithLogs(f *testing.F) {
 
 		tlm, err := telemetry.NewTelemeter(
 			t.Context(), discardLogger(), "terragrunt", "v0.0.0-test", io.Discard, opts.Telemetry,
-			telemetry.WithLogs(env),
+			env,
 		)
 		if err != nil {
 			var invalid *telemetry.ErrorInvalidEnvVariable

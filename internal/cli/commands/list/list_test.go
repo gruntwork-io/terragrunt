@@ -1163,6 +1163,135 @@ dependency "zulu" {
 	}
 }
 
+// TestTreeFormatNestsEveryUnitInQueueConstructAsOrder pins that a DAG tree built
+// as if a command was run lists every unit, nesting each below its dependencies
+// for an apply and below its dependents for a destroy.
+func TestTreeFormatNestsEveryUnitInQueueConstructAsOrder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		dependsOnVPC = `
+dependency "vpc" {
+  config_path = "../vpc"
+}
+`
+		dependsOnDB = `
+dependency "db" {
+  config_path = "../db"
+}
+`
+	)
+
+	chain := map[string]string{
+		"vpc/terragrunt.hcl":        "",
+		"standalone/terragrunt.hcl": "",
+		"db/terragrunt.hcl":         dependsOnVPC,
+		"app/terragrunt.hcl":        dependsOnDB,
+	}
+
+	chainDestroyTree := `.
+├── standalone
+╰── app
+    ╰── db
+        ╰── vpc
+`
+
+	testCases := []struct {
+		files            map[string]string
+		name             string
+		queueConstructAs string
+		wantTree         string
+	}{
+		{
+			name:             "apply nests dependents below dependencies",
+			files:            chain,
+			queueConstructAs: "apply",
+			wantTree: `.
+├── standalone
+╰── vpc
+    ╰── db
+        ╰── app
+`,
+		},
+		{
+			name:             "destroy nests dependencies below dependents",
+			files:            chain,
+			queueConstructAs: "destroy",
+			wantTree:         chainDestroyTree,
+		},
+		{
+			name:             "plan with the destroy flag nests dependencies below dependents",
+			files:            chain,
+			queueConstructAs: "plan -destroy",
+			wantTree:         chainDestroyTree,
+		},
+		{
+			name: "destroy repeats a shared dependency below each dependent",
+			files: map[string]string{
+				"vpc/terragrunt.hcl":   "",
+				"db/terragrunt.hcl":    dependsOnVPC,
+				"cache/terragrunt.hcl": dependsOnVPC,
+				"app/terragrunt.hcl": dependsOnDB + `
+dependency "cache" {
+  config_path = "../cache"
+}
+`,
+			},
+			queueConstructAs: "destroy",
+			wantTree: `.
+╰── app
+    ├── cache
+    │   ╰── vpc
+    ╰── db
+        ╰── vpc
+`,
+		},
+		{
+			name: "destroy keeps the units on both sides of an excluded unit",
+			files: map[string]string{
+				"vpc/terragrunt.hcl": "",
+				"db/terragrunt.hcl": dependsOnVPC + `
+exclude {
+  if      = true
+  actions = ["destroy"]
+}
+`,
+				"app/terragrunt.hcl": dependsOnDB,
+			},
+			queueConstructAs: "destroy",
+			wantTree: `.
+├── app
+╰── vpc
+`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := "/list-tree-as"
+			fsys := venvtest.NewFS(t, root, tc.files)
+
+			tgOpts := options.NewTerragruntOptions()
+			tgOpts.WorkingDir = root
+			tgOpts.RootWorkingDir = root
+
+			opts := list.NewOptions(tgOpts)
+			opts.Format = list.FormatTree
+			opts.Mode = list.ModeDAG
+			opts.QueueConstructAs = tc.queueConstructAs
+
+			var buf strings.Builder
+
+			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
+
+			require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
+			assert.Equal(t, tc.wantTree, buf.String())
+		})
+	}
+}
+
 // TestTextFormatGivesAWidePathItsOwnLine pins that an over-wide path still gets a column.
 func TestTextFormatGivesAWidePathItsOwnLine(t *testing.T) {
 	t.Parallel()

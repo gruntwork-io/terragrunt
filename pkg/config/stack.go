@@ -403,12 +403,10 @@ func resolveStackAutoIncludes(
 		},
 	)
 	if parseErr != nil {
-		parseErr = withPathExperimentHint(pctx.Experiments.Evaluate(experiment.PathVariable), parseErr)
-
 		return nil, nil, AutoIncludeParserStageError{
 			Stage: "parse",
 			File:  stackFilePath,
-			Err:   withCommandsExperimentHint(pctx.Experiments.Evaluate(experiment.CommandsVariable), parseErr),
+			Err:   parseErr,
 		}
 	}
 
@@ -861,13 +859,11 @@ func generateAutoInclude(
 		resolved.SourceBytes,
 		resolved.EvalCtx,
 	); err != nil {
-		err = withPathExperimentHint(opts.experiments.Evaluate(experiment.PathVariable), err)
-
 		return fmt.Errorf(
 			"failed to write autoinclude for %s %s: %w",
 			kind,
 			cmp.address,
-			withCommandsExperimentHint(opts.experiments.Evaluate(experiment.CommandsVariable), err),
+			err,
 		)
 	}
 

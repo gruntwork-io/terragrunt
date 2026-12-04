@@ -3,10 +3,8 @@ package config_test
 import (
 	"context"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/hashicorp/hcl/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
@@ -175,7 +173,7 @@ func TestCommandsVariableInGeneratedStack(t *testing.T) {
 	stackDir := filepath.Join(root, "stack", "live")
 	cfgPath := filepath.Join(stackDir, config.StackDir, "app", config.DefaultTerragruntConfigPath)
 
-	require.NoError(t, generateCommandsStack(t, v, stackDir, experiment.CommandsVariable))
+	generateCommandsStack(t, v, stackDir)
 
 	cfg := parseCommandsUnit(t, v, cfgPath)
 
@@ -187,42 +185,21 @@ func TestCommandsVariableInGeneratedStack(t *testing.T) {
 	}, cfg.Inputs)
 }
 
-func TestCommandsVariableInAutoIncludeBlockIsGeneratedAsLiteral(t *testing.T) {
+func TestCommandsVariableInAutoIncludeBlock(t *testing.T) {
 	t.Parallel()
 
 	v, root := commandsFixture(t)
 	stackDir := filepath.Join(root, "autoinclude", "live")
 	cfgPath := filepath.Join(stackDir, config.StackDir, "app", config.DefaultTerragruntConfigPath)
 
-	require.NoError(t, generateCommandsStack(t, v, stackDir, experiment.CommandsVariable))
+	generateCommandsStack(t, v, stackDir)
 
-	ctx, pctx := newTestParsingContext(t, cfgPath)
-	pctx.OriginalTerragruntConfigPath = cfgPath
-
-	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-	require.NoError(t, err)
+	cfg := parseCommandsUnit(t, v, cfgPath)
 
 	require.Equal(t, map[string]any{
 		"unit":      "app",
 		"auto_vars": anyList(config.TerraformCommandsNeedVars),
 	}, cfg.Inputs)
-}
-
-func TestCommandsVariableInAutoIncludeBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	v, root := commandsFixture(t)
-
-	err := generateCommandsStack(t, v, filepath.Join(root, "autoinclude", "live"))
-
-	var unresolved inthclparse.PartialEvalUnresolvedError
-
-	require.ErrorAs(t, err, &unresolved)
-
-	var diags hcl.Diagnostics
-
-	require.ErrorAs(t, err, &diags)
-	require.Equal(t, 1, maxCommandsExperimentHints(diags))
 }
 
 func TestCommandsVariableInAutoIncludeDependencyExpansion(t *testing.T) {
@@ -232,29 +209,11 @@ func TestCommandsVariableInAutoIncludeDependencyExpansion(t *testing.T) {
 	stackDir := filepath.Join(root, "autoinclude-expansion", "live")
 	cfgPath := filepath.Join(stackDir, config.StackDir, "app", config.DefaultTerragruntConfigPath)
 
-	require.NoError(t, generateCommandsStack(t, v, stackDir, experiment.CommandsVariable, experiment.StackDependencies))
+	generateCommandsStack(t, v, stackDir, experiment.StackDependencies)
 
-	ctx, pctx := newTestParsingContext(t, cfgPath)
-	pctx.OriginalTerragruntConfigPath = cfgPath
-
-	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-	require.NoError(t, err)
+	cfg := parseCommandsUnit(t, v, cfgPath)
 
 	require.ElementsMatch(t, anyList(config.TerraformCommandsNeedParallelism), cfg.Inputs["db_commands"])
-}
-
-func TestCommandsVariableInAutoIncludeDependencyExpansionRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	v, root := commandsFixture(t)
-	stackDir := filepath.Join(root, "autoinclude-expansion", "live")
-
-	err := generateCommandsStack(t, v, stackDir, experiment.StackDependencies)
-
-	var diags hcl.Diagnostics
-
-	require.ErrorAs(t, err, &diags)
-	require.Equal(t, 1, maxCommandsExperimentHints(diags))
 }
 
 func TestCommandsVariableInAutoIncludeDependencyConfigPath(t *testing.T) {
@@ -263,7 +222,7 @@ func TestCommandsVariableInAutoIncludeDependencyConfigPath(t *testing.T) {
 	v, root := commandsFixture(t)
 	stackDir := filepath.Join(root, "autoinclude-dependency", "live")
 
-	require.NoError(t, generateCommandsStack(t, v, stackDir, experiment.CommandsVariable, experiment.StackDependencies))
+	generateCommandsStack(t, v, stackDir, experiment.StackDependencies)
 
 	paths, err := inthclparse.AutoIncludeDependencyPaths(v.FS, filepath.Join(stackDir, config.StackDir, "app"))
 	require.NoError(t, err)
@@ -273,138 +232,38 @@ func TestCommandsVariableInAutoIncludeDependencyConfigPath(t *testing.T) {
 	require.Equal(t, []string{want}, paths)
 }
 
-func TestCommandsVariableInAutoIncludeDependencyConfigPathRequiresExperiment(t *testing.T) {
+func TestCommandsVariableInStackLocals(t *testing.T) {
 	t.Parallel()
 
 	v, root := commandsFixture(t)
-	stackDir := filepath.Join(root, "autoinclude-dependency", "live")
+	stackPath := filepath.Join(root, "stack-locals", config.DefaultStackFile)
 
-	err := generateCommandsStack(t, v, stackDir, experiment.StackDependencies)
+	ctx, pctx := newTestParsingContext(t, stackPath)
 
-	var diags hcl.Diagnostics
+	stack, err := config.ReadStackConfigFile(ctx, logger.CreateLogger(), v, new(config.Store), pctx, stackPath)
+	require.NoError(t, err)
+	require.Len(t, stack.Units, 1)
+	require.NotNil(t, stack.Units[0].Values)
 
-	require.ErrorAs(t, err, &diags)
-	require.Equal(t, 1, maxCommandsExperimentHints(diags))
+	values, err := ctyhelper.ParseCtyValueToMap(*stack.Units[0].Values)
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]any{"vars": anyList(config.TerraformCommandsNeedVars)}, values)
 }
 
-func TestCommandsVariableInStackLocalsNamesTheExperimentOnlyWhenDisabled(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name        string
-		experiments []string
-		hint        bool
-	}{
-		{name: "experiment disabled", hint: true},
-		{name: "experiment enabled", experiments: []string{experiment.CommandsVariable}},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			v, root := commandsFixture(t)
-			stackPath := filepath.Join(root, "stack-locals", config.DefaultStackFile)
-
-			ctx, pctx := newTestParsingContext(t, stackPath)
-
-			for _, name := range tc.experiments {
-				require.NoError(t, pctx.Experiments.EnableExperiment(name))
-			}
-
-			_, err := config.ReadStackConfigFile(ctx, logger.CreateLogger(), v, new(config.Store), pctx, stackPath)
-			if !tc.hint {
-				require.NoError(t, err)
-
-				return
-			}
-
-			var diags hcl.Diagnostics
-
-			require.ErrorAs(t, err, &diags)
-			require.Len(t, diags, 1)
-			require.NotNil(t, diags[0].Subject)
-
-			require.Equal(t, stackPath, diags[0].Subject.Filename)
-			require.Equal(t, 1, maxCommandsExperimentHints(diags))
-		})
-	}
-}
-
-func TestCommandsVariableHintSkipsAnErrorTheExperimentDoesNotFix(t *testing.T) {
-	t.Parallel()
-
-	const unit = `
-values {
-  value "vars" {
-    default = commands.accept_vars
-  }
-}
-`
-
-	root := venvtest.Root("/fixture")
-	cfgPath := filepath.Join(root, config.DefaultTerragruntConfigPath)
-	v := venv.MemVenv().WithFS(memFS(root, map[string]string{config.DefaultTerragruntConfigPath: unit})(t))
-
-	ctx, pctx := newTestParsingContext(t, cfgPath)
-	pctx.OriginalTerragruntConfigPath = cfgPath
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.ValuesBlock))
-
-	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-
-	var diags hcl.Diagnostics
-
-	require.ErrorAs(t, err, &diags)
-	require.Len(t, diags, 1)
-	require.Equal(t, "Variables not allowed", diags[0].Summary)
-	require.Zero(t, maxCommandsExperimentHints(diags))
-}
-
-func TestCommandsVariableErrorNamesTheExperimentWhenDisabled(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		name   string
-		config string
-	}{
-		{name: "locals", config: filepath.Join("disabled", "locals", config.DefaultTerragruntConfigPath)},
-		{name: "inputs", config: filepath.Join("disabled", "inputs", config.DefaultTerragruntConfigPath)},
-		{name: "values file", config: filepath.Join("disabled", "values", config.DefaultTerragruntConfigPath)},
-		{name: "JSON config", config: filepath.Join("live", "json", config.DefaultTerragruntJSONConfigPath)},
-		{name: "included file", config: filepath.Join("live", "app", config.DefaultTerragruntConfigPath)},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			v, root := commandsFixture(t)
-			cfgPath := filepath.Join(root, tc.config)
-
-			ctx, pctx := newTestParsingContext(t, cfgPath)
-			pctx.OriginalTerragruntConfigPath = cfgPath
-
-			_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-
-			var diags hcl.Diagnostics
-
-			require.ErrorAs(t, err, &diags)
-			require.Equal(t, 1, maxCommandsExperimentHints(diags))
-		})
-	}
-}
-
-func TestCommandsVariableHintSkipsAnIteratorNamedCommands(t *testing.T) {
+func TestCommandsVariableBesideLocalAndIteratorNamedCommands(t *testing.T) {
 	t.Parallel()
 
 	const unit = `
 locals {
-  upper = [for commands in ["plan"] : upper(commands)]
+  commands = ["plan"]
+  upper    = [for commands in ["plan"] : upper(commands)]
 }
 
 inputs = {
-  upper   = local.upper
-  missing = [for commands in [{}] : commands.missing]
+  local_commands = local.commands
+  upper          = local.upper
+  vars           = commands.accept_vars
 }
 `
 
@@ -412,17 +271,13 @@ inputs = {
 	cfgPath := filepath.Join(root, config.DefaultTerragruntConfigPath)
 	v := venv.MemVenv().WithFS(memFS(root, map[string]string{config.DefaultTerragruntConfigPath: unit})(t))
 
-	ctx, pctx := newTestParsingContext(t, cfgPath)
-	pctx.OriginalTerragruntConfigPath = cfgPath
+	cfg := parseCommandsUnit(t, v, cfgPath)
 
-	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-
-	var diags hcl.Diagnostics
-
-	require.ErrorAs(t, err, &diags)
-	require.Len(t, diags, 1)
-	require.Equal(t, "Unsupported attribute", diags[0].Summary)
-	require.Zero(t, maxCommandsExperimentHints(diags))
+	require.Equal(t, map[string]any{
+		"local_commands": []any{"plan"},
+		"upper":          []any{"PLAN"},
+		"vars":           anyList(config.TerraformCommandsNeedVars),
+	}, cfg.Inputs)
 }
 
 func commandsFixture(t *testing.T) (*venv.Venv, string) {
@@ -438,7 +293,6 @@ func newCommandsParsingContext(t *testing.T, cfgPath string) (context.Context, *
 
 	ctx, pctx := newTestParsingContext(t, cfgPath)
 	pctx.OriginalTerragruntConfigPath = cfgPath
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.CommandsVariable))
 
 	return ctx, pctx
 }
@@ -454,7 +308,7 @@ func parseCommandsUnit(t *testing.T, v *venv.Venv, cfgPath string) *config.Terra
 	return cfg
 }
 
-func generateCommandsStack(t *testing.T, v *venv.Venv, stackDir string, experiments ...string) error {
+func generateCommandsStack(t *testing.T, v *venv.Venv, stackDir string, experiments ...string) {
 	t.Helper()
 
 	stackPath := filepath.Join(stackDir, config.DefaultStackFile)
@@ -471,7 +325,7 @@ func generateCommandsStack(t *testing.T, v *venv.Venv, stackDir string, experime
 
 	defer pool.Stop()
 
-	if err := config.GenerateStackFile(
+	require.NoError(t, config.GenerateStackFile(
 		ctx,
 		logger.CreateLogger(),
 		v,
@@ -480,21 +334,8 @@ func generateCommandsStack(t *testing.T, v *venv.Venv, stackDir string, experime
 		pool,
 		stackPath,
 		func(config.TryDefault) {},
-	); err != nil {
-		return err
-	}
-
-	return pool.Wait()
-}
-
-func maxCommandsExperimentHints(diags hcl.Diagnostics) int {
-	most := 0
-
-	for _, diag := range diags {
-		most = max(most, strings.Count(diag.Detail, "--experiment "+experiment.CommandsVariable))
-	}
-
-	return most
+	))
+	require.NoError(t, pool.Wait())
 }
 
 func anyList(items []string) []any {

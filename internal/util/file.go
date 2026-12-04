@@ -237,24 +237,32 @@ func IsTFFile(path string) bool {
 	})
 }
 
-func listContainsElementWithPrefix(list []string, elementPrefix string) bool {
-	for _, element := range list {
-		if strings.HasPrefix(element, elementPrefix) {
-			return true
-		}
-	}
-
-	return false
+// listContainsPathAtOrUnder reports whether any of the slash-separated paths
+// is dir or lies under it.
+func listContainsPathAtOrUnder(paths []string, dir string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool {
+		return isPathAtOrUnder(path, dir)
+	})
 }
 
-func pathContainsPrefix(path string, prefixes []string) bool {
-	for _, element := range prefixes {
-		if strings.HasPrefix(path, element) {
-			return true
-		}
+// pathIsAtOrUnderAny reports whether the slash-separated path is one of dirs
+// or lies under one of them.
+func pathIsAtOrUnderAny(path string, dirs []string) bool {
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		return isPathAtOrUnder(path, dir)
+	})
+}
+
+// isPathAtOrUnder reports whether the slash-separated path is dir or lies
+// under it. A name that only starts with dir, such as tmp.txt for tmp, does
+// not.
+func isPathAtOrUnder(path, dir string) bool {
+	rest, found := strings.CutPrefix(path, dir)
+	if !found {
+		return false
 	}
 
-	return false
+	return rest == "" || strings.HasPrefix(rest, "/")
 }
 
 // expandGlobPath expands absoluteGlobPath under source into paths relative to
@@ -541,9 +549,9 @@ func newLegacyCopyFilter(
 		}
 
 		relativePath = filepath.ToSlash(relativePath)
-		pathHasPrefix := pathContainsPrefix(relativePath, excludeExpandedGlobs)
+		pathHasPrefix := pathIsAtOrUnderAny(relativePath, excludeExpandedGlobs)
 
-		listHasElementWithPrefix := listContainsElementWithPrefix(
+		listHasElementWithPrefix := listContainsPathAtOrUnder(
 			includeExpandedGlobs,
 			relativePath,
 		)

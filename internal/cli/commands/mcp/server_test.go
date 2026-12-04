@@ -1216,6 +1216,82 @@ func TestDestroyRefusesAnApprovalTheServerDidNotIssue(t *testing.T) {
 	}
 }
 
+// TestApplyFromAClientWithOnlyURLElicitationIsRefused pins that a client
+// declaring URL elicitation alone counts as one that cannot ask, since the
+// approval prompt is a form.
+func TestApplyFromAClientWithOnlyURLElicitationIsRefused(t *testing.T) {
+	t.Parallel()
+
+	var prompts []string
+
+	session := newURLOnlyElicitationSession(t, newTestTree(t), venvtest.NewWithOSFS(), &prompts,
+		func(o *tgmcp.Options) {
+			o.Allow = []string{"exec", "fs-rw"}
+			o.AllowApply = true
+		})
+
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "apply", Arguments: map[string]any{}})
+	require.NoError(t, err)
+
+	require.True(t, res.IsError, "a client that cannot render the prompt must be refused")
+	require.Len(t, res.Content, 1)
+
+	text, ok := res.Content[0].(*mcp.TextContent)
+	require.True(t, ok, "the refusal must be text: %T", res.Content[0])
+	assert.Contains(t, text.Text, tgmcp.ErrApprovalUnavailable.Error())
+	assert.Empty(t, prompts)
+}
+
+// TestCommandApprovalSkipsAClientWithOnlyURLElicitation pins that a read-only
+// tool answers a client declaring URL elicitation alone with the degraded
+// result, rather than with a form it cannot render.
+func TestCommandApprovalSkipsAClientWithOnlyURLElicitation(t *testing.T) {
+	t.Parallel()
+
+	dir, marker := newShellUnitTree(t)
+
+	var prompts []string
+
+	session := newURLOnlyElicitationSession(t, dir, venvtest.NewOSWithEmptyEnv(), &prompts,
+		func(o *tgmcp.Options) { o.Allow = []string{"exec"} })
+
+	var out renderConfigOutput
+
+	callTool(t, session, "render_config", map[string]any{"working_dir": "shell"}, &out)
+
+	assert.Empty(t, prompts)
+	assert.NotEmpty(t, out.Degraded, "the refused program must be reported")
+
+	exists, err := vfs.FileExists(vfs.NewOSFS(), marker)
+	require.NoError(t, err)
+	assert.False(t, exists, "the refused program must not have run")
+}
+
+// newURLOnlyElicitationSession serves the tools to a client that declares URL
+// elicitation and not form elicitation. It accepts every request it is sent
+// anyway, and records the messages.
+func newURLOnlyElicitationSession(
+	t *testing.T,
+	dir string,
+	v *venv.Venv,
+	prompts *[]string,
+	configure func(*tgmcp.Options),
+) *mcp.ClientSession {
+	t.Helper()
+
+	return newTestSessionWith(t, dir, v, configure,
+		&mcp.ClientOptions{
+			Capabilities: &mcp.ClientCapabilities{
+				Elicitation: &mcp.ElicitationCapabilities{URL: &mcp.URLElicitationCapabilities{}},
+			},
+			ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				*prompts = append(*prompts, req.Params.Message)
+
+				return &mcp.ElicitResult{Action: "accept"}, nil
+			},
+		})
+}
+
 // TestAllowExecDoesNotRunProgramsFromConfiguration pins the boundary
 // --allow=exec draws. It grants the commands Terragrunt runs itself, and a
 // program named by a configuration under the server root stays refused,

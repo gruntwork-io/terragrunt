@@ -19,10 +19,15 @@ examples:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
 `from_slash` needs the [`slash-fns`](/reference/experiments/active#slash-fns) experiment. Enable it with `--experiment=slash-fns` or `TG_EXPERIMENT=slash-fns`. Calling it without the experiment is an error. Its behavior may change while the experiment runs.
 </Aside>
+
+</Before>
 
 Some Windows programs read a forward slash as the start of an option, so a path written with forward slashes fails when passed to them. Wrap the path in `from_slash` to pass it with the separator of the operating system:
 

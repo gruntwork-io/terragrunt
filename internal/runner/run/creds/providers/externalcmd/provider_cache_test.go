@@ -12,7 +12,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
@@ -29,45 +28,6 @@ const (
 	cacheCmd         = "auth"
 	cacheAccessKeyID = "fake-access-key-id"
 )
-
-// TestProviderIgnoresCacheWithoutExperiment pins that the cache object does nothing while response caching is
-// disabled: every fetch runs the command, with no schema variable.
-func TestProviderIgnoresCacheWithoutExperiment(t *testing.T) {
-	t.Parallel()
-
-	var calls atomic.Int32
-
-	v := venv.MemVenv().WithHandler(func(_ context.Context, inv vexec.Invocation) vexec.Result {
-		calls.Add(1)
-		assert.NotContains(t, venv.ParseEnviron(inv.Env), externalcmd.EnvSchema)
-
-		return credsResult(t, 60, "dev/**")
-	})
-	root := newRepo(t, v)
-	ctx := externalcmd.ContextWithResponseCache(t.Context())
-
-	for range 2 {
-		fetchAccessKeyID(ctx, t, v, experiment.NewExperiments(), filepath.Join(root, "dev", "vpc"))
-	}
-
-	assert.Equal(t, int32(2), calls.Load())
-}
-
-// TestProviderIgnoresMalformedCacheWithoutExperiment pins that a cache object of the wrong shape does not fail the
-// fetch while response caching is disabled.
-func TestProviderIgnoresMalformedCacheWithoutExperiment(t *testing.T) {
-	t.Parallel()
-
-	v := venv.MemVenv().WithHandler(func(_ context.Context, _ vexec.Invocation) vexec.Result {
-		return vexec.Result{Stdout: []byte(
-			`{"awsCredentials": {"ACCESS_KEY_ID": "` + cacheAccessKeyID +
-				`", "SECRET_ACCESS_KEY": "fake-secret"}, "cache": {"ttl": "900"}}`,
-		)}
-	})
-	unit := filepath.Join(v.Platform.TempDir(), "dev", "vpc")
-
-	assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(t.Context(), t, v, experiment.NewExperiments(), unit))
-}
 
 // TestProviderCachesResponseForMatchingUnits pins that a response with a positive ttl is reused for units its
 // globs match, and that a unit outside the globs runs the command.
@@ -88,11 +48,10 @@ func TestProviderCachesResponseForMatchingUnits(t *testing.T) {
 			return credsResult(t, 60, "dev/**", "shared/*")
 		})
 	root := newRepo(t, v)
-	exps := cacheExperiments(t)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 	for _, unit := range []string{"dev/vpc", "dev/eu/db", "shared/dns"} {
-		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, unit)))
+		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, filepath.Join(root, unit)))
 	}
 
 	assert.Equal(t, int32(1), calls.Load())
@@ -100,7 +59,7 @@ func TestProviderCachesResponseForMatchingUnits(t *testing.T) {
 	// The command lists globs that miss these units, so its response is used and not stored.
 	for _, unit := range []string{"prod/vpc", "dev", "shared/dns/zone"} {
 		for range 2 {
-			fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, unit))
+			fetchAccessKeyID(ctx, t, v, filepath.Join(root, unit))
 		}
 	}
 
@@ -119,7 +78,6 @@ func TestProviderCacheIsScopedToRepository(t *testing.T) {
 
 		return credsResult(t, 60, "dev/**")
 	})
-	exps := cacheExperiments(t)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 	for _, repo := range []string{"a", "b"} {
@@ -127,7 +85,7 @@ func TestProviderCacheIsScopedToRepository(t *testing.T) {
 		require.NoError(t, v.FS.MkdirAll(filepath.Join(root, ".git"), 0o755))
 
 		for range 2 {
-			fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, "dev", "vpc"))
+			fetchAccessKeyID(ctx, t, v, filepath.Join(root, "dev", "vpc"))
 		}
 	}
 
@@ -144,15 +102,14 @@ func TestProviderCachedEnvsAreNotShared(t *testing.T) {
 		)}
 	})
 	root := newRepo(t, v)
-	exps := cacheExperiments(t)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
-	first, err := newCacheProvider(exps, filepath.Join(root, "a")).GetCredentials(ctx, logger.CreateLogger(), v)
+	first, err := newCacheProvider(filepath.Join(root, "a")).GetCredentials(ctx, logger.CreateLogger(), v)
 	require.NoError(t, err)
 
 	first.Envs["ARM_CLIENT_ID"] = "overwritten"
 
-	second, err := newCacheProvider(exps, filepath.Join(root, "b")).GetCredentials(ctx, logger.CreateLogger(), v)
+	second, err := newCacheProvider(filepath.Join(root, "b")).GetCredentials(ctx, logger.CreateLogger(), v)
 	require.NoError(t, err)
 	assert.Equal(t, "fake-client-id", second.Envs["ARM_CLIENT_ID"])
 }
@@ -170,17 +127,16 @@ func TestProviderCacheExpiresAfterTTL(t *testing.T) {
 			return credsResult(t, 60, "dev/**")
 		})
 		root := newRepo(t, v)
-		exps := cacheExperiments(t)
 		ctx := externalcmd.ContextWithResponseCache(t.Context())
 		unit := filepath.Join(root, "dev", "vpc")
 
-		fetchAccessKeyID(ctx, t, v, exps, unit)
+		fetchAccessKeyID(ctx, t, v, unit)
 		synctest.Sleep(59 * time.Second)
-		fetchAccessKeyID(ctx, t, v, exps, unit)
+		fetchAccessKeyID(ctx, t, v, unit)
 		assert.Equal(t, int32(1), calls.Load())
 
 		synctest.Sleep(time.Second)
-		fetchAccessKeyID(ctx, t, v, exps, unit)
+		fetchAccessKeyID(ctx, t, v, unit)
 		assert.Equal(t, int32(2), calls.Load())
 	})
 }
@@ -198,17 +154,16 @@ func TestProviderCacheTTLIsCapped(t *testing.T) {
 			return credsResult(t, int(2*externalcmd.MaxCacheTTL/time.Second), "dev/**")
 		})
 		root := newRepo(t, v)
-		exps := cacheExperiments(t)
 		ctx := externalcmd.ContextWithResponseCache(t.Context())
 		unit := filepath.Join(root, "dev", "vpc")
 
-		fetchAccessKeyID(ctx, t, v, exps, unit)
+		fetchAccessKeyID(ctx, t, v, unit)
 		synctest.Sleep(externalcmd.MaxCacheTTL - time.Second)
-		fetchAccessKeyID(ctx, t, v, exps, unit)
+		fetchAccessKeyID(ctx, t, v, unit)
 		assert.Equal(t, int32(1), calls.Load())
 
 		synctest.Sleep(time.Second)
-		fetchAccessKeyID(ctx, t, v, exps, unit)
+		fetchAccessKeyID(ctx, t, v, unit)
 		assert.Equal(t, int32(2), calls.Load())
 	})
 }
@@ -230,11 +185,10 @@ func TestProviderCachesResponseWithMaxCacheGlobs(t *testing.T) {
 		)}
 	})
 	root := newRepo(t, v)
-	exps := cacheExperiments(t)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 	for range 2 {
-		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, "dev", "vpc")))
+		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, filepath.Join(root, "dev", "vpc")))
 	}
 
 	assert.Equal(t, int32(1), calls.Load())
@@ -260,7 +214,6 @@ func TestProviderCacheStoresAtMostMaxCacheEntries(t *testing.T) {
 			return credsResult(t, 60, filepath.ToSlash(rel))
 		})
 		root = newRepo(t, v)
-		exps := cacheExperiments(t)
 		ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 		unit := func(i int) string {
@@ -268,7 +221,7 @@ func TestProviderCacheStoresAtMostMaxCacheEntries(t *testing.T) {
 		}
 
 		for i := range externalcmd.MaxCacheEntries {
-			fetchAccessKeyID(ctx, t, v, exps, unit(i))
+			fetchAccessKeyID(ctx, t, v, unit(i))
 		}
 
 		require.Equal(t, int32(externalcmd.MaxCacheEntries), calls.Load())
@@ -276,16 +229,16 @@ func TestProviderCacheStoresAtMostMaxCacheEntries(t *testing.T) {
 		overflow := unit(externalcmd.MaxCacheEntries)
 
 		for range 2 {
-			assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, overflow))
+			assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, overflow))
 		}
 
-		fetchAccessKeyID(ctx, t, v, exps, unit(0))
+		fetchAccessKeyID(ctx, t, v, unit(0))
 		assert.Equal(t, int32(externalcmd.MaxCacheEntries+2), calls.Load())
 
 		synctest.Sleep(time.Minute)
 
 		for range 2 {
-			fetchAccessKeyID(ctx, t, v, exps, overflow)
+			fetchAccessKeyID(ctx, t, v, overflow)
 		}
 
 		assert.Equal(t, int32(externalcmd.MaxCacheEntries+3), calls.Load())
@@ -330,12 +283,11 @@ func TestProviderUsesUncachedResponse(t *testing.T) {
 				)}
 			})
 			root := newRepo(t, v)
-			exps := cacheExperiments(t)
 			ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 			for range 2 {
 				unit := filepath.Join(root, "dev", "vpc")
-				assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, unit))
+				assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, unit))
 			}
 
 			assert.Equal(t, int32(2), calls.Load())
@@ -355,12 +307,11 @@ func TestProviderUsesUncachedResponseOutsideRepository(t *testing.T) {
 
 		return credsResult(t, 60, "**")
 	})
-	exps := cacheExperiments(t)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 	unit := filepath.Join(v.Platform.TempDir(), "dev", "vpc")
 
 	for range 2 {
-		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, unit))
+		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, unit))
 	}
 
 	assert.Equal(t, int32(2), calls.Load())
@@ -404,11 +355,10 @@ func TestProviderPreflightIsFollowedByKeyedRequest(t *testing.T) {
 		return credsResult(t, 60, "prod/**")
 	})
 	root = newRepo(t, v)
-	exps := cacheExperiments(t)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 	for _, unit := range []string{"dev/vpc", "dev/db"} {
-		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, unit)))
+		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, filepath.Join(root, unit)))
 	}
 
 	assert.Equal(t, int32(1), preflights.Load())
@@ -435,17 +385,16 @@ func TestProviderKeyedResponseExpiresAfterTTL(t *testing.T) {
 			return credsResult(t, 60, "dev/**")
 		})
 		root := newRepo(t, v)
-		exps := cacheExperiments(t)
 		ctx := externalcmd.ContextWithResponseCache(t.Context())
 
-		fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, "dev", "vpc"))
+		fetchAccessKeyID(ctx, t, v, filepath.Join(root, "dev", "vpc"))
 		synctest.Sleep(59 * time.Second)
-		fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, "dev", "db"))
+		fetchAccessKeyID(ctx, t, v, filepath.Join(root, "dev", "db"))
 		assert.Equal(t, int32(1), preflights.Load())
 		assert.Equal(t, int32(1), keyed.Load())
 
 		synctest.Sleep(time.Second)
-		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, "dev", "db")))
+		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, filepath.Join(root, "dev", "db")))
 		assert.Equal(t, int32(2), preflights.Load())
 		assert.Equal(t, int32(2), keyed.Load())
 	})
@@ -485,7 +434,6 @@ func TestProviderConcurrentPreflightsShareKeyedRequestWithRacing(t *testing.T) {
 		return credsResult(t, 60, "dev/**")
 	})
 	root := newRepo(t, v)
-	exps := cacheExperiments(t)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 	var g errgroup.Group
@@ -493,7 +441,7 @@ func TestProviderConcurrentPreflightsShareKeyedRequestWithRacing(t *testing.T) {
 	for i := range units {
 		g.Go(func() error {
 			unit := filepath.Join(root, "dev", "unit-"+string(rune('a'+i)))
-			_, err := newCacheProvider(exps, unit).GetCredentials(ctx, logger.CreateLogger(), v.WithEnvCloned())
+			_, err := newCacheProvider(unit).GetCredentials(ctx, logger.CreateLogger(), v.WithEnvCloned())
 
 			return err
 		})
@@ -530,13 +478,12 @@ func TestProviderFailedKeyedRequestFailsWaitersWithRacing(t *testing.T) {
 			return vexec.Result{Err: errAuthFailed}
 		})
 		root := newRepo(t, v)
-		exps := cacheExperiments(t)
 		ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 		var leader, waiter errgroup.Group
 
 		leader.Go(func() error {
-			_, err := newCacheProvider(exps, filepath.Join(root, "dev", "a")).
+			_, err := newCacheProvider(filepath.Join(root, "dev", "a")).
 				GetCredentials(ctx, logger.CreateLogger(), v.WithEnvCloned())
 
 			return err
@@ -545,7 +492,7 @@ func TestProviderFailedKeyedRequestFailsWaitersWithRacing(t *testing.T) {
 		synctest.Wait()
 
 		waiter.Go(func() error {
-			_, err := newCacheProvider(exps, filepath.Join(root, "dev", "b")).
+			_, err := newCacheProvider(filepath.Join(root, "dev", "b")).
 				GetCredentials(ctx, logger.CreateLogger(), v.WithEnvCloned())
 
 			return err
@@ -558,7 +505,7 @@ func TestProviderFailedKeyedRequestFailsWaitersWithRacing(t *testing.T) {
 		require.ErrorIs(t, waiter.Wait(), errAuthFailed)
 		assert.Equal(t, int32(1), keyed.Load())
 
-		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, exps, filepath.Join(root, "dev", "c")))
+		assert.Equal(t, cacheAccessKeyID, fetchAccessKeyID(ctx, t, v, filepath.Join(root, "dev", "c")))
 		assert.Equal(t, int32(2), keyed.Load())
 	})
 }
@@ -585,7 +532,6 @@ func TestProviderKeyedRequestSurvivesCancelledLeaderWithRacing(t *testing.T) {
 			return vexec.Result{Err: ctx.Err()}
 		})
 		root := newRepo(t, v)
-		exps := cacheExperiments(t)
 		ctx := externalcmd.ContextWithResponseCache(t.Context())
 
 		leaderCtx, cancelLeader := context.WithCancel(ctx)
@@ -594,7 +540,7 @@ func TestProviderKeyedRequestSurvivesCancelledLeaderWithRacing(t *testing.T) {
 		var leader, waiter errgroup.Group
 
 		leader.Go(func() error {
-			_, err := newCacheProvider(exps, filepath.Join(root, "dev", "a")).
+			_, err := newCacheProvider(filepath.Join(root, "dev", "a")).
 				GetCredentials(leaderCtx, logger.CreateLogger(), v.WithEnvCloned())
 
 			return err
@@ -607,7 +553,7 @@ func TestProviderKeyedRequestSurvivesCancelledLeaderWithRacing(t *testing.T) {
 		waiter.Go(func() error {
 			var err error
 
-			waiterCreds, err = newCacheProvider(exps, filepath.Join(root, "dev", "b")).
+			waiterCreds, err = newCacheProvider(filepath.Join(root, "dev", "b")).
 				GetCredentials(ctx, logger.CreateLogger(), v.WithEnvCloned())
 
 			return err
@@ -670,7 +616,7 @@ func TestProviderPreflightWithUnusableKeyFails(t *testing.T) {
 			root := newRepo(t, v)
 			ctx := externalcmd.ContextWithResponseCache(t.Context())
 
-			_, err := newCacheProvider(cacheExperiments(t), filepath.Join(root, "dev", "vpc")).
+			_, err := newCacheProvider(filepath.Join(root, "dev", "vpc")).
 				GetCredentials(ctx, logger.CreateLogger(), v)
 			require.ErrorIs(t, err, externalcmd.ErrPreflightKeyUnusable)
 			require.ErrorIs(t, err, tc.wantErr)
@@ -688,7 +634,7 @@ func TestProviderPreflightOutsideRepositoryFails(t *testing.T) {
 	})
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
-	_, err := newCacheProvider(cacheExperiments(t), filepath.Join(v.Platform.TempDir(), "dev", "vpc")).
+	_, err := newCacheProvider(filepath.Join(v.Platform.TempDir(), "dev", "vpc")).
 		GetCredentials(ctx, logger.CreateLogger(), v)
 	require.ErrorIs(t, err, externalcmd.ErrPreflightKeyUnusable)
 	require.ErrorIs(t, err, git.ErrNoRepoRoot)
@@ -717,7 +663,7 @@ func TestProviderMalformedPreflightCacheFails(t *testing.T) {
 			root := newRepo(t, v)
 			ctx := externalcmd.ContextWithResponseCache(t.Context())
 
-			_, err := newCacheProvider(cacheExperiments(t), filepath.Join(root, "dev", "vpc")).
+			_, err := newCacheProvider(filepath.Join(root, "dev", "vpc")).
 				GetCredentials(ctx, logger.CreateLogger(), v)
 			require.ErrorIs(t, err, externalcmd.ErrPreflightKeyUnusable)
 		})
@@ -738,20 +684,10 @@ func TestProviderSecondPreflightFails(t *testing.T) {
 	root := newRepo(t, v)
 	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
-	_, err := newCacheProvider(cacheExperiments(t), filepath.Join(root, "dev", "vpc")).
+	_, err := newCacheProvider(filepath.Join(root, "dev", "vpc")).
 		GetCredentials(ctx, logger.CreateLogger(), v)
 	require.ErrorIs(t, err, externalcmd.ErrKeyedResponseIsPreflight)
 	assert.Equal(t, int32(2), calls.Load())
-}
-
-// cacheExperiments returns experiments with response caching enabled.
-func cacheExperiments(t *testing.T) experiment.Experiments {
-	t.Helper()
-
-	exps := experiment.NewExperiments()
-	require.NoError(t, exps.EnableExperiment(experiment.AuthProviderCache))
-
-	return exps
 }
 
 // newRepo creates a git repository root on the filesystem of v and returns its path.
@@ -765,25 +701,19 @@ func newRepo(t *testing.T, v *venv.Venv) string {
 }
 
 // newCacheProvider returns a provider that runs cacheCmd for the unit in unitDir.
-func newCacheProvider(exps experiment.Experiments, unitDir string) providers.Provider {
+func newCacheProvider(unitDir string) providers.Provider {
 	return externalcmd.NewProvider(
 		logger.CreateLogger(),
 		cacheCmd,
-		shell.NewShellOptions(map[string]string{}).WithWorkingDir(unitDir).WithExperiments(exps),
+		shell.NewShellOptions(map[string]string{}).WithWorkingDir(unitDir),
 	)
 }
 
 // fetchAccessKeyID fetches credentials for the unit in unitDir and returns their AWS access key ID.
-func fetchAccessKeyID(
-	ctx context.Context,
-	t *testing.T,
-	v *venv.Venv,
-	exps experiment.Experiments,
-	unitDir string,
-) string {
+func fetchAccessKeyID(ctx context.Context, t *testing.T, v *venv.Venv, unitDir string) string {
 	t.Helper()
 
-	creds, err := newCacheProvider(exps, unitDir).GetCredentials(ctx, logger.CreateLogger(), v)
+	creds, err := newCacheProvider(unitDir).GetCredentials(ctx, logger.CreateLogger(), v)
 	require.NoError(t, err)
 	require.NotNil(t, creds)
 

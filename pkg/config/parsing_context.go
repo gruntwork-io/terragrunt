@@ -251,6 +251,9 @@ type RunSettings struct {
 	// NoDependencyFetchOutputFromState stops dependencies reading their outputs straight from state.
 	NoDependencyFetchOutputFromState bool
 
+	// NoHooks skips the before, after, and error hooks of a dependency's output run.
+	NoHooks bool
+
 	// NoStackValidate skips validating generated stacks.
 	NoStackValidate bool
 
@@ -386,17 +389,7 @@ func (ctx *ParsingContext) WithDiagnosticsDiscarded() *ParsingContext {
 
 // ParserOptions returns the [hclparse.Option] list for this context's parser settings.
 func (ctx *ParsingContext) ParserOptions(l log.Logger, v *venv.Venv) []hclparse.Option {
-	opts := ParserOptions(l, v, ctx.Parser)
-
-	if !ctx.Experiments.Evaluate(experiment.PathVariable) {
-		opts = slices.Insert(opts, 0, pathExperimentHintOption)
-	}
-
-	if !ctx.Experiments.Evaluate(experiment.CommandsVariable) {
-		opts = slices.Insert(opts, 0, commandsExperimentHintOption)
-	}
-
-	return opts
+	return ParserOptions(l, v, ctx.Parser)
 }
 
 // NewParser returns an HCL parser configured by this context's parser settings.

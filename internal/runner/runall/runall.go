@@ -308,7 +308,7 @@ func shouldSkipSummary(opts *options.TerragruntOptions) bool {
 	}
 
 	// Skip summary when JSON output is requested via -json flag
-	if opts.TerraformCliArgs.Normalize(iacargs.SingleDashFlag).Contains(tf.FlagNameJSON) {
+	if iacargs.HasBoolFlag(opts.TerraformCliArgs.Flags, tf.FlagNameJSON) {
 		return true
 	}
 

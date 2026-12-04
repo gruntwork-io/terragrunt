@@ -9,6 +9,8 @@ sidebar:
 import InstallTabs from '@components/InstallTabs.astro'
 import { Aside, Code, Tabs, TabItem } from '@astrojs/starlight/components'
 import { getLatestRelease } from '@lib/github';
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 export const releaseData = await getLatestRelease('gruntwork-io', 'terragrunt');
 export const version = releaseData?.tag_name || 'v0.99.0';
 
@@ -404,15 +406,20 @@ terragrunt --install-autocomplete
 
 Once the autocomplete support is installed, you will need to restart your shell.
 
-## Terragrunt docs MCP server
+## Use Terragrunt with AI agents
+
+If you use an AI coding agent that speaks MCP, connect it to the MCP servers below. They give the agent
+important context for how Terragrunt works, and tools to inspect and run the units and stacks in your repository.
+
+### Terragrunt docs MCP server
 
 <Aside type="caution" title="Public beta">
   The Terragrunt docs MCP server is in public beta. It has no availability guarantee and might change significantly in the future.
 </Aside>
 
-If you use an AI coding assistant that speaks MCP, the Terragrunt docs MCP server at [mcp.docs.terragrunt.com](https://mcp.docs.terragrunt.com) answers Terragrunt questions from the official docs, the CLI reference, a curated design-pattern library, and real example config. It is read-only, public, and needs no authentication.
+The Terragrunt docs MCP server at [mcp.docs.terragrunt.com](https://mcp.docs.terragrunt.com) answers Terragrunt questions from the official docs, the CLI and HCL reference, a curated design-pattern library, and real example config. It is read-only, public, and needs no authentication. It is a hosted service, so agents can use it without Terragrunt installed.
 
-It indexes the docs at specific releases, and can answer questions in the context of a specific release from v0.80 onward, so an AI agent can answer questions based on the version you actually run.
+It indexes the docs at specific releases, and can answer questions in the context of a specific release from v0.80 onward, so AI agents can answer questions based on the version you actually run.
 
 <Tabs>
   <TabItem label="Claude Code">
@@ -438,6 +445,87 @@ It indexes the docs at specific releases, and can answer questions in the contex
     Cursor reads this from `.cursor/mcp.json` in the project or `~/.cursor/mcp.json` globally.
   </TabItem>
 </Tabs>
+
+### The `mcp` command
+
+<Before version="v1.3.0">
+
+<Aside type="tip" title="Experimental">
+The `mcp` command is gated behind the [`mcp-command`](/reference/experiments/active#mcp-command) experiment. The client has to set `TG_EXPERIMENT=mcp-command` when it launches the server. Its behavior may change before the experiment graduates.
+</Aside>
+
+</Before>
+
+The [`terragrunt mcp`](/reference/cli/commands/mcp) command starts an MCP server that gives agents tools for working
+with the Terragrunt configuration in your repository. It runs with the least privilege by default. Until you grant it
+more with `--allow`, it parses configuration and refuses to run commands or make network requests.
+
+With `--allow=docs`, it also relays the tools of the Terragrunt docs MCP server, so you don't need the configuration
+above as well.
+
+<Tabs>
+  <TabItem label="Claude Code">
+    Install it for the current directory:
+
+    <Before version="v1.3.0">
+
+    ```bash
+    claude mcp add -e TG_EXPERIMENT=mcp-command terragrunt -- terragrunt mcp --allow=docs
+    ```
+
+    </Before>
+
+    <Since version="v1.3.0">
+
+    ```bash
+    claude mcp add terragrunt -- terragrunt mcp --allow=docs
+    ```
+
+    </Since>
+
+    Use `-s project` to write a `.mcp.json` to the repo root that everyone who clones the repo gets.
+  </TabItem>
+  <TabItem label="Cursor and other MCP clients">
+    Add the server to your client's `mcp.json`:
+
+    <Before version="v1.3.0">
+
+    ```json
+    {
+      "mcpServers": {
+        "terragrunt": {
+          "command": "terragrunt",
+          "args": ["mcp", "--allow=docs"],
+          "env": {
+            "TG_EXPERIMENT": "mcp-command"
+          }
+        }
+      }
+    }
+    ```
+
+    </Before>
+
+    <Since version="v1.3.0">
+
+    ```json
+    {
+      "mcpServers": {
+        "terragrunt": {
+          "command": "terragrunt",
+          "args": ["mcp", "--allow=docs"]
+        }
+      }
+    }
+    ```
+
+    </Since>
+  </TabItem>
+</Tabs>
+
+The client runs the server locally, so Terragrunt has to be installed. The server acts on the units under the
+directory the client launches it in. The
+[`mcp` command reference](/reference/cli/commands/mcp) lists its tools and the capabilities you can grant it.
 
 ## Uninstall
 

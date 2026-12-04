@@ -1906,14 +1906,14 @@ func TestRunValidateOutputsContractsFollowsCopyExclusions(t *testing.T) {
 			name:        "a unit that runs in place keeps every file",
 			terraform:   "exclude_from_copy       = [\"legacy.tf\"]\n  no_dot_terragrunt_cache = true",
 			legacyFile:  "vpc/legacy.tf",
-			experiments: []string{experiment.OutputsBlock, experiment.NoDotTerragruntCache},
+			experiments: []string{experiment.OutputsBlock},
 			reported:    false,
 		},
 		{
 			name:        "a file whose name starts with a dot does not declare the output, even in place",
 			terraform:   "no_dot_terragrunt_cache = true",
 			legacyFile:  "vpc/.legacy.tf",
-			experiments: []string{experiment.OutputsBlock, experiment.NoDotTerragruntCache},
+			experiments: []string{experiment.OutputsBlock},
 			reported:    true,
 		},
 	}
@@ -2269,7 +2269,7 @@ outputs {
 	v := venv.MemVenv()
 	result := runValidateIn(t, v, venvtest.Root("/repo"), &validateRun{
 		files:       files,
-		experiments: []string{experiment.OutputsBlock, experiment.NoDotTerragruntCache},
+		experiments: []string{experiment.OutputsBlock},
 		outputs:     true,
 	})
 

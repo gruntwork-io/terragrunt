@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds"
@@ -384,7 +384,7 @@ resource "null_resource" "this" {
 
 			for i := range autoInitPlanRuns {
 				if i == 1 {
-					writeUnitFiles(t, fsys, dir, tc.editAfterFirstRun)
+					editUnitFiles(t, fsys, dir, tc.editAfterFirstRun)
 
 					for _, name := range tc.removeAfterFirstRun {
 						require.NoError(t, fsys.RemoveAll(filepath.Join(dir, name)))
@@ -401,8 +401,6 @@ resource "null_resource" "this" {
 				cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{Source: tc.source}}
 
 				if tc.inPlace {
-					require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
-
 					cfg.Terraform.NoDotTerragruntCache = true
 				}
 
@@ -479,7 +477,6 @@ func TestRunAutoInitCountsCommandEnvVarsOfTheVariablesInitReads(t *testing.T) {
 			} {
 				opts := newRunE2EOpts(t, s, command)
 				opts.AutoInit = true
-				require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 
 				cfg := &runcfg.RunConfig{
 					Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true, ExtraArgs: extraArgs},
@@ -521,7 +518,6 @@ func TestRunExplicitInitRemovesInitRequiredFile(t *testing.T) {
 	for _, command := range []string{tf.CommandNameInit, tf.CommandNamePlan} {
 		opts := newRunE2EOpts(t, s, command)
 		opts.AutoInit = true
-		require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 
 		cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}}
 
@@ -542,6 +538,20 @@ func writeUnitFiles(t *testing.T, fsys vfs.FS, dir string, files map[string]stri
 		path := filepath.Join(dir, name)
 		require.NoError(t, fsys.MkdirAll(filepath.Dir(path), 0o755))
 		require.NoError(t, vfs.WriteFile(fsys, path, []byte(content), 0o644))
+	}
+}
+
+// editUnitFiles writes files into dir and sets their modification time a minute ahead.
+// [tf.Source.EncodeSourceVersion] hashes modification times, and a file system with coarse
+// timestamps gives an edit made right after the first write the same modification time.
+func editUnitFiles(t *testing.T, fsys vfs.FS, dir string, files map[string]string) {
+	t.Helper()
+
+	writeUnitFiles(t, fsys, dir, files)
+
+	later := time.Now().Add(time.Minute)
+	for name := range files {
+		require.NoError(t, fsys.Chtimes(filepath.Join(dir, name), later, later))
 	}
 }
 

@@ -1639,7 +1639,6 @@ func TestSlashFunctions(t *testing.T) {
 			venv, rootDir := newMemTestDir(t)
 			cfgPath := filepath.Join(rootDir, config.DefaultTerragruntConfigPath)
 			ctx, pctx := newTestParsingContext(t, cfgPath)
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.SlashFns))
 
 			actual, err := resolveRunConfigString(
 				t,
@@ -1663,25 +1662,6 @@ func TestSlashFunctions(t *testing.T) {
 	}
 }
 
-func TestSlashFunctionsInStackRequireExperiment(t *testing.T) {
-	t.Parallel()
-
-	for _, funcName := range []string{config.FuncNameToSlash, config.FuncNameFromSlash} {
-		t.Run(funcName, func(t *testing.T) {
-			t.Parallel()
-
-			venv, rootDir := newMemTestDir(t)
-			ctx, pctx := newTestParsingContext(t, filepath.Join(rootDir, config.DefaultTerragruntConfigPath))
-
-			funcs, err := config.EarlyStackParseFunctions(ctx, logger.CreateLogger(), venv, new(config.Store), pctx, rootDir)
-			require.NoError(t, err)
-
-			_, err = funcs[funcName].Call([]cty.Value{cty.StringVal("live/app")})
-			require.ErrorAs(t, err, &config.SlashFnsRequiresExperimentError{})
-		})
-	}
-}
-
 func TestSlashFunctionsInStack(t *testing.T) {
 	t.Parallel()
 
@@ -1700,7 +1680,6 @@ func TestSlashFunctionsInStack(t *testing.T) {
 
 			venv, rootDir := newMemTestDir(t)
 			ctx, pctx := newTestParsingContext(t, filepath.Join(rootDir, config.DefaultTerragruntConfigPath))
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.SlashFns))
 
 			funcs, err := config.EarlyStackParseFunctions(ctx, logger.CreateLogger(), venv, new(config.Store), pctx, rootDir)
 			require.NoError(t, err)
@@ -1817,6 +1796,27 @@ func TestTerragruntDeepMergeFunction(t *testing.T) {
 					},
 				},
 				"allow": []any{json.Number("1"), json.Number("2")},
+			},
+		},
+		{
+			input: `deep_merge({ a = "s" }, { a = [1] })`,
+			expected: map[string]any{
+				"a": []any{json.Number("1")},
+			},
+		},
+		{
+			input: `deep_merge({ a = { x = 1 } }, { a = [1] })`,
+			expected: map[string]any{
+				"a": []any{json.Number("1")},
+			},
+		},
+		{
+			input: `deep_merge({ a = { b = "s", c = 1 } }, { a = { b = [1] } })`,
+			expected: map[string]any{
+				"a": map[string]any{
+					"b": []any{json.Number("1")},
+					"c": json.Number("1"),
+				},
 			},
 		},
 	}

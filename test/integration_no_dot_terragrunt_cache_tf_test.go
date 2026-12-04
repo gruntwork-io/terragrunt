@@ -21,7 +21,7 @@ const (
 	testFixtureNoDotTerragruntCacheGenerate   = "fixtures/no-dot-terragrunt-cache/generate"
 	testFixtureNoDotTerragruntCacheWorkingDir = "fixtures/no-dot-terragrunt-cache/working-dir"
 
-	noDotTerragruntCacheFlags = " --non-interactive --experiment no-dot-terragrunt-cache --working-dir "
+	noDotTerragruntCacheFlags = " --non-interactive --working-dir "
 )
 
 func TestTFNoDotTerragruntCacheHooksResolveRelativePathsInUnitDir(t *testing.T) {
@@ -182,7 +182,7 @@ func TestTFNoDotTerragruntCacheExecGeneratesIntoPathDownloadWithConfigElsewhere(
 	rootPath := filepath.Join(tmpEnvPath, testFixtureNoDotTerragruntCacheWorkingDir)
 	unitPath := filepath.Join(rootPath, "unit")
 	configDir := filepath.Join(rootPath, "download")
-	flags := noDotTerragruntCacheFlags + unitPath + " --experiment path-variable" +
+	flags := noDotTerragruntCacheFlags + unitPath +
 		" --config " + filepath.Join(configDir, config.DefaultTerragruntConfigPath)
 
 	helpers.RunTerragrunt(t, "terragrunt exec --in-download-dir"+flags+" -- touch exec.out")

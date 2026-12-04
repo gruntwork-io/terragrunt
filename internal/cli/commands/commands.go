@@ -17,7 +17,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cache"
 	"github.com/gruntwork-io/terragrunt/internal/engine"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/panicreport"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
@@ -167,8 +166,8 @@ const telemetryShutdownTimeout = 30 * time.Second
 // context setting and labels. If telemetry is disabled, just runs the command.
 //
 // The telemeter is created here rather than at app startup because command
-// actions run after the full CLI parse, so telemetry options and experiments
-// (such as otel-logs) are honored whether they were set via flags or env vars.
+// actions run after the full CLI parse, so telemetry options are honored
+// whether they were set via flags or env vars.
 func WrapWithTelemetry(
 	l log.Logger,
 	opts *options.TerragruntOptions,
@@ -179,12 +178,6 @@ func WrapWithTelemetry(
 		cliCtx *clihelper.Context,
 		action clihelper.ActionFunc,
 	) error {
-		var tlmOpts []telemetry.TelemeterOption
-
-		if opts.Experiments.Evaluate(experiment.OtelLogs) {
-			tlmOpts = append(tlmOpts, telemetry.WithLogs(v.Env))
-		}
-
 		telemeter, err := telemetry.NewTelemeter(
 			ctx,
 			l,
@@ -192,7 +185,7 @@ func WrapWithTelemetry(
 			cliCtx.App.Version,
 			cliCtx.App.Writer,
 			opts.Telemetry,
-			tlmOpts...,
+			v.Env,
 		)
 		if err != nil {
 			return err
@@ -267,8 +260,8 @@ func WrapWithTelemetry(
 	}
 }
 
-// RunAction wires up cancellation and run-scoped caches, then invokes action
-// with the resulting context.
+// RunAction wires up cancellation, run-scoped caches, and the reporter for slow
+// operations, then invokes action with the resulting context.
 func RunAction(
 	ctx context.Context,
 	cliCtx *clihelper.Context,
@@ -289,13 +282,11 @@ func RunAction(
 	// output fetches, and the run.
 	actionCtx := externalcmd.ContextWithResponseCache(cache.ContextWithCache(ctx))
 
-	if opts.Experiments.Evaluate(experiment.SlowTaskReporting) {
-		reporter := newProgressReporter(l, opts, v)
-		actionCtx = spinner.ContextWithReporter(actionCtx, reporter)
+	reporter := newProgressReporter(l, opts, v)
+	actionCtx = spinner.ContextWithReporter(actionCtx, reporter)
 
-		if reporter.Animated() {
-			defer guardTerminal(l, v, reporter)()
-		}
+	if reporter.Animated() {
+		defer guardTerminal(l, v, reporter)()
 	}
 
 	// Run command action
