@@ -164,7 +164,8 @@ const (
 	ValuesBlock = "values-block"
 	// PathVariable gates the `path` variable, which exposes the paths of a unit and of a stack by name.
 	PathVariable = "path-variable"
-	// CommandsVariable gates the `commands` variable, which exposes the lists of OpenTofu/Terraform commands by name.
+	// CommandsVariable names the now-stable `commands` variable, which exposes the lists of OpenTofu/Terraform commands
+	// by name. It is available without enabling the experiment.
 	CommandsVariable = "commands-variable"
 	// SlashFns enables the to_slash and from_slash HCL functions.
 	SlashFns = "slash-fns"
@@ -339,7 +340,8 @@ func NewExperiments() Experiments {
 			Name: PathVariable,
 		},
 		{
-			Name: CommandsVariable,
+			Name:   CommandsVariable,
+			Status: StatusCompleted,
 		},
 		{
 			Name: SlashFns,

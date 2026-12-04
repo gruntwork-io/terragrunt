@@ -159,9 +159,9 @@ func TestHclvalidateDiagnostic(t *testing.T) {
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureHclvalidate)
 	rootPath := filepath.Join(tmpEnvPath, testFixtureHclvalidate)
 
-	localsVariables := "local, include, feature, values"
+	localsVariables := "local, include, feature, values, commands"
 	if helpers.IsExperimentMode(t) {
-		localsVariables += ", path, commands"
+		localsVariables += ", path"
 	}
 
 	localsDetail := "Locals can only reference these variables: " + localsVariables +

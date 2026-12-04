@@ -4,28 +4,22 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	"github.com/hashicorp/hcl/v2"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 )
 
-const (
-	testFixtureCommandsVariable    = "fixtures/commands-variable"
-	commandsVariableExperimentFlag = " --experiment commands-variable"
-)
+const testFixtureCommandsVariable = "fixtures/commands-variable"
 
 func TestCommandsVariableInUnitIncludeAndRead(t *testing.T) {
 	t.Parallel()
 
 	root := copyCommandsVariableFixture(t)
 
-	inputs := renderCommandsVariableInputs(t, filepath.Join(root, "live", "app"), commandsVariableExperimentFlag)
+	inputs := renderCommandsVariableInputs(t, filepath.Join(root, "live", "app"))
 
 	require.Equal(t, map[string]any{
 		"vars":                 commandList(config.TerraformCommandsNeedVars),
@@ -52,8 +46,7 @@ func TestCommandsVariableInRenderAll(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt render --all --format json --write --non-interactive --working-dir "+workingDir+
-			commandsVariableExperimentFlag,
+		"terragrunt render --all --format json --write --non-interactive --working-dir "+workingDir,
 	)
 
 	rendered, err := os.ReadFile(filepath.Join(workingDir, "json", "terragrunt.rendered.json"))
@@ -72,14 +65,14 @@ func TestCommandsVariableInGeneratedStack(t *testing.T) {
 	stackDir := filepath.Join(root, "stack", "live")
 	unitDir := filepath.Join(stackDir, config.StackDir, "app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+commandsVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	require.Equal(t, map[string]any{
 		"vars":        commandList(config.TerraformCommandsNeedVars),
 		"locking":     commandList(config.TerraformCommandsNeedLocking),
 		"input":       commandList(config.TerraformCommandsNeedInput),
 		"parallelism": commandList(config.TerraformCommandsNeedParallelism),
-	}, renderCommandsVariableInputs(t, unitDir, commandsVariableExperimentFlag))
+	}, renderCommandsVariableInputs(t, unitDir))
 }
 
 func TestCommandsVariableInFileReadByGeneratedStack(t *testing.T) {
@@ -89,12 +82,12 @@ func TestCommandsVariableInFileReadByGeneratedStack(t *testing.T) {
 	stackDir := filepath.Join(root, "stack-read", "live")
 	unitDir := filepath.Join(stackDir, config.StackDir, "app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+commandsVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	require.Equal(t, map[string]any{
 		"read_vars":  commandList(config.TerraformCommandsNeedVars),
 		"read_input": commandList(config.TerraformCommandsNeedInput),
-	}, renderCommandsVariableInputs(t, unitDir, commandsVariableExperimentFlag))
+	}, renderCommandsVariableInputs(t, unitDir))
 }
 
 func TestCommandsVariableInGeneratedStackInclude(t *testing.T) {
@@ -105,17 +98,17 @@ func TestCommandsVariableInGeneratedStackInclude(t *testing.T) {
 	rootDir := filepath.Join(stackDir, config.StackDir, "root")
 	appDir := filepath.Join(stackDir, config.StackDir, "catalog-"+config.TerraformCommandsNeedParallelism[0])
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+commandsVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	require.Equal(
 		t,
 		map[string]any{"list": commandList(config.TerraformCommandsNeedLocking)},
-		renderCommandsVariableInputs(t, rootDir, commandsVariableExperimentFlag),
+		renderCommandsVariableInputs(t, rootDir),
 	)
 	require.Equal(
 		t,
 		map[string]any{"list": commandList(config.TerraformCommandsNeedInput)},
-		renderCommandsVariableInputs(t, appDir, commandsVariableExperimentFlag),
+		renderCommandsVariableInputs(t, appDir),
 	)
 }
 
@@ -134,21 +127,19 @@ func TestCommandsVariableInStackIncludeDiscovery(t *testing.T) {
 	)
 }
 
-func TestCommandsVariableInGeneratedAutoIncludeNeedsNoExperiment(t *testing.T) {
+func TestCommandsVariableInGeneratedAutoInclude(t *testing.T) {
 	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.CommandsVariable)
 
 	root := copyCommandsVariableFixture(t)
 	stackDir := filepath.Join(root, "autoinclude", "live")
 	unitDir := filepath.Join(stackDir, config.StackDir, "app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+commandsVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	require.Equal(t, map[string]any{
 		"unit":      "app",
 		"auto_vars": commandList(config.TerraformCommandsNeedVars),
-	}, renderCommandsVariableInputs(t, unitDir, ""))
+	}, renderCommandsVariableInputs(t, unitDir))
 }
 
 func TestCommandsVariableInStackDependencyDiscovery(t *testing.T) {
@@ -160,7 +151,7 @@ func TestCommandsVariableInStackDependencyDiscovery(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt stack generate --working-dir "+filepath.Join(workingDir, "live")+commandsVariableExperimentFlag,
+		"terragrunt stack generate --working-dir "+filepath.Join(workingDir, "live"),
 	)
 
 	require.Equal(
@@ -170,46 +161,12 @@ func TestCommandsVariableInStackDependencyDiscovery(t *testing.T) {
 	)
 }
 
-func TestCommandsVariableRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.CommandsVariable)
-
-	testCases := []struct {
-		name string
-		unit string
-	}{
-		{name: "locals", unit: filepath.Join("disabled", "locals")},
-		{name: "inputs", unit: filepath.Join("disabled", "inputs")},
-		{name: "values file", unit: filepath.Join("disabled", "values")},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			root := copyCommandsVariableFixture(t)
-
-			_, _, err := helpers.RunTerragruntCommandWithOutput(
-				t,
-				"terragrunt render --format json --non-interactive --working-dir "+filepath.Join(root, tc.unit),
-			)
-
-			var diags hcl.Diagnostics
-
-			require.ErrorAs(t, err, &diags)
-			require.Equal(t, 1, maxCommandsVariableHints(diags))
-		})
-	}
-}
-
 func findCommandsVariableDependencies(t *testing.T, workingDir string) map[string][]string {
 	t.Helper()
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt find --dag --dependencies --json --non-interactive --working-dir "+workingDir+
-			commandsVariableExperimentFlag,
+		"terragrunt find --dag --dependencies --json --non-interactive --working-dir "+workingDir,
 	)
 	require.NoError(t, err)
 
@@ -232,16 +189,6 @@ func findCommandsVariableDependencies(t *testing.T, workingDir string) map[strin
 	return dependencies
 }
 
-func maxCommandsVariableHints(diags hcl.Diagnostics) int {
-	most := 0
-
-	for _, diag := range diags {
-		most = max(most, strings.Count(diag.Detail, "--experiment "+experiment.CommandsVariable))
-	}
-
-	return most
-}
-
 func copyCommandsVariableFixture(t *testing.T) string {
 	t.Helper()
 
@@ -251,12 +198,12 @@ func copyCommandsVariableFixture(t *testing.T) string {
 	return filepath.Join(tmpEnvPath, testFixtureCommandsVariable)
 }
 
-func renderCommandsVariableInputs(t *testing.T, unitDir, flags string) map[string]any {
+func renderCommandsVariableInputs(t *testing.T, unitDir string) map[string]any {
 	t.Helper()
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt render --format json --non-interactive --working-dir "+unitDir+flags,
+		"terragrunt render --format json --non-interactive --working-dir "+unitDir,
 	)
 	require.NoError(t, err)
 
