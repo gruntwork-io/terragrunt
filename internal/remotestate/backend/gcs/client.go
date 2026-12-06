@@ -123,7 +123,7 @@ func (client *Client) CheckIfGCSVersioningEnabled(
 	bucket := client.Bucket(bucketName)
 
 	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return false, backend.NewBucketDoesNotExistError(bucketName)
+		return false, backend.NewGCSBucketDoesNotExistError(bucketName)
 	}
 
 	attrs, err := bucket.Attrs(ctx)
