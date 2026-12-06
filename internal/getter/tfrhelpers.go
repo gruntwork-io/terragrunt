@@ -647,7 +647,7 @@ func (auth RegistryAuth) configuredModulesService(domain string) (string, error)
 
 	want, err := svchost.ForComparison(domain)
 	if err != nil {
-		return "", nil //nolint:nilerr // service discovery reports an unusable hostname
+		return "", nil //nolint:nilerr // no host block matches a name svchost rejects; use discovery
 	}
 
 	for _, host := range userConfig.hosts {
