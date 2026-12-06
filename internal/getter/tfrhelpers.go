@@ -25,6 +25,7 @@ import (
 
 const (
 	serviceDiscoveryPath = "/.well-known/terraform.json"
+	modulesServiceID     = "modules.v1"
 	authTokenEnvName     = "TG_TF_REGISTRY_TOKEN"
 
 	// maxRegistryResponseBytes bounds a registry response. The largest of them
@@ -117,6 +118,14 @@ func GetModuleRegistryURLBasePath(
 	auth RegistryAuth,
 	domain string,
 ) (string, error) {
+	// A `host` block in the user's CLI config overrides service discovery for that
+	// host, the same way OpenTofu and Terraform treat it.
+	if modulesPath, err := auth.configuredModulesService(domain); err != nil {
+		return "", err
+	} else if modulesPath != "" {
+		return modulesPath, nil
+	}
+
 	sdURL := url.URL{
 		Scheme: SchemeHTTPS,
 		Host:   domain,
@@ -592,21 +601,23 @@ type registryAuthCache struct {
 	mu      sync.Mutex
 }
 
-// registryAuthCacheEntry is one implementation's parsed credentials source, or the error parsing produced.
+// registryAuthCacheEntry is one implementation's parsed credentials source and host
+// blocks, or the error parsing produced.
 type registryAuthCacheEntry struct {
 	credentialsSource *cliconfig.CredentialsSource
 	err               error
+	hosts             []cliconfig.ConfigHost
 }
 
 // applyHostToken adds an Authorization header to req based on the user's
 // OpenTofu/Terraform CLI config or the TG_TF_REGISTRY_TOKEN env var.
 func applyHostToken(req *http.Request, auth RegistryAuth) (*http.Request, error) {
-	credentialsSource, err := auth.loadCredentialsSource()
+	userConfig, err := auth.loadUserConfig()
 	if err != nil {
 		return nil, err
 	}
 
-	if credentialsSource != nil {
+	if credentialsSource := userConfig.credentialsSource; credentialsSource != nil {
 		if creds := credentialsSource.
 			ForHost(svchost.Hostname(req.URL.Hostname())); creds != nil {
 			creds.PrepareRequest(req)
@@ -621,15 +632,49 @@ func applyHostToken(req *http.Request, auth RegistryAuth) (*http.Request, error)
 	return req, nil
 }
 
-// loadCredentialsSource returns the memoized credentials source for auth.Impl, or nil
-// when no user CLI config is reachable.
-func (auth RegistryAuth) loadCredentialsSource() (*cliconfig.CredentialsSource, error) {
+// configuredModulesService returns the modules.v1 URL that a `host` block in the
+// user's CLI config sets for domain, or "" when no such block sets one, in which
+// case the caller falls back to service discovery.
+func (auth RegistryAuth) configuredModulesService(domain string) (string, error) {
+	userConfig, err := auth.loadUserConfig()
+	if err != nil {
+		return "", err
+	}
+
+	if len(userConfig.hosts) == 0 {
+		return "", nil
+	}
+
+	want, err := svchost.ForComparison(domain)
+	if err != nil {
+		return "", nil //nolint:nilerr // service discovery reports an unusable hostname
+	}
+
+	for _, host := range userConfig.hosts {
+		got, err := svchost.ForComparison(host.Name)
+		if err != nil || got != want {
+			continue
+		}
+
+		if modulesPath := host.Services[modulesServiceID]; modulesPath != "" {
+			return modulesPath, nil
+		}
+	}
+
+	return "", nil
+}
+
+// loadUserConfig returns the memoized parts of the user's CLI config for auth.Impl.
+// The entry is empty (never nil) when no user CLI config is reachable.
+func (auth RegistryAuth) loadUserConfig() (*registryAuthCacheEntry, error) {
 	if !auth.canLoadUserConfig() {
-		return nil, nil
+		return &registryAuthCacheEntry{}, nil
 	}
 
 	if auth.cache == nil {
-		return auth.readCredentialsSource()
+		entry := auth.readUserConfig()
+
+		return entry, entry.err
 	}
 
 	// Every non-Terraform implementation reads the same tofu-order files, so share one entry.
@@ -643,8 +688,7 @@ func (auth RegistryAuth) loadCredentialsSource() (*cliconfig.CredentialsSource, 
 
 	entry, ok := auth.cache.entries[impl]
 	if !ok {
-		entry = &registryAuthCacheEntry{}
-		entry.credentialsSource, entry.err = auth.readCredentialsSource()
+		entry = auth.readUserConfig()
 
 		if auth.cache.entries == nil {
 			auth.cache.entries = make(map[tfimpl.Type]*registryAuthCacheEntry)
@@ -653,17 +697,20 @@ func (auth RegistryAuth) loadCredentialsSource() (*cliconfig.CredentialsSource, 
 		auth.cache.entries[impl] = entry
 	}
 
-	return entry.credentialsSource, entry.err
+	return entry, entry.err
 }
 
-// readCredentialsSource parses the user's CLI config through the injected venv.
-func (auth RegistryAuth) readCredentialsSource() (*cliconfig.CredentialsSource, error) {
+// readUserConfig parses the user's CLI config through the injected venv.
+func (auth RegistryAuth) readUserConfig() *registryAuthCacheEntry {
 	cliCfg, err := cliconfig.LoadUserConfig(auth.Venv, auth.Impl)
 	if err != nil {
-		return nil, err
+		return &registryAuthCacheEntry{err: err}
 	}
 
-	return cliCfg.CredentialsSource(auth.Venv.Env), nil
+	return &registryAuthCacheEntry{
+		credentialsSource: cliCfg.CredentialsSource(auth.Venv.Env),
+		hosts:             cliCfg.Hosts,
+	}
 }
 
 // registryEnv returns the environment the registry token is read from. The zero-value
