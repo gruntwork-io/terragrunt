@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -426,32 +425,24 @@ func TestSetTerragruntInputsAsEnvVarsGivesVariablesBlockTip(t *testing.T) {
 	}
 
 	testCases := []struct {
-		env        map[string]string
-		inputs     map[string]any
-		name       string
-		experiment bool
-		wantTip    bool
+		env     map[string]string
+		inputs  map[string]any
+		name    string
+		wantTip bool
 	}{
 		{
-			name:       "large input",
-			inputs:     map[string]any{"policy": large},
-			experiment: true,
-			wantTip:    true,
+			name:    "large input",
+			inputs:  map[string]any{"policy": large},
+			wantTip: true,
 		},
 		{
-			name:   "large input without the experiment",
+			name:   "small inputs",
+			inputs: map[string]any{"policy": "fake-policy"},
+		},
+		{
+			name:   "large input the environment already sets",
+			env:    map[string]string{"TF_VAR_policy": "fake-token"},
 			inputs: map[string]any{"policy": large},
-		},
-		{
-			name:       "small inputs",
-			inputs:     map[string]any{"policy": "fake-policy"},
-			experiment: true,
-		},
-		{
-			name:       "large input the environment already sets",
-			env:        map[string]string{"TF_VAR_policy": "fake-token"},
-			inputs:     map[string]any{"policy": large},
-			experiment: true,
 		},
 	}
 
@@ -465,11 +456,6 @@ func TestSetTerragruntInputsAsEnvVarsGivesVariablesBlockTip(t *testing.T) {
 			opts.CacheDir = "/module"
 			opts.RootWorkingDir = "/live"
 			opts.VariablesBlockTip = tip
-			opts.Experiments = experiment.NewExperiments()
-
-			if tc.experiment {
-				require.NoError(t, opts.Experiments.EnableExperiment(experiment.VariablesBlock))
-			}
 
 			v := terminalVenv(100)
 			maps.Copy(v.Env, tc.env)

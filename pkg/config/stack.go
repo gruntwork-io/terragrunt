@@ -404,12 +404,10 @@ func resolveStackAutoIncludes(
 		},
 	)
 	if parseErr != nil {
-		parseErr = withPathExperimentHint(pctx.Experiments.Evaluate(experiment.PathVariable), parseErr)
-
 		return nil, nil, AutoIncludeParserStageError{
 			Stage: "parse",
 			File:  stackFilePath,
-			Err:   withCommandsExperimentHint(pctx.Experiments.Evaluate(experiment.CommandsVariable), parseErr),
+			Err:   parseErr,
 		}
 	}
 
@@ -512,10 +510,6 @@ func setupCAS(l log.Logger, v *venv.Venv, pctx *ParsingContext, enabled bool) (c
 	casOpts := []cas.Option{
 		cas.WithCloneDepth(pctx.CASCloneDepth),
 		cas.WithProbeTTL(pctx.CASProbeTTL),
-	}
-
-	if pctx.Experiments.Evaluate(experiment.OfflineCAS) {
-		casOpts = append(casOpts, cas.WithProbeCache())
 	}
 
 	if pctx.CASOffline {
@@ -863,13 +857,11 @@ func generateAutoInclude(
 		resolved.SourceBytes,
 		resolved.EvalCtx,
 	); err != nil {
-		err = withPathExperimentHint(opts.experiments.Evaluate(experiment.PathVariable), err)
-
 		return fmt.Errorf(
 			"failed to write autoinclude for %s %s: %w",
 			kind,
 			cmp.address,
-			withCommandsExperimentHint(opts.experiments.Evaluate(experiment.CommandsVariable), err),
+			err,
 		)
 	}
 

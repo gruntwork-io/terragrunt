@@ -9,10 +9,15 @@ since: "v1.2.0"
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
 This flag is gated behind the [`mcp-command`](/reference/experiments/active#mcp-command) experiment. Enable it with `--experiment=mcp-command` or `TG_EXPERIMENT=mcp-command`.
 </Aside>
+
+</Before>
 
 [`--allow=exec`](/reference/cli/commands/mcp#allow) runs `git`, and with [`--allow=fs-rw`](/reference/cli/commands/mcp#fs-rw) also `tofu` and `terraform`. It refuses every other program a configuration names. This flag allows more, one pattern at a time:
 

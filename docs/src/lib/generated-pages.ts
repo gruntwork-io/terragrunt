@@ -6,7 +6,7 @@ import type { APIContext } from 'astro';
 import { getCollection, getEntry, type CollectionEntry } from 'astro:content';
 import ExperimentEntries from '@components/ExperimentEntries.astro';
 import StrictControlEntries from '@components/StrictControlEntries.astro';
-import { getPublishedCommands } from '@lib/commands/published';
+import { activeExperiment, getPublishedCommands } from '@lib/commands/published';
 import { sortFaqEntries, type FaqEntry } from '@lib/faq';
 import {
 	fieldMarkdown,
@@ -98,11 +98,12 @@ export async function commandPage(
 	const data = command.data;
 	const sections: string[] = [];
 
-	if (data.experiment) {
+	const experiment = await activeExperiment(command);
+	if (experiment) {
 		sections.push(
 			`> **Experimental:** the \`${data.name}\` command requires the ` +
-				`\`--experiment ${data.experiment.control}\` flag ` +
-				`([${data.experiment.name}](/reference/experiments/active#${data.experiment.control})).`,
+				`\`--experiment ${experiment.control}\` flag ` +
+				`([${experiment.name}](/reference/experiments/active#${experiment.control})).`,
 		);
 	}
 

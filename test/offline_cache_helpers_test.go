@@ -69,9 +69,8 @@ const (
 	// under, relative to the test package.
 	offlineCacheSandboxScript = "../.github/scripts/ci/sandbox-exec.sh"
 
-	offlineCacheExperimentFlag = "--experiment offline-cas"
-	offlineCacheOfflineFlag    = "--cas-offline"
-	offlineCacheRefreshFlag    = "--cas-refresh"
+	offlineCacheOfflineFlag = "--cas-offline"
+	offlineCacheRefreshFlag = "--cas-refresh"
 
 	offlineCacheMarkerFile = "marker.txt"
 	offlineCacheModuleDir  = "modules/app"
@@ -124,9 +123,6 @@ type offlineCacheReport struct {
 	// OfflineUnrecordable lists the source of every
 	// [cas.OfflineUnrecordableError].
 	OfflineUnrecordable []string `json:"offline_unrecordable"`
-	// ExperimentRequired lists the flag of every
-	// [shared.CASExperimentRequiredError] in the error tree.
-	ExperimentRequired []string `json:"experiment_required"`
 	// CASOffline reports whether the error unwraps to [cas.ErrCASOffline].
 	CASOffline bool `json:"cas_offline"`
 	// OfflineRefreshConflict reports whether the error unwraps to a
@@ -395,7 +391,6 @@ func classifyOfflineCacheError(err error) *offlineCacheReport {
 			miss         *cas.OfflineMissError
 			repair       *cas.OfflineRepairError
 			unrecordable *cas.OfflineUnrecordableError
-			required     *shared.CASExperimentRequiredError
 		)
 
 		if errors.As(node, &miss) {
@@ -410,10 +405,6 @@ func classifyOfflineCacheError(err error) *offlineCacheReport {
 
 		if errors.As(node, &unrecordable) {
 			report.OfflineUnrecordable = appendUnique(report.OfflineUnrecordable, unrecordable.Source.String())
-		}
-
-		if errors.As(node, &required) {
-			report.ExperimentRequired = appendUnique(report.ExperimentRequired, required.FlagName)
 		}
 	})
 

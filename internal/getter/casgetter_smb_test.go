@@ -84,7 +84,7 @@ func TestCASGetter_SMBHonorsOffline(t *testing.T) {
 				return err
 			}
 
-			online, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath), tgcas.WithProbeCache())
+			online, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath))
 			require.NoError(t, err)
 			require.NoError(t, fetch(online, filepath.Join(t.TempDir(), "online")))
 

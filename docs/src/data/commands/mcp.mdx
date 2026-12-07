@@ -23,7 +23,20 @@ examples:
         "mcpServers": {
           "terragrunt": {
             "command": "terragrunt",
-            "args": ["mcp", "--working-dir", "/path/to/estate"],
+            "args": ["mcp", "--working-dir", "/path/to/estate"]
+          }
+        }
+      }
+  - description: |
+      No capabilities but `docs`. The agent can also search the Terragrunt documentation.
+    lang: json
+    code: |
+      // .mcp.json
+      {
+        "mcpServers": {
+          "terragrunt": {
+            "command": "terragrunt",
+            "args": ["mcp", "--working-dir", "/path/to/estate", "--allow=docs"],
             "env": {
               "TG_EXPERIMENT": "mcp-command"
             }
@@ -46,10 +59,7 @@ examples:
               "--allow=fs-rw",
               "--allow=http",
               "--allow=env"
-            ],
-            "env": {
-              "TG_EXPERIMENT": "mcp-command"
-            }
+            ]
           }
         }
       }
@@ -70,10 +80,7 @@ examples:
               "--allow=http",
               "--allow=env",
               "--dangerously-allow-apply"
-            ],
-            "env": {
-              "TG_EXPERIMENT": "mcp-command"
-            }
+            ]
           }
         }
       }
@@ -85,6 +92,7 @@ flags:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
 
 <Aside type="caution" title="This is not a sandbox">
 The flags on this page limit what Terragrunt does when a tool asks it to. They do not contain the programs Terragrunt
@@ -96,7 +104,8 @@ with whatever credentials it can reach.
 
 - An `--allow-cmd` pattern bounds the arguments a command runs with, not what the program does with them.
 
-- Under `--allow=env`, any environment variable the server has can come back in a tool result.
+- Under `--allow=env`, any environment variable the server has can come back in a tool result. To pass only some of
+  them, [filter the environment the server starts with](#env).
 
 - Without `--allow=fs-rw`, a program the tools run still writes to disk. Only Terragrunt's own writes stay in memory.
 
@@ -157,10 +166,7 @@ dependencies, which boilerplate would download past the server's capabilities, o
 directory name, which can render to a path outside `output_folder`. It also refuses a source holding a symlink that
 leads out of it.
 
-Under [`--allow=docs`](/reference/cli/commands/mcp#allow), the server also relays the tools and resources of the
-[Terragrunt docs MCP server](/getting-started/install#terragrunt-docs-mcp-server), so an agent connected to
-`terragrunt mcp` can search the Terragrunt documentation without a second server configured. Each tool keeps its name
-on the docs server with a `docs_` prefix, e.g. `search_docs` is served as `docs_search_docs`.
+Under [`--allow=docs`](#docs), the server also relays the [Terragrunt docs tools](#terragrunt-docs).
 
 ### discover
 
@@ -281,10 +287,21 @@ stdout has the apply summary and the unit's outputs, sensitive values redacted.
 - `parallelism` works as it does for `plan`.
 - The approval prompt shows `filter` and `parallelism` as flags on the command it asks about.
 
+## Terragrunt docs
+
+Under [`--allow=docs`](#docs), the server relays the tools and resources of the
+[Terragrunt docs MCP server](/getting-started/install#terragrunt-docs-mcp-server). An agent connected to
+`terragrunt mcp` can search the Terragrunt documentation without a second server configured.
+
+Each tool keeps its name on the docs server with a `docs_` prefix, e.g. `search_docs` is served as `docs_search_docs`.
+
+If the docs server does not answer at startup, `terragrunt mcp` starts without the `docs_` tools and logs a warning.
+Only a restart tries again.
+
 ## Connecting a client
 
-Clients read a `.mcp.json` like the examples above. Set `TG_EXPERIMENT` in its `env`, since there is no shell to export
-it from. Each client decides where the file lives and how much of this shape it reads, so check its own documentation:
+Clients read a `.mcp.json` like the examples above. Each client decides where the file lives and how much of this shape
+it reads, so check its own documentation:
 
 - [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 - [Cursor](https://cursor.com/docs/mcp)
@@ -293,6 +310,12 @@ it from. Each client decides where the file lives and how much of this shape it 
 - [Zed](https://zed.dev/docs/ai/mcp)
 - [OpenCode](https://opencode.ai/docs/mcp-servers/)
 - [Pi](https://pi.dev/packages/pi-mcp-adapter)
+
+<Before version="v1.3.0">
+
+Add `"env": { "TG_EXPERIMENT": "mcp-command" }` to the server's entry, since there is no shell to export it from.
+
+</Before>
 
 ## Capabilities
 
@@ -303,12 +326,6 @@ The server denies every capability at startup, and grants each one separately:
 | [`--allow`](/reference/cli/commands/mcp#allow)                                      | Any of `exec`, `http`, `sops`, `env`, `fs-rw`, or `docs`. Repeat it for each one. |
 | [`--allow-cmd`](/reference/cli/commands/mcp#allow-cmd)                              | A command pattern a configuration may run                                         |
 | [`--dangerously-allow-apply`](/reference/cli/commands/mcp#dangerously-allow-apply)  | The `apply` and `destroy` tools                                                   |
-
-`docs` lets the server relay the tools of the Terragrunt docs MCP server at `https://mcp.docs.terragrunt.com/mcp`, as
-[Tools](#tools) describes. It is a separate capability from `http`, although both grant network connectivity. If the
-docs server does not answer at startup, the server starts without its tools and logs a warning, and only a restart
-tries again. Every argument an agent passes to a `docs_` tool leaves the machine, including any configuration it pastes
-in.
 
 Wherever a denied capability stops a tool, the result includes a `degraded` list naming what it did instead, such as
 substituting `mock_outputs` for a dependency output.
@@ -370,6 +387,28 @@ Without it, the server also points `HOME` at an empty directory, so nothing read
 `~/.gitconfig`, or an age key file. A direct state read under `http` and a decrypt under `sops` both need `env` to find
 credentials in the environment or your home directory.
 
+To pass some variables and withhold the rest, grant `env` and have the client start the server with only the ones you
+choose:
+
+```json
+// .mcp.json
+{
+  "mcpServers": {
+    "terragrunt": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec env -i PATH=\"$PATH\" HOME=\"$HOME\" AWS_PROFILE=\"$AWS_PROFILE\" TG_EXPERIMENT=mcp-command terragrunt mcp --allow=env"
+      ]
+    }
+  }
+}
+```
+
+`env -i` runs `terragrunt mcp` with the variables named after it and no others. `env` needs `PATH` to find
+`terragrunt`, and Terragrunt needs it to find `tofu`. Set `TG_EXPERIMENT` in the command, because `env -i` drops the
+variables in the client's `env` block too.
+
 ### fs-rw
 
 Without it, a tool call reads the files on disk and keeps what Terragrunt writes in memory until the call returns. No
@@ -385,6 +424,14 @@ OpenTofu/Terraform reads the disk and cannot see those writes, so Terragrunt run
 - `catalog` lists a remote repository under `failures`, and a git-range filter is refused.
 
 Granting it lets the tools write wherever the server's user can.
+
+### docs
+
+Lets the server relay the tools of the Terragrunt docs MCP server at `https://mcp.docs.terragrunt.com/mcp`, as
+[Terragrunt docs](#terragrunt-docs) describes. It is a separate capability from `http`, although both grant network
+connectivity.
+
+Every argument an agent passes to a `docs_` tool leaves the machine, including any configuration it pastes in.
 
 ## Logs
 

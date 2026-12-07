@@ -13,7 +13,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/gruntwork-io/terragrunt/internal/cache"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -65,10 +64,6 @@ func (dep *Dependency) withDeclaredOutputs(
 	s *Store,
 	pctx *ParsingContext,
 ) (declaredDependency, error) {
-	if !pctx.Experiments.Evaluate(experiment.OutputsBlock) {
-		return declaredDependency{dep: dep}, nil
-	}
-
 	declared, err := dep.DeclaredOutputs(ctx, l, v, s, pctx)
 	if err != nil {
 		return declaredDependency{}, err
@@ -174,10 +169,6 @@ func stackUnitRead(
 	unitConfigPath string,
 	unitAddress stackOutputAddress,
 ) (declaredDependency, error) {
-	if !pctx.Experiments.Evaluate(experiment.OutputsBlock) {
-		return declaredDependency{dep: dependencyConfig}, nil
-	}
-
 	unitDep := *dependencyConfig
 	unitDep.ConfigPath = cty.StringVal(unitConfigPath)
 	unitDep.MockOutputs = nil
@@ -498,10 +489,6 @@ func UnitsWithoutOutputs(
 	pctx *ParsingContext,
 	cfg *TerragruntConfig,
 ) ([]string, error) {
-	if !pctx.Experiments.Evaluate(experiment.OutputsBlock) {
-		return nil, nil
-	}
-
 	targets := make([]string, 0, len(cfg.TerragruntDependencies))
 	errs := make([]error, 0, len(cfg.TerragruntDependencies))
 

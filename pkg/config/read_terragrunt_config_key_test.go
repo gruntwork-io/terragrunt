@@ -120,6 +120,7 @@ var parsingContextFieldsOutsideKey = map[string]string{
 	"Headless":                         dependencyRunsOnly,
 	"BackendBootstrap":                 dependencyRunsOnly,
 	"CheckDependentUnits":              dependencyRunsOnly,
+	"NoHooks":                          dependencyRunsOnly,
 	"LogDisableErrorSummary":           dependencyRunsOnly,
 	"NoDependencyFetchOutputFromState": dependencyRunsOnly,
 	"dependencyOutputEnvKeys":          dependencyRunsOnly,

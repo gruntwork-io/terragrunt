@@ -2466,7 +2466,7 @@ func ConvertToTerragruntConfig(
 	}
 
 	if cfgFromFile.Outputs != nil {
-		if err := cfgFromFile.Outputs.Validate(pctx.Experiments, cfgPath); err != nil {
+		if err := cfgFromFile.Outputs.Validate(cfgPath); err != nil {
 			errs = append(errs, err)
 		}
 
@@ -2580,7 +2580,7 @@ func ConvertToTerragruntConfig(
 		)
 	}
 
-	variables, err := convertVariablesBlocks(pctx, cfgPath, cfgFromFile.Variables)
+	variables, err := convertVariablesBlocks(cfgPath, cfgFromFile.Variables)
 	if err != nil {
 		errs = append(errs, err)
 	}

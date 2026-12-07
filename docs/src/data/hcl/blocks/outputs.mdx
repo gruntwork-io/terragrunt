@@ -108,17 +108,25 @@ blocks:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 import SideBySide from '@components/SideBySide.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
   The `outputs` block needs the [`outputs-block`](/reference/experiments/active#outputs-block) experiment. Enable it with `--experiment outputs-block` or `TG_EXPERIMENT=outputs-block`. Without the experiment, a config that has the block fails with an error.
 </Aside>
+
+</Before>
 
 The `outputs` block lists the outputs of a unit. Each output can have a mock value. Units that depend on this unit read the mock values until it has real outputs, e.g. before its first apply.
 
 You declare the mock values once, in the unit that produces the outputs. Its dependents need no `mock_outputs` in their [`dependency`](/reference/hcl/blocks/dependency) blocks.
 
 Dependents read the mock values while the unit has no state yet or its state has no outputs. The rules are the same as for `mock_outputs`. Any other error while reading the state fails the run, except for `render`, which falls back to the mock values.
+
+When a `dependency` block reads a unit that has no `outputs` block, Terragrunt shows the `outputs-block` tip. Suppress it with `--no-tip outputs-block`.
 
 ### With a dependency block
 
@@ -195,7 +203,7 @@ A key in the `mock_outputs` of a `dependency` block follows the strategy of the 
 
 ### With a dependency on a stack
 
-A `dependency` block that [points at a stack](/reference/hcl/blocks/dependency#depending-on-a-stack) reads the `outputs` block of each unit the stack generates. If a unit of the stack has an `outputs` block, the rules of a dependency on one unit apply to each unit of the stack, and a `mock_outputs` key that names no unit or stack of the stack is dropped. If no unit has an `outputs` block, the `mock_outputs` of the `dependency` block stand in as written, as without the experiment.
+A `dependency` block that [points at a stack](/reference/hcl/blocks/dependency#depending-on-a-stack) reads the `outputs` block of each unit the stack generates. If a unit of the stack has an `outputs` block, the rules of a dependency on one unit apply to each unit of the stack, and a `mock_outputs` key that names no unit or stack of the stack is dropped. If no unit has an `outputs` block, the `mock_outputs` of the `dependency` block stand in as written<Before version="v1.3.0">, as without the experiment</Before>.
 
 In a stack where a unit has an `outputs` block, a unit without one reads its own entry of `mock_outputs`. If another unit of the stack has outputs in state and the state of this unit has no outputs, this unit gets no mock value. Set `mock_outputs_merge_strategy_with_state` to merge its mock value with the state. When Terragrunt reads the state directly, a unit whose S3, GCS or Azure Storage backend has no state object reads its `mock_outputs` entry. See [Mock outputs](/reference/hcl/blocks/dependency#mock-outputs).
 
@@ -274,9 +282,21 @@ inputs = {
 
 </SideBySide>
 
+<Before version="v1.3.0">
+
 ```bash
 terragrunt hcl validate --outputs --experiment outputs-block
 ```
+
+</Before>
+
+<Since version="v1.3.0">
+
+```bash
+terragrunt hcl validate --outputs
+```
+
+</Since>
 
 The validation fails and points at the reference:
 

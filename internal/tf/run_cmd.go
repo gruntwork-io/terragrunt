@@ -150,7 +150,7 @@ func logTFOutput(
 		WithField(placeholders.TFCmdArgsKeyName, args.Slice()).
 		WithField(placeholders.TFCmdKeyName, args.CommandName())
 
-	if runOpts.JSONLogFormat && !args.Normalize(clihelper.SingleDashFlag).Contains(FlagNameJSON) {
+	if runOpts.JSONLogFormat && !iacargs.HasBoolFlag(args, FlagNameJSON) {
 		wrappedOut := buildOutWriter(
 			logger,
 			runOpts.ShellOptions.Headless,
@@ -225,10 +225,13 @@ func shouldForceForwardTFStdout(args clihelper.Args) bool {
 	}
 
 	tfFlags := []string{
-		FlagNameJSON,
 		FlagNameVersion,
 		FlagNameHelpLong,
 		FlagNameHelpShort,
+	}
+
+	if iacargs.HasBoolFlag(args, FlagNameJSON) {
+		return true
 	}
 
 	if slices.ContainsFunc(tfFlags, args.Normalize(clihelper.SingleDashFlag).Contains) {

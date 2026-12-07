@@ -113,7 +113,7 @@ func TestTFArgumentsToVar(t *testing.T) {
 					},
 				},
 			}},
-			expected: []string{"--var='region=us-east-1'"},
+			expected: []string{"--var=region=us-east-1"},
 		},
 		{
 			name: "TF_VAR_ env vars are emitted in sorted order",
@@ -130,10 +130,10 @@ func TestTFArgumentsToVar(t *testing.T) {
 				},
 			}},
 			expected: []string{
-				"--var='alpha=2'",
-				"--var='beta=4'",
-				"--var='mu=3'",
-				"--var='zeta=1'",
+				"--var=alpha=2",
+				"--var=beta=4",
+				"--var=mu=3",
+				"--var=zeta=1",
 			},
 		},
 		{
@@ -149,7 +149,81 @@ func TestTFArgumentsToVar(t *testing.T) {
 					},
 				},
 			}},
-			expected: []string{"--var='foo=bar'", "--var-file=common.tfvars"},
+			expected: []string{"--var=foo=bar", "--var-file=common.tfvars"},
+		},
+		{
+			name: "-var and -var-file take their value from the next argument",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"-var", "foo=bar", "-var-file", "common.tfvars"},
+				},
+			}},
+			expected: []string{"--var=foo=bar", "--var-file=common.tfvars"},
+		},
+		{
+			name: "values with spaces stay whole in every form",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands: []string{"plan"},
+					EnvVars:  map[string]string{"TF_VAR_greeting": "hello there"},
+					Arguments: []string{
+						"-var=name=Jane Doe",
+						"-var", "city=New York",
+						"-var-file", "my vars.tfvars",
+					},
+				},
+			}},
+			expected: []string{
+				"--var=greeting=hello there",
+				"--var=name=Jane Doe",
+				"--var=city=New York",
+				"--var-file=my vars.tfvars",
+			},
+		},
+		{
+			name: "--var and --var-file spellings are read in both forms",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands: []string{"plan"},
+					Arguments: []string{
+						"--var=foo=bar",
+						"--var", "baz=1",
+						"--var-file=a.tfvars",
+						"--var-file", "b.tfvars",
+					},
+				},
+			}},
+			expected: []string{"--var=foo=bar", "--var=baz=1", "--var-file=a.tfvars", "--var-file=b.tfvars"},
+		},
+		{
+			name: "flags that only share the var prefix are ignored",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"-variable", "foo=bar", "-var-files=a.tfvars", "---var=baz=1"},
+				},
+			}},
+			expected: nil,
+		},
+		{
+			name: "a flag that ends the arguments without a value is ignored",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"-var=foo=bar", "-var"},
+				},
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"baz=1", "--var-file"},
+				},
+			}},
+			expected: []string{"--var=foo=bar"},
 		},
 		{
 			name: "required var files pass through verbatim",
@@ -429,7 +503,7 @@ func TestRunTflintWithOpts_HappyPath(t *testing.T) {
 			ExtraArgs: []runcfg.TerraformExtraArguments{
 				{
 					Commands:  []string{"plan"},
-					Arguments: []string{"-var=foo=bar"},
+					Arguments: []string{"-var=foo=bar", "-var", "baz=1", "-var-file", "common.tfvars"},
 					EnvVars:   map[string]string{"TF_VAR_zone": "a", "TF_VAR_ami": "b"},
 				},
 			},
@@ -461,9 +535,11 @@ func TestRunTflintWithOpts_HappyPath(t *testing.T) {
 		"--chdir", filepath.FromSlash("./unit"),
 		"--var=instance_count=3",
 		"--var=region=us-east-1",
-		"--var='ami=b'",
-		"--var='zone=a'",
-		"--var='foo=bar'",
+		"--var=ami=b",
+		"--var=zone=a",
+		"--var=foo=bar",
+		"--var=baz=1",
+		"--var-file=common.tfvars",
 	}, calls[1].Args)
 }
 

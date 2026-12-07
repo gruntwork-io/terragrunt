@@ -300,11 +300,7 @@ func TestGenerateStackHTTPArchiveChecksumHonorsOffline(t *testing.T) {
 	sum := sha256.Sum256(archive)
 	source := server.URL + "/catalog.zip//stacks/svc?checksum=sha256:" + hex.EncodeToString(sum[:])
 
-	recording := func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
-	}
 	offline := func(pctx *config.ParsingContext) {
-		recording(pctx)
 		pctx.CASOffline = true
 	}
 
@@ -317,7 +313,7 @@ func TestGenerateStackHTTPArchiveChecksumHonorsOffline(t *testing.T) {
 	assert.Equal(t, int32(0), server.heads.Load(), "the offline miss must not send a HEAD request either")
 
 	stackPath = catalogLiveStack(t, v, "stack", source)
-	err = generateCatalogStack(t, v, stackPath, recording)
+	err = generateCatalogStack(t, v, stackPath)
 	require.NoError(t, err)
 
 	fetched, headed := server.downloads.Load(), server.heads.Load()
@@ -350,14 +346,17 @@ func TestGenerateStackHTTPArchiveChecksumOfflineWithoutRecordedProbe(t *testing.
 	v := casCatalogVenv(t)
 
 	stackPath := catalogLiveStack(t, v, "stack", source)
-	require.NoError(t, generateCatalogStack(t, v, stackPath), "the run without offline-cas records no probe")
+	require.NoError(t, generateCatalogStack(t, v, stackPath))
 
 	fetched := server.downloads.Load()
 	require.Positive(t, fetched, "the online run must download the archive")
 
+	store, err := cas.New(v)
+	require.NoError(t, err)
+	require.NoError(t, v.FS.RemoveAll(filepath.Join(store.StorePath(), "probes")))
+
 	stackPath = catalogLiveStack(t, v, "stack", source)
-	err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
+	err = generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
 		pctx.CASOffline = true
 	})
 	require.NoError(t, err, "the checksum must key the stored archive offline")
@@ -385,7 +384,6 @@ func TestGenerateStackBucketShorthandStagesThroughCAS(t *testing.T) {
 			stackPath := catalogLiveStack(t, v, "stack", tc.source)
 
 			err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
-				require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
 				pctx.CASOffline = true
 			})
 			require.ErrorIs(t, err, cas.ErrCASOffline)
@@ -409,18 +407,14 @@ func TestGenerateStackHTTPArchiveOfflineNeverFallsBack(t *testing.T) {
 	sum := sha256.Sum256(archive)
 	source := server.URL + "/catalog.zip//stacks/svc?checksum=sha256:" + hex.EncodeToString(sum[:])
 
-	recording := func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
-	}
 	offline := func(pctx *config.ParsingContext) {
-		recording(pctx)
 		pctx.CASOffline = true
 	}
 
 	v := casCatalogVenv(t)
 
 	stackPath := catalogLiveStack(t, v, "stack", source)
-	err := generateCatalogStack(t, v, stackPath, recording)
+	err := generateCatalogStack(t, v, stackPath)
 	require.NoError(t, err, "the online run falls back to the standard getter after the walk fails to parse")
 
 	fetched := server.downloads.Load()
@@ -506,7 +500,6 @@ func TestGenerateStackHTTPArchiveChecksumFileNeverAnsweredOffline(t *testing.T) 
 	stackPath := catalogLiveStack(t, v, "stack", source)
 
 	err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
 		pctx.CASOffline = true
 	})
 
@@ -757,7 +750,6 @@ func TestGenerateStackOCICASOfflineMissFails(t *testing.T) {
 
 	err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
 		pctx.CASOffline = true
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
 	})
 	require.ErrorIs(t, err, cas.ErrCASOffline)
 

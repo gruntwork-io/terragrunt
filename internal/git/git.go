@@ -820,7 +820,7 @@ func (g *GitRunner) Diff(ctx context.Context, fromRef, toRef string) (*Diffs, er
 		return nil, err
 	}
 
-	cmd := g.prepareCommand(ctx, "diff", "--name-status", "--no-renames", fromRef, toRef)
+	cmd := g.prepareCommand(ctx, "diff", "--name-status", "--no-renames", fromRef, toRef, "--")
 
 	var stdout, stderr bytes.Buffer
 

@@ -8,7 +8,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/view"
@@ -16,8 +15,8 @@ import (
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 )
 
-// FuzzResolveRunConfig resolves a unit config that includes root.hcl and has an autoinclude file, with the
-// variables-block experiment on, from arbitrary contents of all three files.
+// FuzzResolveRunConfig resolves a unit config that includes root.hcl and has an autoinclude file, from arbitrary
+// contents of all three files.
 //
 // Asserts that resolving never panics. When it succeeds, asserts that each input passed as a TF_VAR_ environment
 // variable has a source whose ranges lie within its file, and that the variables-block tip renders for that input
@@ -77,7 +76,6 @@ include "root" {
 		})
 
 		ctx, pctx := newTestParsingContext(t, cfgPath)
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 		l := logger.CreateLogger()
 

@@ -10,28 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
-
-func TestVariablesBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	_, err := parseVariablesFixture(t, map[string]string{
-		config.DefaultTerragruntConfigPath: `
-variables {
-  inputs = { name = "value" }
-}
-`,
-	}, variablesExperimentOff)
-
-	var experimentErr config.VariablesBlockRequiresExperimentError
-
-	require.ErrorAs(t, err, &experimentErr)
-}
 
 func TestVariablesBlockInvalidKind(t *testing.T) {
 	t.Parallel()
@@ -43,7 +26,7 @@ variables {
   inputs = { name = "value" }
 }
 `,
-	}, variablesExperimentOn)
+	})
 
 	var kindErr config.InvalidVariablesKindError
 
@@ -70,7 +53,7 @@ func TestVariablesBlockInvalidInputs(t *testing.T) {
 
 			_, err := parseVariablesFixture(t, map[string]string{
 				config.DefaultTerragruntConfigPath: "variables {\n  inputs = " + tc.inputs + "\n}\n",
-			}, variablesExperimentOn)
+			})
 
 			var inputsErr config.InvalidVariablesInputsError
 
@@ -145,7 +128,7 @@ variables {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := parseVariablesFixture(t, tc.files, variablesExperimentOn)
+			_, err := parseVariablesFixture(t, tc.files)
 
 			requireDiagnostic(t, err, "Missing required argument")
 		})
@@ -161,7 +144,7 @@ variables {
   inputs = null
 }
 `,
-	}, variablesExperimentOn)
+	})
 	require.NoError(t, err)
 
 	assert.Empty(t, cfg.ResolveInputs())
@@ -234,7 +217,7 @@ include "root" {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg, err := parseVariablesFixture(t, tc.files, variablesExperimentOn)
+			cfg, err := parseVariablesFixture(t, tc.files)
 			require.NoError(t, err)
 
 			assert.Len(t, cfg.Variables, 1)
@@ -264,7 +247,7 @@ variables {
   inputs = { from_unit = "unit" }
 }
 `,
-	}, variablesExperimentOn)
+	})
 	require.NoError(t, err)
 
 	asCty, err := config.TerragruntConfigAsCtyWithMetadata(cfg)
@@ -834,7 +817,7 @@ variables {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg, err := parseVariablesFixture(t, tc.files, variablesExperimentOn)
+			cfg, err := parseVariablesFixture(t, tc.files)
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.expected, cfg.ResolveInputs())
@@ -862,7 +845,7 @@ variables {
   inputs = { shared = "child" }
 }
 `,
-	}, variablesExperimentOn)
+	})
 	require.NoError(t, err)
 
 	require.Len(t, cfg.Variables, 2)
@@ -1087,7 +1070,7 @@ variables {
   inputs   = { from_json = null }
 }
 `,
-	}, variablesExperimentOn)
+	})
 	require.NoError(t, err)
 
 	runCfg := cfg.ToRunConfig(logger.CreateLogger(), venv.MemVenv().FS)
@@ -1123,7 +1106,7 @@ inputs = {
   root_valid  = include.root.variables[0].validate
 }
 `,
-	}, variablesExperimentOn)
+	})
 	require.NoError(t, err)
 
 	assert.Equal(t, map[string]any{
@@ -1147,7 +1130,7 @@ variables {
 `,
 	}
 
-	cfg, err := parseVariablesFixture(t, files, variablesExperimentOn)
+	cfg, err := parseVariablesFixture(t, files)
 	require.NoError(t, err)
 
 	var rendered strings.Builder
@@ -1157,7 +1140,7 @@ variables {
 
 	reparsed, err := parseVariablesFixture(t, map[string]string{
 		config.DefaultTerragruntConfigPath: rendered.String(),
-	}, variablesExperimentOn)
+	})
 	require.NoError(t, err)
 
 	assert.Equal(t, cfg.Variables, reparsed.Variables)
@@ -1191,7 +1174,6 @@ func parseDuplicateInputFixture(
 
 	v := venv.MemVenv().WithFS(venvtest.NewFS(t, root, tree))
 	ctx, pctx := newTestParsingContext(t, cfgPath)
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.VariablesBlock))
 
 	var collected hcl.Diagnostics
 
@@ -1216,28 +1198,12 @@ func parseDuplicateInputFixture(
 	return collected, err
 }
 
-// variablesExperiment is whether parseVariablesFixture enables the variables-block experiment.
-type variablesExperiment int
-
-const (
-	variablesExperimentOff variablesExperiment = iota
-	variablesExperimentOn
-)
-
 // parseVariablesFixture parses the unit config of [newVariablesFixture] for files.
-func parseVariablesFixture(
-	t *testing.T,
-	files map[string]string,
-	exp variablesExperiment,
-) (*config.TerragruntConfig, error) {
+func parseVariablesFixture(t *testing.T, files map[string]string) (*config.TerragruntConfig, error) {
 	t.Helper()
 
 	v, cfgPath := newVariablesFixture(t, files)
 	ctx, pctx := newTestParsingContext(t, cfgPath)
-
-	if exp == variablesExperimentOn {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.VariablesBlock))
-	}
 
 	s := new(config.Store)
 

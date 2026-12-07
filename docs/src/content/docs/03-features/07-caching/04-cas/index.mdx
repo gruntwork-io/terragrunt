@@ -9,6 +9,8 @@ sidebar:
 
 import FileTree from '@components/vendored/starlight/FileTree.astro';
 import { Aside, Steps } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 
 Terragrunt supports a Content Addressable Store (CAS) to deduplicate content across multiple Terragrunt configurations.
 
@@ -18,7 +20,17 @@ You can disable the CAS at any time using the `--no-cas` flag. This flag is avai
 
 The same commands accept the `--cas-clone-depth` flag, which controls the `git clone --depth` value the CAS uses when cloning a Git source (default `1`; `-1` clones the full history).
 
+<Before version="v1.3.0">
+
 They accept three more flags, gated behind the [`offline-cas`](/reference/experiments/active#offline-cas) experiment: `--cas-offline` resolves every source from the local store without contacting a remote, `--cas-refresh` asks every remote again instead of trusting a recorded probe, and `--cas-probe-ttl` sets how long a recorded probe of a source that can change upstream is trusted. See [Recorded probes](#recorded-probes) for how recorded answers are used.
+
+</Before>
+
+<Since version="v1.3.0">
+
+They accept three more flags: `--cas-offline` resolves every source from the local store without contacting a remote, `--cas-refresh` asks every remote again instead of trusting a recorded probe, and `--cas-probe-ttl` sets how long a recorded probe of a source that can change upstream is trusted. See [Recorded probes](#recorded-probes) for how recorded answers are used.
+
+</Since>
 
 ## Supported sources
 
@@ -47,7 +59,17 @@ Regardless of the probe, every getter shares the same back half: download (or co
 
 Units in one run that resolve the same source at the same time share a single probe, and the answer the first one gets is the answer they all use.
 
+<Before version="v1.3.0">
+
 Recording those answers for later runs is gated behind the [`offline-cas`](/reference/experiments/active#offline-cas) experiment. With it enabled, every probe answer is written under `probes/` in the store, keyed by the source URL, so a later run can resolve a source without asking its remote again. Whether a recorded answer is served in place of a fresh probe depends on whether the source can change upstream:
+
+</Before>
+
+<Since version="v1.3.0">
+
+Every probe answer is also written under `probes/` in the store, keyed by the source URL, so a later run can resolve a source without asking its remote again. Whether a recorded answer is served in place of a fresh probe depends on whether the source can change upstream:
+
+</Since>
 
 - **Pinned sources are trusted for 24 hours.** A source is pinned when its URL names a specific revision that a publisher does not reissue: a Git semantic version tag, an S3 object version, an OCI manifest digest, an exact registry module version, or a full Mercurial changeset node. An HTTP URL with a literal `checksum=` pin is pinned too.
 - **Everything else is probed on every run.** A push or an upload is seen immediately. That covers Git branches and `HEAD`, HTTP endpoints without a `checksum=` pin, GCS objects, OCI tags, and Mercurial branch names. [`--cas-probe-ttl`](/reference/cli/commands/run#cas-probe-ttl) trusts these answers for a chosen duration, for example `--cas-probe-ttl 10m` for a batch of runs that need not each pay for a probe.
@@ -57,11 +79,11 @@ Two flags change how the recorded answers are used:
 - [`--cas-offline`](/reference/cli/commands/run#cas-offline) never contacts a remote. Every source is resolved from its recorded answer, however old, and linked from the store. A source with no recorded answer, or whose content is not in the store, fails with an error naming it rather than being fetched. Run once without the flag to fill the store first.
 - [`--cas-refresh`](/reference/cli/commands/run#cas-refresh) ignores the recorded answers and asks every remote again, then records what it learns. Use it when a version tag has been moved and the cache still remembers the previous revision.
 
-The two flags cannot be combined, and both need the experiment. A local path has no cheap probe and is copied on every run, `--cas-offline` included. An SMB share has no cheap probe either, so nothing is recorded for it and `--cas-offline` fails on it, unless it is an archive pinned with a literal `checksum=`. Recorded answers that have expired stay on disk until the store is deleted.
+The two flags cannot be combined<Before version="v1.3.0">, and both need the experiment</Before>. A local path has no cheap probe and is copied on every run, `--cas-offline` included. An SMB share has no cheap probe either, so nothing is recorded for it and `--cas-offline` fails on it, unless it is an archive pinned with a literal `checksum=`. Recorded answers that have expired stay on disk until the store is deleted.
 
 ### Copying a store to another host
 
-A host with no network can run with `--cas-offline` from a store populated on a connected host. Run the configurations on the connected host with the experiment enabled, then copy the `store` directory inside its [CAS directory](#storage) to the CAS directory on the other host while no Terragrunt process is using either. Both hosts must use the same source URLs, since recorded answers are keyed by URL.
+A host with no network can run with `--cas-offline` from a store populated on a connected host. Run the configurations on the connected host<Before version="v1.3.0"> with the experiment enabled</Before>, then copy the `store` directory inside its [CAS directory](#storage) to the CAS directory on the other host while no Terragrunt process is using either. Both hosts must use the same source URLs, since recorded answers are keyed by URL.
 
 Keep file permissions in the copy, e.g. with `cp -a` or `tar -p`. Terragrunt hard links a stored file into a unit only when the file has the permissions it was stored with, and copies it otherwise.
 

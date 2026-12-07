@@ -623,10 +623,6 @@ func tryCASDownload(
 
 	casOpts := []cas.Option{cas.WithCloneDepth(opts.CASCloneDepth), cas.WithProbeTTL(opts.CASProbeTTL)}
 
-	if opts.Experiments.Evaluate(experiment.OfflineCAS) {
-		casOpts = append(casOpts, cas.WithProbeCache())
-	}
-
 	if opts.CASOffline {
 		casOpts = append(casOpts, cas.WithOffline())
 	}

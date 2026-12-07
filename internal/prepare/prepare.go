@@ -15,7 +15,6 @@ import (
 	"context"
 
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
 	"github.com/gruntwork-io/terragrunt/internal/report"
@@ -161,12 +160,7 @@ func PrepareSource(
 		return nil, impl, err
 	}
 
-	skipCache, err := runcfg.ShouldSkipCache(
-		opts.Experiments.Evaluate(experiment.NoDotTerragruntCache),
-		opts.Source,
-		opts.TerragruntConfigPath,
-		runCfg,
-	)
+	skipCache, err := runcfg.ShouldSkipCache(opts.Source, runCfg)
 	if err != nil {
 		return nil, impl, err
 	}

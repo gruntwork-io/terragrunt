@@ -20,7 +20,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -128,7 +127,7 @@ const outputsCacheDirMarker = string(filepath.Separator) + ".terragrunt-cache" +
 func TestParseOutputsBlock(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, outputsBlockConfig, true)
+	cfg := parseOutputsConfig(t, outputsBlockConfig)
 
 	require.NotNil(t, cfg.Outputs)
 	require.NotNil(t, cfg.Outputs.MockStrategy)
@@ -154,30 +153,6 @@ func TestParseOutputsBlock(t *testing.T) {
 	found, ok := cfg.GetFieldMetadata(config.MetadataOutputs)
 	require.True(t, ok)
 	assert.Equal(t, config.DefaultTerragruntConfigPath, found[config.FoundInFile])
-}
-
-func TestParseOutputsBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	l := createLogger()
-	v := venv.MemVenv()
-	ctx, pctx := newTestParsingContext(t, config.DefaultTerragruntConfigPath)
-
-	_, err := resolveRunConfigString(
-		t,
-		ctx,
-		l,
-		v,
-		new(config.Store),
-		pctx,
-		config.DefaultTerragruntConfigPath,
-		outputsBlockConfig,
-	)
-
-	var experimentErr config.OutputsBlockRequiresExperimentError
-
-	require.ErrorAs(t, err, &experimentErr)
-	assert.Equal(t, config.DefaultTerragruntConfigPath, experimentErr.ConfigPath)
 }
 
 func TestParseOutputsBlockRejectsMalformedBlocks(t *testing.T) {
@@ -260,7 +235,6 @@ outputs {
 			l := createLogger()
 			v := venv.MemVenv()
 			ctx, pctx := newTestParsingContext(t, config.DefaultTerragruntConfigPath)
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			_, err := resolveRunConfigString(
 				t,
@@ -398,7 +372,6 @@ outputs {
 			l := createLogger()
 			v := venv.MemVenv().WithFS(fsys)
 			ctx, pctx := newTestParsingContext(t, cfgPath)
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			s := new(config.Store)
 
@@ -426,7 +399,7 @@ outputs {
 func TestTerragruntConfigAsCtyRendersOutputs(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, outputsBlockConfig, true)
+	cfg := parseOutputsConfig(t, outputsBlockConfig)
 
 	ctyVal, err := config.TerragruntConfigAsCty(cfg)
 	require.NoError(t, err)
@@ -451,7 +424,7 @@ func TestTerragruntConfigAsCtyRendersOutputs(t *testing.T) {
 func TestWriteToRendersOutputsBlock(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, outputsBlockConfig, true)
+	cfg := parseOutputsConfig(t, outputsBlockConfig)
 
 	var rendered bytes.Buffer
 
@@ -459,7 +432,7 @@ func TestWriteToRendersOutputsBlock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, n)
 
-	roundTrip := parseOutputsConfig(t, rendered.String(), true)
+	roundTrip := parseOutputsConfig(t, rendered.String())
 	assert.Equal(t, cfg.Outputs, roundTrip.Outputs)
 }
 
@@ -761,7 +734,6 @@ func TestDependencyReadsDeclaredOutputs(t *testing.T) {
 		vpcState          string
 		inputs            string
 		cliArgs           []string
-		experimentOff     bool
 		ignoreDiagnostics bool
 		skipOutput        bool
 	}{
@@ -1572,12 +1544,11 @@ outputs {
 `,
 			command:           "plan",
 			ignoreDiagnostics: true,
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+			check: func(t *testing.T, cfg *config.TerragruntConfig, err error) {
 				t.Helper()
 
-				var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-				require.ErrorAs(t, err, &noOutputsErr)
+				require.NoError(t, err)
+				assert.Empty(t, cfg.Inputs["vpc_id"])
 			},
 		},
 		{
@@ -1666,24 +1637,6 @@ inputs = {
 				assert.Equal(t, mockSubnets, cfg.Inputs["subnet_ids"])
 			},
 		},
-		{
-			name:          "the experiment off rejects a unit that declares outputs",
-			vpcConfig:     outputsBlockConfig,
-			command:       "plan",
-			experimentOff: true,
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				var experimentErr config.OutputsBlockRequiresExperimentError
-
-				require.ErrorAs(t, err, &experimentErr)
-
-				var blockErr config.DependencyBlockError
-
-				require.ErrorAs(t, err, &blockErr)
-				assert.Equal(t, "vpc", blockErr.Name)
-			},
-		},
 	}
 
 	for _, tc := range testCases {
@@ -1720,10 +1673,6 @@ inputs = {
 			v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
 			ctx, pctx := newDependentParsingContext(t, appConfigPath, tc.command)
 
-			if !tc.experimentOff {
-				require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
-			}
-
 			pctx.Parser.IgnoreDiagnostics = tc.ignoreDiagnostics
 			pctx.SkipOutput = tc.skipOutput
 
@@ -1743,26 +1692,18 @@ func TestUnitsWithoutOutputsNamesTheUnitsDependenciesRead(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		name        string
-		vpcConfig   string
-		experiments []string
-		expected    []string
+		name      string
+		vpcConfig string
+		expected  []string
 	}{
 		{
-			name:        "a unit without an outputs block is named",
-			vpcConfig:   ``,
-			experiments: []string{experiment.OutputsBlock},
-			expected:    []string{filepath.Join("vpc", config.DefaultTerragruntConfigPath)},
-		},
-		{
-			name:        "a unit with an outputs block is not named",
-			vpcConfig:   outputsBlockConfig,
-			experiments: []string{experiment.OutputsBlock},
-			expected:    []string{},
-		},
-		{
-			name:      "without the experiment no unit is named",
+			name:      "a unit without an outputs block is named",
 			vpcConfig: ``,
+			expected:  []string{filepath.Join("vpc", config.DefaultTerragruntConfigPath)},
+		},
+		{
+			name:      "a unit with an outputs block is not named",
+			vpcConfig: outputsBlockConfig,
 			expected:  []string{},
 		},
 	}
@@ -1784,10 +1725,6 @@ func TestUnitsWithoutOutputsNamesTheUnitsDependenciesRead(t *testing.T) {
 			l := createLogger()
 			v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(nil)))
 			ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-
-			for _, name := range tc.experiments {
-				require.NoError(t, pctx.Experiments.EnableExperiment(name))
-			}
 
 			s := new(config.Store)
 
@@ -1866,7 +1803,6 @@ outputs {
 			l := createLogger()
 			v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(nil)))
 			ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			s := new(config.Store)
 
@@ -1916,7 +1852,6 @@ include "root" {
 	l := createLogger()
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(nil)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	s := new(config.Store)
 
@@ -1966,7 +1901,6 @@ inputs = {
 	l := createLogger()
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(nil)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	s := new(config.Store)
 
@@ -2013,7 +1947,6 @@ unit "network" {
 	l := createLogger()
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(nil)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	s := new(config.Store)
 
@@ -2061,7 +1994,6 @@ outputs {
 	l := createLogger()
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(nil)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	pctx.FilesRead = config.NewFilesRead()
 
@@ -2106,7 +2038,6 @@ outputs {
 			WithExec(vexec.NewMemExec(tofuOutputStub(nil))).
 			WithEnv(map[string]string{"MOCK_VPC_ID": dependent})
 		_, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 		s := new(config.Store)
 
@@ -2177,7 +2108,6 @@ inputs = {
 		"AWS_SECRET_ACCESS_KEY": "secret",
 	})
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	pctx.IAMRoleOptions = iam.RoleOptions{
 		RoleARN:          "arn:aws:iam::111111111111:role/reader",
@@ -2219,7 +2149,6 @@ func TestDependencyDeclaredOutputsConcurrentReadsWithRacing(t *testing.T) {
 	l := createLogger()
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(nil)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	s := new(config.Store)
 
@@ -2266,7 +2195,7 @@ outputs {
     mock_value = "mock-id"
   }
 }
-`, true)
+`)
 
 	require.NotNil(t, cfg.Outputs.MockStrategy)
 	require.NotNil(t, cfg.Outputs.MockStrategy.AllowedCommands)
@@ -2278,7 +2207,7 @@ outputs {
 	require.NoError(t, err)
 	assert.Contains(t, rendered.String(), "allowed_commands = []")
 
-	roundTrip := parseOutputsConfig(t, rendered.String(), true)
+	roundTrip := parseOutputsConfig(t, rendered.String())
 	assert.Equal(t, cfg.Outputs, roundTrip.Outputs)
 
 	ctyVal, err := config.TerragruntConfigAsCty(cfg)
@@ -2298,7 +2227,7 @@ outputs {
     mock_value = sensitive("mock-token")
   }
 }
-`, true)
+`)
 
 	require.True(t, cfg.Outputs.Outputs[0].MockValue.IsMarked())
 
@@ -2353,24 +2282,20 @@ outputs {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			runCfg := parseOutputsConfig(t, tc.config, true).ToRunConfig(createLogger(), venv.MemVenv().FS)
+			runCfg := parseOutputsConfig(t, tc.config).ToRunConfig(createLogger(), venv.MemVenv().FS)
 
 			require.Equal(t, tc.expected, runCfg.RequiredOutputs)
 		})
 	}
 }
 
-// parseOutputsConfig parses content as a unit config, with the outputs-block experiment on when enabled.
-func parseOutputsConfig(t *testing.T, content string, enabled bool) *config.TerragruntConfig {
+// parseOutputsConfig parses content as a unit config.
+func parseOutputsConfig(t *testing.T, content string) *config.TerragruntConfig {
 	t.Helper()
 
 	l := createLogger()
 	v := venv.MemVenv()
 	ctx, pctx := newTestParsingContext(t, config.DefaultTerragruntConfigPath)
-
-	if enabled {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
-	}
 
 	cfg, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, config.DefaultTerragruntConfigPath, content)
 	require.NoError(t, err)

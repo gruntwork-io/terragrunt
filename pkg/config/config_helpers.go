@@ -403,9 +403,7 @@ func evalVariablesWithoutIncludes(pctx *ParsingContext) map[string]cty.Value {
 		vars[MetadataPath] = *pctx.Path
 	}
 
-	if pctx.Experiments.Evaluate(experiment.CommandsVariable) {
-		vars[MetadataCommands] = commandsVariable()
-	}
+	vars[MetadataCommands] = commandsVariable()
 
 	if pctx.Locals != nil {
 		vars[MetadataLocal] = *pctx.Locals
@@ -590,9 +588,6 @@ func terragruntFunctions(
 		})
 	}
 
-	b.requireSlashFns(FuncNameToSlash)
-	b.requireSlashFns(FuncNameFromSlash)
-
 	if _, ok := b.functions[FuncNameGetWorkingDir]; ok && pctx.stubWorkingDirFunc {
 		b.functions[FuncNameGetWorkingDir] = wrapVoidToEmptyStringAsFuncImpl()
 	}
@@ -646,31 +641,10 @@ func (b *functionBinder) voidToStrings(
 	}
 }
 
-// requireSlashFns binds name, a function of [sharedFunctions], to one whose calls return
-// [SlashFnsRequiresExperimentError] while the experiment of the function is disabled.
-func (b *functionBinder) requireSlashFns(name string) {
-	if !b.calls.Calls(name) || b.pctx.Experiments.Evaluate(experiment.SlashFns) {
-		return
-	}
-
-	err := SlashFnsRequiresExperimentError{Func: name, ConfigPath: b.pctx.TerragruntConfigPath}
-
-	b.functions[name] = function.New(&function.Spec{
-		Params: slashParams,
-		Type:   function.StaticReturnType(cty.String),
-		Impl: func(_ []cty.Value, _ cty.Type) (cty.Value, error) {
-			return cty.UnknownVal(cty.String), err
-		},
-	})
-}
-
-// slashParams are the parameters of the functions [slashFunc] returns.
-var slashParams = []function.Parameter{{Name: "path", Type: cty.String}}
-
 // slashFunc returns a function that takes a path and returns convert(path).
 func slashFunc(convert func(path string) string) function.Function {
 	return function.New(&function.Spec{
-		Params: slashParams,
+		Params: []function.Parameter{{Name: "path", Type: cty.String}},
 		Type:   function.StaticReturnType(cty.String),
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			return cty.StringVal(convert(args[0].AsString())), nil

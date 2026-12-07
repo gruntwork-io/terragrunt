@@ -15,7 +15,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate"
@@ -1316,7 +1315,7 @@ func TestDependencyStateMissingDirectStateRequiresEligibleMockOutputs(t *testing
 	}
 }
 
-func TestDependencyStateEmptyDependencyOutputsExperimentResolvesEmptyObject(t *testing.T) {
+func TestDependencyStateEmptyDependencyOutputsResolvesEmptyObject(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
@@ -1365,7 +1364,7 @@ inputs = {
 	}
 }
 
-func TestDependencyStateEmptyDependencyOutputsExperimentReportsNoOutputsForMissingOutput(t *testing.T) {
+func TestDependencyStateEmptyDependencyOutputsReportsNoOutputsForMissingOutput(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
@@ -1436,7 +1435,7 @@ inputs = {
 	}
 }
 
-func TestDependencyStateEmptyDependencyOutputsExperimentKeepsDiagnosticForUnknownOutput(t *testing.T) {
+func TestDependencyStateEmptyDependencyOutputsKeepsDiagnosticForUnknownOutput(t *testing.T) {
 	t.Parallel()
 
 	recorder := newDependencyStateRecorder(t, http.StatusOK, terraformState("from-state"))
@@ -1464,7 +1463,7 @@ inputs = {
 	require.NotErrorAs(t, err, &noOutputs)
 }
 
-func TestDependencyStateEmptyDependencyOutputsExperimentKeepsMockOutputs(t *testing.T) {
+func TestDependencyStateEmptyDependencyOutputsKeepsMockOutputs(t *testing.T) {
 	t.Parallel()
 
 	recorder := newDependencyStateRecorder(t, http.StatusNotFound, []byte(`{"error":{"code":404,"message":"missing"}}`))
@@ -1478,7 +1477,6 @@ func TestDependencyStateEmptyDependencyOutputsExperimentKeepsMockOutputs(t *test
 		map[string]string{},
 		`mock_outputs = { producer_value = "from-mock" }`,
 	)
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.EmptyDependencyOutputs))
 
 	s := new(config.Store)
 
@@ -1892,8 +1890,8 @@ inputs = {
 	return ctx, v, pctx, consumerPath
 }
 
-// prepareEmptyDependencyOutputsFixture is [prepareDependencyStateFixture] with the
-// empty-dependency-outputs experiment enabled, a plan command, and consumer as the consumer's config.
+// prepareEmptyDependencyOutputsFixture is [prepareDependencyStateFixture] with a plan command and consumer as
+// the consumer's config.
 func prepareEmptyDependencyOutputsFixture(
 	t *testing.T,
 	recorder *dependencyStateRecorder,
@@ -1914,7 +1912,6 @@ func prepareEmptyDependencyOutputsFixture(
 	pctx.OriginalTofuCommand = "plan"
 	pctx.TerraformCliArgs = iacargs.New("plan")
 
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.EmptyDependencyOutputs))
 	require.NoError(t, vfs.WriteFile(v.FS, configPath, []byte(consumer), 0o600))
 
 	return ctx, v, pctx, configPath

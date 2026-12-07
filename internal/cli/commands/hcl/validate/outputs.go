@@ -17,7 +17,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/codegen"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
@@ -141,10 +140,6 @@ func outputsContractChecks(
 ) ([]contractDiagnostics, error) {
 	if !opts.HCLValidateOutputs && !opts.HCLValidateOutputsMocked {
 		return nil, nil
-	}
-
-	if err := outputsExperimentErr(opts); err != nil {
-		return nil, err
 	}
 
 	declared, err := declaredOutputsChecks(ctx, l, v, s, opts, pctx, cfg, load)
@@ -970,12 +965,7 @@ func moduleSource(
 	runCfg *runcfg.RunConfig,
 	impl tfimpl.Type,
 ) (moduleLocation, error) {
-	inPlace, err := runcfg.ShouldSkipCache(
-		opts.Experiments.Evaluate(experiment.NoDotTerragruntCache),
-		opts.Source,
-		opts.TerragruntConfigPath,
-		runCfg,
-	)
+	inPlace, err := runcfg.ShouldSkipCache(opts.Source, runCfg)
 	if err != nil {
 		return moduleLocation{}, err
 	}
@@ -1368,18 +1358,6 @@ func (p ComponentParser) pointAtUnknownMockValue(
 	return p.Collector.keepDistinct(file.File, hcl.Diagnostics{diag})
 }
 
-// ErrOutputsExperimentRequired is returned when --outputs is set without the outputs-block experiment enabled.
-var ErrOutputsExperimentRequired = errors.New(
-	"the '--" + OutputsFlagName + "' flag requires the '" + experiment.OutputsBlock + "' experiment to be enabled" +
-		" (set --experiment " + experiment.OutputsBlock + " or TG_EXPERIMENT=" + experiment.OutputsBlock + ")",
-)
-
-// ErrOutputsMockedExperimentRequired is returned when --outputs-mocked is set without the outputs-block experiment.
-var ErrOutputsMockedExperimentRequired = errors.New(
-	"the '--" + OutputsMockedFlagName + "' flag requires the '" + experiment.OutputsBlock + "' experiment to be enabled" +
-		" (set --experiment " + experiment.OutputsBlock + " or TG_EXPERIMENT=" + experiment.OutputsBlock + ")",
-)
-
 // OutputsContractError reports that checking the outputs contracts of ConfigPath failed with Err.
 type OutputsContractError struct {
 	Err        error
@@ -1392,23 +1370,6 @@ func (err OutputsContractError) Error() string {
 
 func (err OutputsContractError) Unwrap() error {
 	return err.Err
-}
-
-// outputsExperimentErr returns the error of an outputs flag set without the outputs-block experiment, or nil.
-func outputsExperimentErr(opts *options.TerragruntOptions) error {
-	if opts.Experiments.Evaluate(experiment.OutputsBlock) {
-		return nil
-	}
-
-	if opts.HCLValidateOutputs {
-		return ErrOutputsExperimentRequired
-	}
-
-	if opts.HCLValidateOutputsMocked {
-		return ErrOutputsMockedExperimentRequired
-	}
-
-	return nil
 }
 
 func undeclaredOutputDiagnostic(

@@ -11,7 +11,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -156,7 +155,7 @@ func giveVariablesBlockTip(
 	envVars map[string]string,
 	sources map[string]runcfg.InputSource,
 ) {
-	if opts.VariablesBlockTip == nil || !opts.Experiments.Evaluate(experiment.VariablesBlock) {
+	if opts.VariablesBlockTip == nil {
 		return
 	}
 

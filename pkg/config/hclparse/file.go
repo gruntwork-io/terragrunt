@@ -18,6 +18,7 @@ type File struct {
 	*Parser
 	*hcl.File
 	calls      FunctionCalls
+	roots      VariableRoots
 	ConfigPath string
 }
 
@@ -27,10 +28,16 @@ func (file *File) FunctionCalls() FunctionCalls {
 	return file.calls
 }
 
+// VariableRoots returns the root names of the variables the file references. A file that [Parser.ParseFromBytes] did
+// not parse, and a file of HCL JSON, which names its references only inside strings, may reference any variable.
+func (file *File) VariableRoots() VariableRoots {
+	return file.roots
+}
+
 // WithoutParser returns a copy of file with no parser, for keeping after the parse. Using the copy before
 // [File.Rebind] panics.
 func (file *File) WithoutParser() *File {
-	return &File{File: file.File, ConfigPath: file.ConfigPath, calls: file.calls}
+	return &File{File: file.File, ConfigPath: file.ConfigPath, calls: file.calls, roots: file.roots}
 }
 
 // Content returns the file's source text.
@@ -62,6 +69,7 @@ func (file *File) Update(content []byte) error {
 
 	file.File = updatedFile.File
 	file.calls = updatedFile.calls
+	file.roots = updatedFile.roots
 
 	return nil
 }
@@ -197,5 +205,6 @@ func (file *File) Rebind(parser *Parser) *File {
 		File:       file.File,
 		ConfigPath: file.ConfigPath,
 		calls:      file.calls,
+		roots:      file.roots,
 	}
 }

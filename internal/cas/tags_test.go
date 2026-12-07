@@ -80,8 +80,7 @@ func TestProbeCache_LookupTagsDamagedEntry(t *testing.T) {
 }
 
 // TestCAS_StoredTagsServesRecordedTags pins that tags recorded by one process
-// are served by a later offline one, and that nothing is recorded without the
-// probe cache.
+// are served by a later offline one.
 func TestCAS_StoredTagsServesRecordedTags(t *testing.T) {
 	t.Parallel()
 
@@ -90,20 +89,9 @@ func TestCAS_StoredTagsServesRecordedTags(t *testing.T) {
 	url := "https://example.com/recorded-tags.git"
 	refs := []git.LsRemoteResult{{Hash: testTagHash(7), Ref: "refs/tags/v1.4.0"}}
 
-	uncachedDir := t.TempDir()
-
-	uncached, err := cas.New(v, cas.WithStorePath(uncachedDir))
-	require.NoError(t, err)
-
-	uncached.RecordTags(l, v, redact.NewURL(url), refs)
-
-	offlineUncached, err := cas.New(v, cas.WithStorePath(uncachedDir), cas.WithOffline())
-	require.NoError(t, err)
-	assert.Empty(t, offlineUncached.StoredTags(t.Context(), l, v, redact.NewURL(url)))
-
 	cachedDir := t.TempDir()
 
-	online, err := cas.New(v, cas.WithStorePath(cachedDir), cas.WithProbeCache())
+	online, err := cas.New(v, cas.WithStorePath(cachedDir))
 	require.NoError(t, err)
 
 	online.RecordTags(l, v, redact.NewURL(url), refs)
@@ -124,7 +112,7 @@ func TestCAS_StoredTagsServesRecordedTagsWithoutOSFilesystem(t *testing.T) {
 	url := redact.NewURL("https://example.com/recorded-tags.git")
 	refs := []git.LsRemoteResult{{Hash: testTagHash(3), Ref: "refs/tags/v2.0.0"}}
 
-	c, err := cas.New(v, cas.WithStorePath("/store"), cas.WithProbeCache())
+	c, err := cas.New(v, cas.WithStorePath("/store"))
 	require.NoError(t, err)
 
 	c.RecordTags(l, v, url, refs)

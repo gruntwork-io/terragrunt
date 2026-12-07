@@ -18,7 +18,7 @@ func TestTFCommandsVariableSelectsHookAndInputs(t *testing.T) {
 
 	root := copyCommandsVariableFixture(t)
 	unitDir := filepath.Join(root, "live", "app")
-	flags := " --non-interactive --working-dir " + unitDir + commandsVariableExperimentFlag
+	flags := " --non-interactive --working-dir " + unitDir
 
 	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve"+flags)
 

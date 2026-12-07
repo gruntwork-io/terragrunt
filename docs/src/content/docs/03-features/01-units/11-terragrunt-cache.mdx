@@ -6,9 +6,17 @@ sidebar:
   order: 11
 ---
 
+import Since from '@components/Since.astro';
+
 Terragrunt uses a cache directory (`.terragrunt-cache`) as the working directory for every run.
 
 Terragrunt copies the configuration a run operates on into this directory and runs your OpenTofu/Terraform commands there. It also holds any modules and providers those commands download.
+
+<Since version="v1.3.0">
+
+To run a unit in its own directory instead, set [`no_dot_terragrunt_cache`](/reference/hcl/blocks/terraform#no_dot_terragrunt_cache) in its `terraform` block. The unit can't also set a `source`.
+
+</Since>
 
 ## Why it is smaller than it looks
 

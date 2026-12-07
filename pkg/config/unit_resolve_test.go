@@ -11,7 +11,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -60,10 +59,8 @@ inputs = {
 `,
 	}
 
-	planWithExperiment := func(t *testing.T, pctx *config.ParsingContext) {
+	plan := func(t *testing.T, pctx *config.ParsingContext) {
 		t.Helper()
-
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 		pctx.OriginalTofuCommand = "plan"
 	}
@@ -78,7 +75,7 @@ inputs = {
 		{
 			name:      "declaring unit",
 			cfgPath:   filepath.Join(root, "vpc", config.DefaultTerragruntConfigPath),
-			configure: planWithExperiment,
+			configure: plan,
 			check: func(t *testing.T, result unitResult) {
 				t.Helper()
 
@@ -87,21 +84,9 @@ inputs = {
 			},
 		},
 		{
-			name:      "declaring unit without the experiment",
-			cfgPath:   filepath.Join(root, "vpc", config.DefaultTerragruntConfigPath),
-			configure: func(*testing.T, *config.ParsingContext) {},
-			check: func(t *testing.T, result unitResult) {
-				t.Helper()
-
-				var experimentErr config.OutputsBlockRequiresExperimentError
-
-				require.ErrorAs(t, result.runConfigErr, &experimentErr)
-			},
-		},
-		{
 			name:      "dependent reading state",
 			cfgPath:   filepath.Join(root, "app", config.DefaultTerragruntConfigPath),
-			configure: planWithExperiment,
+			configure: plan,
 			outputs:   map[string]string{filepath.Join(root, "vpc"): outputsJSON(map[string]string{"vpc_id": "vpc-real"})},
 			check: func(t *testing.T, result unitResult) {
 				t.Helper()
@@ -114,7 +99,7 @@ inputs = {
 		{
 			name:      "dependent reading mocks",
 			cfgPath:   filepath.Join(root, "app", config.DefaultTerragruntConfigPath),
-			configure: planWithExperiment,
+			configure: plan,
 			outputs:   map[string]string{filepath.Join(root, "vpc"): "{}"},
 			check: func(t *testing.T, result unitResult) {
 				t.Helper()
@@ -360,12 +345,10 @@ include "root" {
 			maps.Copy(files, tc.files)
 
 			result := resolveUnit(t, unitCase{
-				newFS:   memFS(root, files),
-				cfgPath: filepath.Join(root, "app", config.DefaultTerragruntConfigPath),
-				outputs: map[string]string{filepath.Join(root, "vpc"): "{}"},
-				configure: func(pctx *config.ParsingContext) {
-					require.NoError(t, pctx.Experiments.EnableExperiment(experiment.EmptyDependencyOutputs))
-				},
+				newFS:     memFS(root, files),
+				cfgPath:   filepath.Join(root, "app", config.DefaultTerragruntConfigPath),
+				outputs:   map[string]string{filepath.Join(root, "vpc"): "{}"},
+				configure: func(*config.ParsingContext) {},
 			})
 
 			require.ErrorAs(t, result.runConfigErr, new(config.TerragruntOutputTargetNoOutputs))
