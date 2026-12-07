@@ -140,7 +140,7 @@ The `tfvar` and `json` kinds write input values to disk in plain text, sensitive
 
 </Aside>
 
-<Since version="v1.2.5">
+<Since version="v1.3.0">
 
 Before it runs OpenTofu/Terraform, Terragrunt shows the `variables-block` tip when the `TF_VAR_` environment variable for one input is over 32 KiB, or the variables for all inputs together are over 512 KiB. Move those inputs to a `variables` block with `kind = "tfvar"`, or suppress the tip with `--no-tip variables-block`.
 
