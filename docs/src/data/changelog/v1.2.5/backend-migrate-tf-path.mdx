@@ -1,0 +1,10 @@
+---
+version: "v1.2.5"
+category: "bug-fixes"
+---
+
+#### `backend migrate` uses the configured OpenTofu/Terraform binary
+
+[`backend migrate`](/reference/cli/commands/backend/migrate) did not accept `--tf-path`, and ignored `TG_TF_PATH` when it checked the OpenTofu/Terraform version of each unit before migrating state. Users with a binary outside `PATH` had to add `tofu` or `terraform` to `PATH` even after configuring Terragrunt to use that binary.
+
+`backend migrate` now accepts [`--tf-path`](/reference/cli/commands/run#tf-path) and reads `TG_TF_PATH`, like other commands that run OpenTofu/Terraform. Version checks and state migration commands use the configured binary, so neither `tofu` nor `terraform` has to be on `PATH`.
