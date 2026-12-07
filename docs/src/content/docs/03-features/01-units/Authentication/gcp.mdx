@@ -7,6 +7,8 @@ sidebar:
   order: 8
 ---
 
+import Before from '@components/Before.astro';
+import Since from '@components/Since.astro';
 import StatefulTabs from '@components/StatefulTabs.astro';
 
 Terragrunt reads GCP credentials from the sources below to bootstrap, migrate, and delete the [`gcs` state backend](/features/units/state-backend/gcs). The `gcs` backend in OpenTofu/Terraform and the Google provider read the same sources.
@@ -84,6 +86,18 @@ The [auth provider command](/features/units/authentication#auth-provider-command
 
 Reading, writing, and locking state needs object access on the bucket, e.g. the **Storage Object User** role (`roles/storage.objectUser`).
 
-`backend bootstrap`, `backend migrate`, and `backend delete` also read the bucket's metadata, which needs `storage.buckets.get`. Object roles do not include it. Without it, these commands stop with Google's permission error. The **Storage Legacy Bucket Reader** role (`roles/storage.legacyBucketReader`) on the bucket grants it.
+`backend bootstrap`, `backend migrate`, and `backend delete` also read the bucket's metadata, which needs `storage.buckets.get`. Object roles do not include it. The **Storage Legacy Bucket Reader** role (`roles/storage.legacyBucketReader`) on the bucket grants it.
+
+<Before version="v1.3.0">
+
+Without it, Terragrunt cannot tell the bucket exists, so bootstrap offers to create it and `migrate` and `delete` refuse to run without `--force`.
+
+</Before>
+
+<Since version="v1.3.0">
+
+Without it, these commands stop with Google's permission error.
+
+</Since>
 
 Creating the bucket needs `storage.buckets.create` on the project, and applying `gcs_bucket_labels` needs `storage.buckets.update`. The **Storage Admin** role (`roles/storage.admin`) on the project covers both. If the identity must not create buckets, create the bucket in advance and set `skip_bucket_creation` in the `remote_state` config.
