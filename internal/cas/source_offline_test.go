@@ -41,7 +41,7 @@ func TestFetchSource_OfflineWithoutResolver(t *testing.T) {
 			var fetchCalls atomic.Int32
 
 			if tc.warmStore {
-				online, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath), cas.WithProbeCache())
+				online, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath))
 				require.NoError(t, err)
 
 				dst := filepath.Join(t.TempDir(), "online")
