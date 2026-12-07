@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 
 	"errors"
@@ -183,7 +184,8 @@ func dependencyBoundary(
 }
 
 // worktreeDependentRoot returns the directory of the Git worktree of c that the search for its dependents covers:
-// the dependent boundary of graphExpr there, or the whole worktree without one. It is empty when the boundary is
+// the dependent boundary of graphExpr there, or the whole worktree without one. A removed component is searched for
+// in the "to" worktree. It is empty when the boundary is
 // not a directory at the ref of c.
 func worktreeDependentRoot(
 	l log.Logger,
@@ -197,12 +199,40 @@ func worktreeDependentRoot(
 		root = c.DiscoveryContext().WorkingDir
 	}
 
+	root = d.toWorktreeOf(root, c.DiscoveryContext().WorkingDir)
+
 	if _, ok, err := WorktreeWalkRoot(fsys, root, ""); err != nil || !ok {
 		l.Debugf("Boundary %s is not a directory at %s; no dependents of %s there", root, c.DiscoveryContext().Ref, c.Path())
 		return "", err
 	}
 
 	return root, nil
+}
+
+// toWorktreeOf returns path moved from the "from" worktree at worktreeRoot into the "to" worktree of the same pair,
+// and path unchanged when worktreeRoot is not the "from" worktree of any pair.
+//
+// The dependents of a component the range removed are searched for at the "to" reference: at the "from" reference
+// they have the configuration the range replaced, which can still depend on it.
+func (d *Discovery) toWorktreeOf(path, worktreeRoot string) string {
+	if d.worktrees == nil {
+		return path
+	}
+
+	for _, pair := range d.worktrees.WorktreePairs {
+		if pair.FromWorktree.Path != worktreeRoot || pair.ToWorktree.Path == "" {
+			continue
+		}
+
+		rel, err := filepath.Rel(pair.FromWorktree.Path, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			return path
+		}
+
+		return filepath.Join(pair.ToWorktree.Path, rel)
+	}
+
+	return path
 }
 
 // resolveDependency resolves a dependency path to a component.
