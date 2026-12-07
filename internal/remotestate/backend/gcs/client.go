@@ -255,7 +255,9 @@ func (client *Client) WaitUntilGCSBucketExists(
 	l.Debugf("Waiting for bucket %s to be created", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if client.isGCSBucketVisible(ctx, l, bucketName) {
+		if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil {
+			return util.FatalError{Underlying: err}
+		} else if exists {
 			l.Debugf("GCS bucket %s created.", bucketName)
 			return nil
 		}
@@ -295,15 +297,6 @@ func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string)
 	}
 
 	return true, nil
-}
-
-func (client *Client) isGCSBucketVisible(ctx context.Context, l log.Logger, bucketName string) bool {
-	exists, err := client.DoesGCSBucketExist(ctx, bucketName)
-	if err != nil {
-		l.Debugf("Treating GCS bucket %s as not visible: %v", bucketName, err)
-	}
-
-	return exists
 }
 
 // DeleteGCSBucketIfNecessary deletes the given GCS bucket with all its objects if it exists.
@@ -359,7 +352,9 @@ func (client *Client) WaitUntilGCSBucketDeleted(
 	l.Debugf("Waiting for bucket %s to be deleted", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if !client.isGCSBucketVisible(ctx, l, bucketName) {
+		if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil {
+			return util.FatalError{Underlying: err}
+		} else if !exists {
 			l.Debugf("GCS bucket %s deleted.", bucketName)
 			return nil
 		} else if retries < maxRetriesWaitingForGcsBucket-1 {

@@ -20,6 +20,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/googleapi"
 )
 
 const (
@@ -27,6 +28,7 @@ const (
 	bucketsPath         = "/storage/v1/b"
 	objectsPathSuffix   = "/o"
 	createBucketRequest = http.MethodPost + " " + bucketsPath
+	deleteBucketRequest = http.MethodDelete + " " + bucketsPath + "/" + checkedBucket
 )
 
 var errCredentialsRefused = errors.New("credentials: status code 400: token exchange refused")
@@ -125,7 +127,6 @@ func TestDoesGCSBucketExist(t *testing.T) {
 	}{
 		{name: "bucket exists", fake: &fakeGCS{buckets: []string{checkedBucket}}, wantExists: true},
 		{name: "bucket reported missing", fake: &fakeGCS{}},
-		{name: "access denied", fake: &fakeGCS{denied: true}, wantErr: true},
 		{name: "credentials refused", fake: &fakeGCS{refusal: errCredentialsRefused}, wantErr: true},
 	}
 
@@ -167,6 +168,53 @@ func TestBootstrapCreatesMissingBucket(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestBootstrapReportsFailedCheckAfterCreate checks that bootstrap returns the error from a bucket check that fails
+// after the bucket was created, and does not send the create request again.
+func TestBootstrapReportsFailedCheckAfterCreate(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeGCS{readsDeniedAfterChange: true}
+
+	err := gcsbackend.NewBackend().Bootstrap(
+		t.Context(),
+		logger.CreateLogger(),
+		gcsVenv(fake),
+		checkedBucketConfig(nil),
+		&backend.Options{NonInteractive: true},
+	)
+
+	assert.Equal(t, []string{createBucketRequest}, fake.changes())
+	requireForbidden(t, err)
+}
+
+// TestDeleteBucketReportsFailedCheckAfterDelete checks that deleting the bucket returns the error from a bucket check
+// that fails after the bucket was deleted, and does not send the delete request again.
+func TestDeleteBucketReportsFailedCheckAfterDelete(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeGCS{buckets: []string{checkedBucket}, readsDeniedAfterChange: true}
+
+	err := gcsbackend.NewBackend().DeleteBucket(
+		t.Context(),
+		logger.CreateLogger(),
+		gcsVenv(fake),
+		checkedBucketConfig(nil),
+		&backend.Options{NonInteractive: true},
+	)
+
+	assert.Equal(t, []string{deleteBucketRequest}, fake.changes())
+	requireForbidden(t, err)
+}
+
+func requireForbidden(t *testing.T, err error) {
+	t.Helper()
+
+	var denied *googleapi.Error
+
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, http.StatusForbidden, denied.Code)
+}
+
 // gcsVenv returns a Venv that sends every request to fake. The access token keeps the client from looking up real
 // credentials.
 func gcsVenv(fake *fakeGCS) *venv.Venv {
@@ -196,8 +244,8 @@ type fakeGCS struct {
 	buckets []string
 	log     []string
 	mu      sync.Mutex
-	// denied makes GCS answer every request with 403.
-	denied bool
+	// readsDeniedAfterChange makes GCS answer 403 to every read once a request has created or deleted a bucket.
+	readsDeniedAfterChange bool
 }
 
 // changes returns the requests that were not reads, in the order they arrived, as "METHOD path".
@@ -224,15 +272,22 @@ func (fake *fakeGCS) handle(_ context.Context, req *http.Request) (*http.Respons
 }
 
 func (fake *fakeGCS) answer(req *http.Request) (*http.Response, error) {
-	if fake.denied {
-		return gcsError(http.StatusForbidden), nil
-	}
-
 	if req.Method == http.MethodPost && req.URL.Path == bucketsPath {
 		return fake.createBucket(req)
 	}
 
+	if req.Method == http.MethodDelete {
+		return fake.deleteBucket(req), nil
+	}
+
 	return fake.readBucket(req), nil
+}
+
+func (fake *fakeGCS) deleteBucket(req *http.Request) *http.Response {
+	bucket := strings.TrimPrefix(req.URL.Path, bucketsPath+"/")
+	fake.buckets = slices.DeleteFunc(fake.buckets, func(held string) bool { return held == bucket })
+
+	return gcsJSON(http.StatusNoContent, "")
 }
 
 func (fake *fakeGCS) createBucket(req *http.Request) (*http.Response, error) {
@@ -244,12 +299,20 @@ func (fake *fakeGCS) createBucket(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 
+	if slices.Contains(fake.buckets, bucket.Name) {
+		return gcsError(http.StatusConflict), nil
+	}
+
 	fake.buckets = append(fake.buckets, bucket.Name)
 
 	return gcsJSON(http.StatusOK, bucketJSON(bucket.Name)), nil
 }
 
 func (fake *fakeGCS) readBucket(req *http.Request) *http.Response {
+	if fake.readsDeniedAfterChange && len(fake.log) > 0 {
+		return gcsError(http.StatusForbidden)
+	}
+
 	bucketPath := strings.TrimPrefix(req.URL.Path, bucketsPath+"/")
 
 	bucket, listsObjects := strings.CutSuffix(bucketPath, objectsPathSuffix)
