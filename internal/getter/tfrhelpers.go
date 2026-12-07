@@ -657,7 +657,20 @@ func (auth RegistryAuth) configuredModulesService(domain string) (string, error)
 		}
 
 		if modulesPath := host.Services[modulesServiceID]; modulesPath != "" {
-			return modulesPath, nil
+			// Resolve against the discovery URL, as OpenTofu and Terraform do, so a
+			// host-relative ("/v1/modules/") or scheme-relative ("//host/v1/modules/")
+			// value is not later glued onto the registry host as a path.
+			ref, err := url.Parse(modulesPath)
+			if err != nil {
+				return "", fmt.Errorf(
+					"invalid %s URL %q in CLI config host block %q: %w",
+					modulesServiceID, modulesPath, host.Name, err,
+				)
+			}
+
+			discoveryURL := &url.URL{Scheme: SchemeHTTPS, Host: domain, Path: serviceDiscoveryPath}
+
+			return discoveryURL.ResolveReference(ref).String(), nil
 		}
 	}
 

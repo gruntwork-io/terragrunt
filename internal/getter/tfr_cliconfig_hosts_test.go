@@ -123,3 +123,56 @@ host "` + server.Listener.Addr().String() + `" {
 	assert.Equal(t, "/v1/modules/", basePath)
 	assert.Equal(t, int64(1), discoveryHits.Load())
 }
+
+// TestGetModuleRegistryURLBasePathResolvesRelativeCLIConfigHostServices pins that a
+// host-relative or scheme-relative modules.v1 value is resolved against the
+// discovery URL, so a scheme-relative value routes to its own host.
+func TestGetModuleRegistryURLBasePathResolvesRelativeCLIConfigHostServices(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		expected func(host string) string
+		name     string
+		modules  string
+	}{
+		{
+			name:     "scheme-relative",
+			modules:  "//private.example.com/v1/modules/",
+			expected: func(string) string { return "https://private.example.com/v1/modules/" },
+		},
+		{
+			name:     "host-relative",
+			modules:  "/custom/v1/modules/",
+			expected: func(host string) string { return "https://" + host + "/custom/v1/modules/" },
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server, auth, discoveryHits := newCLIConfigHostsFixture(t, func(server *httptest.Server) string {
+				return `
+host "` + server.Listener.Addr().String() + `" {
+  services = {
+    "modules.v1" = "` + tc.modules + `"
+  }
+}
+`
+			})
+
+			host := server.Listener.Addr().String()
+
+			basePath, err := getter.GetModuleRegistryURLBasePath(
+				t.Context(), logger.CreateLogger(), server.Client(), auth, host,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected(host), basePath)
+			assert.Zero(t, discoveryHits.Load())
+
+			moduleURL, err := getter.BuildRequestURL(host, basePath, "acme/vpc/aws", "1.0.0")
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected(host)+"acme/vpc/aws/1.0.0/download", moduleURL.String())
+		})
+	}
+}
