@@ -3,12 +3,12 @@ package delete
 
 import (
 	"context"
-	"fmt"
-
 	"errors"
+	"fmt"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/discoverysetup"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
+	"github.com/gruntwork-io/terragrunt/internal/remotestate"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -44,6 +44,21 @@ func runDelete(
 		return err
 	}
 
+	return deleteRemoteState(ctx, l, v, opts, remoteState)
+}
+
+type remoteStateDeleter interface {
+	IsVersionControlEnabled(ctx context.Context, l log.Logger, v *venv.Venv, opts *remotestate.Options) (bool, error)
+	Delete(ctx context.Context, l log.Logger, v *venv.Venv, opts *remotestate.Options) error
+}
+
+func deleteRemoteState(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	opts *options.TerragruntOptions,
+	remoteState remoteStateDeleter,
+) error {
 	if !opts.ForceBackendDelete {
 		enabled, err := remoteState.IsVersionControlEnabled(
 			ctx,
@@ -51,7 +66,14 @@ func runDelete(
 			v,
 			configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, opts),
 		)
-		if err != nil && !errors.As(err, new(backend.BucketDoesNotExistError)) {
+		if err != nil {
+			var bucketDoesNotExistErr *backend.BucketDoesNotExistError
+			if errors.As(err, &bucketDoesNotExistErr) {
+				l.Warnf("%s, nothing to delete", bucketDoesNotExistErr)
+
+				return nil
+			}
+
 			return err
 		}
 
