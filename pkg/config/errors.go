@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
 	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 )
@@ -1013,22 +1012,6 @@ func (err BlockNestingExceededError) Error() string {
 		"%s nests blocks more than %d levels deep. Flatten the nested blocks.",
 		err.ConfigPath,
 		err.Limit,
-	)
-}
-
-// ValuesBlockRequiresExperimentError reports a values block declared without the values-block experiment.
-type ValuesBlockRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err ValuesBlockRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"%s declares a values block, which needs the %s experiment. "+
-			"Enable it with --experiment %s or TG_EXPERIMENT=%s, or remove the block.",
-		err.ConfigPath,
-		experiment.ValuesBlock,
-		experiment.ValuesBlock,
-		experiment.ValuesBlock,
 	)
 }
 

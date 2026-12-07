@@ -1,0 +1,39 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+import { Aside } from '@astrojs/starlight/components'
+
+#### Declare the values a unit or stack accepts with the `values` block
+
+The [`values`](/reference/hcl/blocks/values) block declares the values a unit or stack reads as `values.<name>`, each with an optional type, default, description, `nullable` setting, and `validation` blocks. `values.<name>` returns the declared type, with the default applied when nothing sets the value.
+
+```hcl
+# catalog/units/app/terragrunt.hcl
+values {
+  value "name" {
+    type = string
+  }
+
+  value "tags" {
+    type    = map(string)
+    default = {}
+  }
+}
+
+inputs = {
+  name = values.name
+  tags = values.tags
+}
+```
+
+`terragrunt stack generate` checks the `values` of each `unit` and `stack` block against the block of the component it generates, and fails on a key the component doesn't declare, a value of the wrong type, or a required value that nothing sets. Terragrunt checks `terragrunt.values.hcl` by the same rules when it reads the unit or stack, and `terragrunt hcl validate` reports each `values.<name>` read that the block doesn't declare.
+
+When a generated unit or stack has no `values` block and reads a value inside `try()`, `stack generate` now shows the `values-block` tip, once per run. Suppress it with `--no-tip values-block`.
+
+<Aside type="caution">
+  Adding a `values` block to a catalog unit or stack is a breaking change for its callers. `stack generate` rejects any key a caller passes that the block doesn't declare, and a required value that a caller doesn't set.
+</Aside>
+
+Previously gated behind the `values-block` experiment, the `values` block no longer requires `--experiment values-block`.

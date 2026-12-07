@@ -1,7 +1,6 @@
 package config_test
 
 import (
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -19,14 +17,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
-)
-
-// valuesExperiment is whether a test parses with the values-block experiment on.
-type valuesExperiment int
-
-const (
-	valuesExperimentOff valuesExperiment = iota
-	valuesExperimentOn
 )
 
 const unitValuesBlock = `
@@ -71,7 +61,7 @@ inputs = {
 		"unit/terragrunt.values.hcl": `instance_count = "2"`,
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 	require.NoError(t, err)
@@ -80,33 +70,6 @@ inputs = {
 	assert.Equal(t, map[string]any{}, cfg.Inputs["tags"])
 	assert.Equal(t, json.Number("3"), cfg.Inputs["size"])
 	assert.Equal(t, "app", cfg.Inputs["name"])
-}
-
-func TestParseConfigValuesBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	root := venvtest.Root("/fixture")
-	cfgPath := filepath.Join(root, "unit", config.DefaultTerragruntConfigPath)
-	v := writeValuesFixture(t, root, map[string]string{
-		"unit/terragrunt.hcl":        unitValuesBlock,
-		"unit/terragrunt.values.hcl": `instance_count = 2`,
-	})
-
-	l := logger.CreateLogger()
-
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOff)
-
-	_, err := new(config.Store).ResolveRunConfig(ctx, l, v, pctx, cfgPath)
-
-	var experimentErr config.ValuesBlockRequiresExperimentError
-
-	require.ErrorAs(t, err, &experimentErr)
-	assert.Equal(t, cfgPath, experimentErr.ConfigPath)
-
-	ctx, pctx = newValuesTestContext(t, cfgPath, valuesExperimentOff)
-
-	_, err = new(config.Store).ResolvePartialConfig(ctx, l, v, pctx.WithDecodeList(config.TerragruntFlags), cfgPath)
-	require.ErrorAs(t, err, &experimentErr)
 }
 
 func TestParseConfigValuesBlockWithoutValuesFile(t *testing.T) {
@@ -147,7 +110,7 @@ inputs = {
 			cfgPath := filepath.Join(root, "unit", config.DefaultTerragruntConfigPath)
 			v := writeValuesFixture(t, root, map[string]string{"unit/terragrunt.hcl": tc.config})
 
-			ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+			ctx, pctx := newTestParsingContext(t, cfgPath)
 
 			cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 
@@ -180,7 +143,7 @@ func TestParseConfigValuesBlockReportsAtValuesFile(t *testing.T) {
 		"unit/terragrunt.values.hcl": "instance_count = 2\n\ntag = { team = \"core\" }\n",
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 
@@ -207,7 +170,7 @@ func TestParseConfigValuesBlockHandlesDiagnosticsThroughTheirFile(t *testing.T) 
 
 	handledBy := map[string]string{}
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 	pctx = pctx.WithParserSettings(config.ParserSettings{
 		DiagnosticsHandler: func(file *hcl.File, diags hcl.Diagnostics) (hcl.Diagnostics, error) {
 			for _, diag := range diags {
@@ -235,7 +198,7 @@ func TestReadValuesWithIgnoredDiagnosticsLeavesFailedValuesUnknown(t *testing.T)
 
 	l := logger.CreateLogger()
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 	pctx.Parser.IgnoreDiagnostics = true
 
 	file, err := pctx.NewParser(l, v).ParseFromFile(v.FS, cfgPath)
@@ -287,7 +250,7 @@ include "root" {
 			cfgPath := filepath.Join(root, "unit", config.DefaultTerragruntConfigPath)
 			v := writeValuesFixture(t, root, tc.files)
 
-			ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+			ctx, pctx := newTestParsingContext(t, cfgPath)
 
 			_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 
@@ -299,35 +262,21 @@ include "root" {
 	}
 }
 
-func TestParseConfigWithoutValuesBlockIgnoresExperiment(t *testing.T) {
+func TestParseConfigWithoutValuesBlockReadsValuesUnchecked(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name string
-		exp  valuesExperiment
-	}{
-		{name: "experiment off", exp: valuesExperimentOff},
-		{name: "experiment on", exp: valuesExperimentOn},
-	}
+	root := venvtest.Root("/fixture")
+	cfgPath := filepath.Join(root, "unit", config.DefaultTerragruntConfigPath)
+	v := writeValuesFixture(t, root, map[string]string{
+		"unit/terragrunt.hcl":        `inputs = { tag = values.tag }`,
+		"unit/terragrunt.values.hcl": `tag = "raw"`,
+	})
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
-			root := venvtest.Root("/fixture")
-			cfgPath := filepath.Join(root, "unit", config.DefaultTerragruntConfigPath)
-			v := writeValuesFixture(t, root, map[string]string{
-				"unit/terragrunt.hcl":        `inputs = { tag = values.tag }`,
-				"unit/terragrunt.values.hcl": `tag = "raw"`,
-			})
-
-			ctx, pctx := newValuesTestContext(t, cfgPath, tc.exp)
-
-			cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-			require.NoError(t, err)
-			assert.Equal(t, "raw", cfg.Inputs["tag"])
-		})
-	}
+	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
+	require.NoError(t, err)
+	assert.Equal(t, "raw", cfg.Inputs["tag"])
 }
 
 func TestParseConfigResolvesValuesBlockInJSON(t *testing.T) {
@@ -351,7 +300,7 @@ func TestParseConfigResolvesValuesBlockInJSON(t *testing.T) {
 		"unit/terragrunt.values.hcl": `zones = ["a"]`,
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 	require.NoError(t, err)
@@ -403,7 +352,7 @@ inputs = {
 				"unit/terragrunt.values.hcl": `instance_count = "2"`,
 			})
 
-			ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+			ctx, pctx := newTestParsingContext(t, cfgPath)
 
 			cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 			require.NoError(t, err)
@@ -424,7 +373,7 @@ func TestParseConfigBesideUnitThatFailsToParseReadsValuesFile(t *testing.T) {
 		"unit/terragrunt.values.hcl": `instance_count = "2"`,
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 	require.NoError(t, err)
@@ -462,7 +411,7 @@ unit "app" {
 		"stack/terragrunt.values.hcl": `env = "dev"`,
 	})
 
-	ctx, pctx := newValuesTestContext(t, stackPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, stackPath)
 
 	stackCfg, err := config.ReadStackConfigFile(ctx, logger.CreateLogger(), v, new(config.Store), pctx, stackPath)
 	require.NoError(t, err)
@@ -502,7 +451,7 @@ unit "app" {
 		"stack/common.hcl": `locals { p = "app-${values.env}" }`,
 	})
 
-	ctx, pctx := newValuesTestContext(t, stackPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, stackPath)
 
 	stackCfg, err := config.ReadStackConfigFile(ctx, logger.CreateLogger(), v, new(config.Store), pctx, stackPath)
 	require.NoError(t, err)
@@ -520,7 +469,7 @@ func TestParseConfigResolvesValuesForFilesBesideAJSONUnit(t *testing.T) {
 		"unit/common.hcl":          `inputs = { tag = values.tag }`,
 	})
 
-	ctx, pctx := newValuesTestContext(t, commonPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, commonPath)
 
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, commonPath)
 	require.NoError(t, err)
@@ -580,7 +529,7 @@ include "common" {
 			stackPath := filepath.Join(root, "stack", config.DefaultStackFile)
 			v := writeValuesFixture(t, root, tc.files)
 
-			ctx, pctx := newValuesTestContext(t, stackPath, valuesExperimentOn)
+			ctx, pctx := newTestParsingContext(t, stackPath)
 
 			_, err := config.ReadStackConfigFile(ctx, logger.CreateLogger(), v, new(config.Store), pctx, stackPath)
 
@@ -590,31 +539,6 @@ include "common" {
 			assert.Equal(t, filepath.Join(root, filepath.FromSlash(tc.declarer)), includeErr.ConfigPath)
 		})
 	}
-}
-
-func TestReadStackConfigStringValuesBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	stackPath := filepath.Join(t.TempDir(), config.DefaultStackFile)
-	ctx, pctx := newValuesTestContext(t, stackPath, valuesExperimentOff)
-
-	l := logger.CreateLogger()
-
-	_, err := config.ReadStackConfigString(ctx, l, venvtest.NewWithOSFS(), new(config.Store), pctx, stackPath, `
-values {
-  value "env" {}
-}
-
-unit "app" {
-  source = "../units/app"
-  path   = "app"
-}
-`)
-
-	var experimentErr config.ValuesBlockRequiresExperimentError
-
-	require.ErrorAs(t, err, &experimentErr)
-	assert.Equal(t, stackPath, experimentErr.ConfigPath)
 }
 
 func TestReadTerragruntConfigOfStackResolvesValuesBlock(t *testing.T) {
@@ -650,28 +574,11 @@ inputs = {
 `,
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 	require.NoError(t, err)
 	assert.Equal(t, "dev", cfg.Inputs["env"])
-}
-
-// newValuesTestContext returns a parsing context for configPath, with the values-block experiment on when exp says so.
-func newValuesTestContext(
-	t *testing.T,
-	configPath string,
-	exp valuesExperiment,
-) (context.Context, *config.ParsingContext) {
-	t.Helper()
-
-	ctx, pctx := newTestParsingContext(t, configPath)
-
-	if exp == valuesExperimentOn {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.ValuesBlock))
-	}
-
-	return ctx, pctx
 }
 
 // writeValuesFixture returns an in-memory venv holding files, keyed by slash-separated paths under root.
@@ -741,11 +648,10 @@ inputs = {
 `
 
 	testCases := []struct {
-		files         map[string]string
-		inputs        map[string]any
-		name          string
-		cfgName       string
-		experimentOff bool
+		files   map[string]string
+		inputs  map[string]any
+		name    string
+		cfgName string
 	}{
 		{
 			name: "defaults and conversion",
@@ -846,14 +752,6 @@ inputs = {
 }
 `,
 				"unit/terragrunt.values.hcl": `region = "us-east-1"`,
-			},
-		},
-		{
-			name:          "experiment off",
-			experimentOff: true,
-			files: map[string]string{
-				"unit/terragrunt.hcl":        unitConfig,
-				"unit/terragrunt.values.hcl": `instance_count = 2`,
 			},
 		},
 		{
@@ -995,12 +893,6 @@ inputs = {
 				configure: func(pctx *config.ParsingContext) {
 					pctx.SkipOutput = true
 					pctx.OriginalTofuCommand = "plan"
-
-					if tc.experimentOff {
-						return
-					}
-
-					require.NoError(t, pctx.Experiments.EnableExperiment(experiment.ValuesBlock))
 				},
 			})
 

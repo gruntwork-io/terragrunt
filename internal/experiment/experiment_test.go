@@ -420,17 +420,14 @@ func TestOutputsBlockIsCompleted(t *testing.T) {
 	assert.True(t, got.Evaluate(), "outputs-block must be enabled by default")
 }
 
-func TestValuesBlockIsOngoing(t *testing.T) {
+func TestValuesBlockIsCompleted(t *testing.T) {
 	t.Parallel()
 
 	exps := experiment.NewExperiments()
 	got := exps.Find(experiment.ValuesBlock)
 	require.NotNil(t, got, "values-block experiment must be registered in NewExperiments()")
-	assert.Equal(t, experiment.StatusOngoing, got.Status, "values-block must be ongoing")
-	assert.False(t, got.Evaluate(), "values-block must be disabled by default")
-
-	require.NoError(t, exps.EnableExperiment(experiment.ValuesBlock))
-	assert.True(t, got.Evaluate(), "values-block must be enabled once explicitly requested")
+	assert.Equal(t, experiment.StatusCompleted, got.Status, "values-block must be completed")
+	assert.True(t, got.Evaluate(), "values-block must be enabled by default")
 }
 
 func TestPathVariableIsCompleted(t *testing.T) {

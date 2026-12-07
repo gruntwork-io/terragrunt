@@ -14,7 +14,6 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -1452,7 +1451,6 @@ func resolveFixture(
 
 	v := venv.MemVenv().WithFS(fixtures.newFS(t)).WithHandler(new(tofuStub).handler())
 	ctx, pctx := newTestUnitParsingContext(t, cfgPath)
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.ValuesBlock))
 
 	return s.ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 }

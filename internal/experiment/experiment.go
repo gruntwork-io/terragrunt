@@ -160,8 +160,8 @@ const (
 	// --auth-provider-cmd response, which lets Terragrunt reuse the response for
 	// every unit whose directory matches its globs. It is enabled by default.
 	AuthProviderCache = "auth-provider-cache"
-	// ValuesBlock gates the values block, which declares the values a unit or stack accepts, each with an optional type,
-	// default, description, and nullable setting.
+	// ValuesBlock names the now-stable values block, which declares the values a unit or stack accepts, each with an
+	// optional type, default, description, and nullable setting. It is available without enabling the experiment.
 	ValuesBlock = "values-block"
 	// PathVariable names the now-stable `path` variable, which exposes the paths of a unit and of a stack by name. It
 	// is available without enabling the experiment.
@@ -340,7 +340,8 @@ func NewExperiments() Experiments {
 			Status: StatusCompleted,
 		},
 		{
-			Name: ValuesBlock,
+			Name:   ValuesBlock,
+			Status: StatusCompleted,
 		},
 		{
 			Name:   PathVariable,

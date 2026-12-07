@@ -54,7 +54,6 @@ type valuesGeneration struct {
 	files              map[string]string
 	sourceMap          map[string]string
 	diagnosticsHandler func(*hcl.File, hcl.Diagnostics) (hcl.Diagnostics, error)
-	experiment         valuesExperiment
 }
 
 func TestGenerateStackFileRejectsUndeclaredValue(t *testing.T) {
@@ -73,7 +72,6 @@ func TestGenerateStackFileRejectsUndeclaredValue(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -104,7 +102,6 @@ func TestGenerateStackFileReportsValuesErrorAtInclude(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -138,7 +135,6 @@ func TestGenerateStackFileReportsValuesErrorAtStackAutoinclude(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -180,7 +176,6 @@ unit "app" {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -204,7 +199,6 @@ unit "app" {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -227,10 +221,33 @@ func TestGenerateStackFileChecksValuesOverAGeneratedValuesFile(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	assert.Equal(t, `Missing required value "instance_count" for unit "app"`, singleDiagnostic(t, err).Summary)
+}
+
+func TestGenerateStackFileWritesValuesOfStackWhoseConfigDoesNotParse(t *testing.T) {
+	t.Parallel()
+
+	v, err := valuesGeneration{
+		files: map[string]string{
+			"catalog/stacks/broken/terragrunt.stack.hcl": "unit \"app\" {\n",
+			"live/terragrunt.stack.hcl": `stack "broken" {
+  source = "../catalog/stacks/broken"
+  path   = "broken"
+
+  values = {
+    tag = "core"
+  }
+}
+`,
+		},
+	}.run(t)
+	require.NoError(t, err)
+
+	written, err := vfs.ReadFile(v.FS, generatedValuesFile("broken"))
+	require.NoError(t, err)
+	assert.Contains(t, string(written), `tag = "core"`)
 }
 
 func TestGenerateStackFileReportsValueBlockOutsideValuesBlock(t *testing.T) {
@@ -250,7 +267,6 @@ func TestGenerateStackFileReportsValueBlockOutsideValuesBlock(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	assert.Equal(t, "Value block outside a values block", singleDiagnostic(t, err).Summary)
@@ -276,7 +292,6 @@ func TestGenerateStackFileNamesExpandedInstance(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -299,7 +314,6 @@ func TestGenerateStackFileReportsMistypedValueAtExpression(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -323,7 +337,6 @@ func TestGenerateStackFileWritesSuppliedValuesUnresolved(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 	require.NoError(t, err)
 
@@ -369,7 +382,6 @@ unit "app" {
 
 			return nil, nil
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 	require.NoError(t, err)
 
@@ -388,7 +400,6 @@ func TestGenerateStackFileLeavesShippedValuesFileToTheUnit(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 	require.NoError(t, err)
 
@@ -412,7 +423,6 @@ func TestGenerateStackFileChecksNestedStackValues(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	var diags hcl.Diagnostics
@@ -441,7 +451,6 @@ func TestGenerateStackFileChecksJSONUnitValues(t *testing.T) {
 }
 `,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -467,36 +476,11 @@ func TestGenerateStackFileRedactsSourceInValuesError(t *testing.T) {
 		sourceMap: map[string]string{
 			"git::https://fake-user:fake-token@example.com/org/catalog.git": filepath.Join(valuesGenerateRoot, "catalog"),
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
 	assert.Contains(t, diag.Detail, "example.com/org/catalog.git//units/app?ref=v1.0.0")
 	assert.NotContains(t, diag.Detail, "fake-token")
-}
-
-func TestGenerateStackFileWithoutExperimentWritesValuesUnchecked(t *testing.T) {
-	t.Parallel()
-
-	v, err := valuesGeneration{
-		files: map[string]string{
-			"live/terragrunt.stack.hcl": `unit "app" {
-  source = "../catalog/units/app"
-  path   = "app"
-
-  values = {
-    tag = "core"
-  }
-}
-`,
-		},
-		experiment: valuesExperimentOff,
-	}.run(t)
-	require.NoError(t, err)
-
-	written, err := vfs.ReadFile(v.FS, generatedValuesFile("app"))
-	require.NoError(t, err)
-	assert.Contains(t, string(written), `tag = "core"`)
 }
 
 func TestGenerateStackFileReportsEachUnitValuesErrorOnceWithRacing(t *testing.T) {
@@ -531,7 +515,6 @@ unit "app_%d" {
 
 			return diags, nil
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 	require.Error(t, err)
 
@@ -558,47 +541,35 @@ func TestGenerateStackFileReportsTryDefaults(t *testing.T) {
 `
 
 	testCases := []struct {
-		name       string
-		inputs     string
-		want       []config.TryDefault
-		experiment valuesExperiment
+		name   string
+		inputs string
+		want   []config.TryDefault
 	}{
 		{
-			name:       "try in a config without a values block",
-			inputs:     `inputs = { tags = try(values.tags, {}) }`,
-			experiment: valuesExperimentOn,
-			want:       []config.TryDefault{{Kind: "unit", Source: "../catalog/units/plain", Name: "tags"}},
+			name:   "try in a config without a values block",
+			inputs: `inputs = { tags = try(values.tags, {}) }`,
+			want:   []config.TryDefault{{Kind: "unit", Source: "../catalog/units/plain", Name: "tags"}},
 		},
 		{
-			name:       "experiment off",
-			inputs:     `inputs = { tags = try(values.tags, {}) }`,
-			experiment: valuesExperimentOff,
+			name:   "try inside a for expression",
+			inputs: `inputs = { tags = [for k, v in try(values.tags, {}) : k] }`,
+			want:   []config.TryDefault{{Kind: "unit", Source: "../catalog/units/plain", Name: "tags"}},
 		},
 		{
-			name:       "try inside a for expression",
-			inputs:     `inputs = { tags = [for k, v in try(values.tags, {}) : k] }`,
-			experiment: valuesExperimentOn,
-			want:       []config.TryDefault{{Kind: "unit", Source: "../catalog/units/plain", Name: "tags"}},
+			name:   "for expression without try",
+			inputs: `inputs = { tags = [for k, v in values.tags : upper(v)] }`,
 		},
 		{
-			name:       "for expression without try",
-			inputs:     `inputs = { tags = [for k, v in values.tags : upper(v)] }`,
-			experiment: valuesExperimentOn,
+			name:   "can",
+			inputs: `inputs = { tagged = can(values.tags) }`,
 		},
 		{
-			name:       "can",
-			inputs:     `inputs = { tagged = can(values.tags) }`,
-			experiment: valuesExperimentOn,
+			name:   "last argument of try",
+			inputs: `inputs = { tags = try(local.missing, values.tags) }`,
 		},
 		{
-			name:       "last argument of try",
-			inputs:     `inputs = { tags = try(local.missing, values.tags) }`,
-			experiment: valuesExperimentOn,
-		},
-		{
-			name:       "config with a values block",
-			inputs:     "values {\n  value \"tags\" {}\n}\n\ninputs = { tags = try(values.tags, {}) }",
-			experiment: valuesExperimentOn,
+			name:   "config with a values block",
+			inputs: "values {\n  value \"tags\" {}\n}\n\ninputs = { tags = try(values.tags, {}) }",
 		},
 	}
 
@@ -612,7 +583,6 @@ func TestGenerateStackFileReportsTryDefaults(t *testing.T) {
 					"catalog/units/plain/main.tf":        "",
 					"live/terragrunt.stack.hcl":          stack,
 				},
-				experiment: tc.experiment,
 			}.tryDefaults(t)
 
 			assert.Equal(t, tc.want, reads)
@@ -658,7 +628,7 @@ func (g valuesGeneration) generate(t *testing.T, reportTryDefault func(config.Tr
 
 	v := writeValuesFixture(t, valuesGenerateRoot, files)
 
-	ctx, pctx := newValuesTestContext(t, valuesStackPath, g.experiment)
+	ctx, pctx := newTestParsingContext(t, valuesStackPath)
 	pctx.TerragruntStackConfigPath = valuesStackPath
 	pctx.NoCAS = true
 

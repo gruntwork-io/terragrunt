@@ -21,7 +21,7 @@ func TestValuesBlockStackGenerateFillsDefaults(t *testing.T) {
 
 	stackPath := filepath.Join(copyValuesBlockFixture(t), "live", "valid")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --experiment values-block --working-dir "+stackPath)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackPath)
 
 	inputs := renderValuesBlockInputs(t, filepath.Join(stackPath, ".terragrunt-stack", "app"))
 	assert.Equal(t, map[string]any{
@@ -42,11 +42,11 @@ func TestValuesBlockStackGenerateNestedStackDefaults(t *testing.T) {
 
 	stackPath := filepath.Join(fixturePath, "live", "nested")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --experiment values-block --working-dir "+stackPath)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackPath)
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt list --no-color --experiment values-block --working-dir "+stackPath,
+		"terragrunt list --no-color --working-dir "+stackPath,
 	)
 	require.NoError(t, err)
 
@@ -74,7 +74,7 @@ func renderValuesBlockInputs(t *testing.T, unitPath string) map[string]any {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt render --json --experiment values-block --working-dir "+unitPath,
+		"terragrunt render --json --working-dir "+unitPath,
 	)
 	require.NoError(t, err)
 

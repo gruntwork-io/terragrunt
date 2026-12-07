@@ -265,6 +265,7 @@ func GenerateStackFile(
 		strictControls:   pctx.StrictControls,
 		experiments:      pctx.Experiments,
 		parserOpts:       pctx.ParserOptions(l, v),
+		quietParserOpts:  pctx.WithDiagnosticsDiscarded().ParserOptions(l, v),
 		diagsMu:          new(sync.Mutex),
 		reportTryDefault: reportTryDefault,
 		// One getter per stack, so every component shares its credential resolution.
@@ -557,6 +558,7 @@ type generateOpts struct {
 	strictControls   strict.Controls
 	experiments      experiment.Experiments
 	parserOpts       []hclparse.Option
+	quietParserOpts  []hclparse.Option
 	rootWorkingDir   string
 	stackConfigPath  string
 	sourceFile       string
@@ -907,7 +909,7 @@ func generateComponent(
 		return err
 	}
 
-	if err := checkSuppliedValues(v, opts, cmp, dest); err != nil {
+	if err := checkSuppliedValues(l, v, opts, cmp, dest); err != nil {
 		return err
 	}
 
@@ -924,13 +926,9 @@ func generateComponent(
 // Reports a diagnostic, through the file whose block sets the values, for each key the block does not declare, each
 // value that does not convert to its type, and each required value cmp does not set.
 //
-// Reads nothing when the values are not yet known, or when cmp sets no values and its source ships a
-// terragrunt.values.hcl.
-func checkSuppliedValues(v *venv.Venv, opts *generateOpts, cmp *componentToGenerate, dest string) error {
-	if !opts.experiments.Evaluate(experiment.ValuesBlock) {
-		return nil
-	}
-
+// Reads nothing when the values are not yet known, when cmp sets no values and its source ships a
+// terragrunt.values.hcl, or when the generated config does not parse.
+func checkSuppliedValues(l log.Logger, v *venv.Venv, opts *generateOpts, cmp *componentToGenerate, dest string) error {
 	unset := cmp.values == nil || cmp.values.IsNull()
 
 	if !unset && !cmp.values.IsWhollyKnown() {
@@ -944,9 +942,9 @@ func checkSuppliedValues(v *venv.Venv, opts *generateOpts, cmp *componentToGener
 		}
 	}
 
-	file, err := generatedConfig(v, opts, cmp, dest)
-	if err != nil || file == nil {
-		return err
+	file := generatedConfig(l, v, opts, cmp, dest)
+	if file == nil {
+		return nil
 	}
 
 	decls, diags := valuesblock.Decode(file.Body)
@@ -989,22 +987,35 @@ func shipsValuesFile(fsys vfs.FS, dest string) (bool, error) {
 	return !bytes.HasPrefix(content, []byte(generatedValuesHeader)), nil
 }
 
-// generatedConfig parses the config generated to dest, one parse at a time across the generation, or returns nil when
-// dest has no config.
-func generatedConfig(v *venv.Venv, opts *generateOpts, cmp *componentToGenerate, dest string) (*hclparse.File, error) {
+// generatedConfig parses the config generated to dest, one parse at a time across the generation. It returns nil when
+// dest has no config, or has one that does not parse, which declares nothing.
+func generatedConfig(
+	l log.Logger,
+	v *venv.Venv,
+	opts *generateOpts,
+	cmp *componentToGenerate,
+	dest string,
+) *hclparse.File {
 	target := filepath.Join(dest, DefaultStackFile)
 	if cmp.kind == unitKind {
 		target = GetDefaultConfigPath(v.FS, dest)
 	}
 
 	if !vfs.IsFile(v.FS, target) {
-		return nil, nil
+		return nil
 	}
 
 	opts.diagsMu.Lock()
 	defer opts.diagsMu.Unlock()
 
-	return hclparse.NewParser(opts.parserOpts...).ParseFromFile(v.FS, target)
+	file, err := hclparse.NewParser(opts.quietParserOpts...).ParseFromFile(v.FS, target)
+	if err != nil {
+		l.Debugf("Not checking the values of %s %s, whose config does not parse: %v", cmp.valuesKind(), cmp.address, err)
+
+		return nil
+	}
+
+	return file.Rebind(hclparse.NewParser(opts.parserOpts...))
 }
 
 // handleDiagnostics passes diags through the handlers of file, one call at a time across the generation.

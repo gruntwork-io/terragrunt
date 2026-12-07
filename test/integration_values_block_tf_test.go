@@ -18,14 +18,11 @@ func TestTFValuesBlockStackRunPassesResolvedValues(t *testing.T) {
 
 	stackPath := filepath.Join(copyValuesBlockFixture(t), "live", "valid")
 
-	helpers.RunTerragrunt(
-		t,
-		"terragrunt stack run apply --non-interactive --experiment values-block --working-dir "+stackPath,
-	)
+	helpers.RunTerragrunt(t, "terragrunt stack run apply --non-interactive --working-dir "+stackPath)
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt output -json --non-interactive --experiment values-block --working-dir "+
+		"terragrunt output -json --non-interactive --working-dir "+
 			filepath.Join(stackPath, ".terragrunt-stack", "app"),
 	)
 	require.NoError(t, err)

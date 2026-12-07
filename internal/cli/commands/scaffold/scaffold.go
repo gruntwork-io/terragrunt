@@ -324,7 +324,7 @@ func Prepare(
 	if kind, ok := markers.CopyKind(); ok {
 		warnUnusedScaffoldInputs(l, opts, templateURL, kind)
 
-		values, err := component.Values(v.FS, opts.Experiments, kind, tempDir)
+		values, err := component.Values(v.FS, kind, tempDir)
 		if err != nil {
 			return nil, err
 		}
@@ -472,7 +472,7 @@ func (p *Plan) Generate(
 	// as copyable renders, which is every plan Prepare built before units and
 	// stacks could be scaffolded by copying.
 	if p.kind.IsCopyable() {
-		return p.copyComponent(l, v, opts, values)
+		return p.copyComponent(l, v, values)
 	}
 
 	applyUserValues(p.Required, values)
@@ -548,12 +548,11 @@ func (p *Plan) Generate(
 func (p *Plan) copyComponent(
 	l log.Logger,
 	v *venv.Venv,
-	opts *options.TerragruntOptions,
 	values map[string]string,
 ) error {
 	paths := component.Paths{Root: p.sourceDir, Src: p.sourceDir, Dst: p.outputDir}
 
-	result, err := component.Scaffold(v.FS, opts.Experiments, p.kind, paths, values)
+	result, err := component.Scaffold(v.FS, p.kind, paths, values)
 	if err != nil {
 		return err
 	}

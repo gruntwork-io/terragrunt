@@ -722,7 +722,7 @@ func discoverFormCmd(
 ) tea.Cmd {
 	return func() tea.Msg {
 		if c.Kind.IsCopyable() {
-			return discoverValuesFields(v, opts, c)
+			return discoverValuesFields(v, c)
 		}
 
 		return discoverModuleFields(ctx, l, v, s, opts, c)
@@ -765,19 +765,14 @@ func discoverModuleFields(
 // discoverValuesFields reads the values the unit/stack takes and returns a
 // formReadyMsg. component.Values operates on the already cloned local copy,
 // so there's no download.
-func discoverValuesFields(v *venv.Venv, opts *options.TerragruntOptions, c *Component) tea.Msg {
+func discoverValuesFields(v *venv.Venv, c *Component) tea.Msg {
 	if c.Kind.ConfigFile() == "" {
 		return formDiscoveryErrMsg{
 			err: fmt.Errorf("component kind %q has no associated HCL file", c.Kind),
 		}
 	}
 
-	refs, err := component.Values(
-		v.FS,
-		opts.Experiments,
-		c.Kind,
-		filepath.Join(c.Repo.Path(), c.Dir),
-	)
+	refs, err := component.Values(v.FS, c.Kind, filepath.Join(c.Repo.Path(), c.Dir))
 	if err != nil {
 		return formDiscoveryErrMsg{err: err}
 	}

@@ -7,9 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/view/diagnostic"
-	"github.com/gruntwork-io/terragrunt/pkg/config"
 )
 
 const tagsValuesBlock = `values {
@@ -134,10 +132,7 @@ func TestRunValidateValuesReferences(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := runValidate(t, &validateRun{
-				files:       map[string]string{"app/terragrunt.hcl": tc.block + "\n" + tc.inputs},
-				experiments: []string{experiment.ValuesBlock},
-			})
+			result := runValidate(t, &validateRun{files: map[string]string{"app/terragrunt.hcl": tc.block + "\n" + tc.inputs}})
 
 			diag := requireOnlyDiagnosticAt(t, result, "Undeclared value", "app/terragrunt.hcl", tc.line)
 			assert.Equal(t, tc.detail, diag.Detail)
@@ -152,7 +147,6 @@ func TestRunValidateValuesReferenceHighlightsTheTraversal(t *testing.T) {
 		files: map[string]string{
 			"app/terragrunt.hcl": tagsValuesBlock + "\ninputs = {\n  tags = try(values.tgas, {})\n}\n",
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	diag := requireOnlyDiagnosticAt(t, result, "Undeclared value", "app/terragrunt.hcl", 9)
@@ -181,10 +175,7 @@ func TestRunValidateReportsValueBlockOutsideValuesBlock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := runValidate(t, &validateRun{
-				files:       map[string]string{tc.file: tc.src},
-				experiments: []string{experiment.ValuesBlock},
-			})
+			result := runValidate(t, &validateRun{files: map[string]string{tc.file: tc.src}})
 
 			requireOnlyDiagnosticAt(t, result, "Value block outside a values block", tc.file, 1)
 		})
@@ -210,7 +201,6 @@ inputs = {
 }
 `,
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	require.NoError(t, result.err)
@@ -238,7 +228,6 @@ unit "app" {
 `,
 			"app/terragrunt.hcl": "",
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	diag := requireOnlyDiagnosticAt(t, result, "Undeclared value", "live/terragrunt.stack.hcl", 11)
@@ -258,7 +247,6 @@ func TestRunValidateReportsInvalidValuesBlockOnce(t *testing.T) {
 		files: map[string]string{
 			"app/terragrunt.hcl": "values {\n  value \"tags\" {\n    type = text\n  }\n}\n",
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	requireOnlyDiagnosticAt(t, result, "Invalid type specification", "app/terragrunt.hcl", 3)
@@ -291,7 +279,7 @@ func TestRunValidateReportsDuplicateValuesBlockOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := runValidate(t, &validateRun{files: tc.files, experiments: []string{experiment.ValuesBlock}})
+			result := runValidate(t, &validateRun{files: tc.files})
 
 			requireOnlyDiagnosticAt(t, result, "Duplicate values block", tc.file, 3)
 		})
@@ -313,7 +301,6 @@ inputs = {
 }
 `,
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	requireOnlyDiagnosticAt(t, result, "Undeclared value", "app/terragrunt.hcl", 13)
@@ -342,7 +329,6 @@ unit "app" {
 `,
 			"app/terragrunt.hcl": "",
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	require.Error(t, result.err)
@@ -404,26 +390,12 @@ include "root" {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := runValidate(t, &validateRun{files: tc.files, experiments: []string{experiment.ValuesBlock}})
+			result := runValidate(t, &validateRun{files: tc.files})
 
 			require.NoError(t, result.err)
 			assert.Empty(t, result.diags)
 		})
 	}
-}
-
-func TestRunValidateValuesBlockRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	result := runValidate(t, &validateRun{files: map[string]string{
-		"app/terragrunt.hcl": tagsValuesBlock + "\ninputs = {\n  name = try(values.typo, \"\")\n}\n",
-	}})
-
-	var experimentErr config.ValuesBlockRequiresExperimentError
-
-	require.ErrorAs(t, result.err, &experimentErr)
-	assert.Equal(t, filepath.Join(result.root, "app", config.DefaultTerragruntConfigPath), experimentErr.ConfigPath)
-	assert.Empty(t, result.diags)
 }
 
 // TestRunValidateValuesBlockRequiresValuesFile pins that a unit with a required value and no values file beside it
@@ -435,7 +407,6 @@ func TestRunValidateValuesBlockRequiresValuesFile(t *testing.T) {
 		files: map[string]string{
 			"catalog/units/app/terragrunt.hcl": "values {\n  value \"name\" {\n    type = string\n  }\n}\n",
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	requireOnlyDiagnosticAt(t, result, `Missing required value "name"`, "catalog/units/app/terragrunt.hcl", 1)
@@ -482,7 +453,7 @@ func TestRunValidateReportsEveryMissingRequiredValue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			result := runValidate(t, &validateRun{files: tc.files, experiments: []string{experiment.ValuesBlock}})
+			result := runValidate(t, &validateRun{files: tc.files})
 
 			diag := requireOnlyDiagnosticAt(t, result, `Missing required values "dep", "inc"`, tc.file, tc.line)
 			assert.Contains(t, diag.Detail, `"dep" (declared on line `)
@@ -500,7 +471,6 @@ func TestRunValidateValuesFileOfStack(t *testing.T) {
 			"live/terragrunt.stack.hcl":  "values {\n  value \"region\" {\n    default = \"us-east-1\"\n  }\n}\n",
 			"live/terragrunt.values.hcl": "region = \"eu-west-1\"\nregoin = \"eu-west-2\"\n",
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	requireOnlyDiagnosticAt(t, result, `Undeclared value "regoin"`, "live/terragrunt.values.hcl", 2)
@@ -525,7 +495,6 @@ func TestRunValidateReportsInvalidValidationRuleOnce(t *testing.T) {
 }
 `,
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	requireOnlyDiagnosticAt(t, result, "Invalid reference in validation rule", "catalog/units/app/terragrunt.hcl", 6)
@@ -549,7 +518,6 @@ func TestRunValidateReportsFailedValidationAtValuesFile(t *testing.T) {
 `,
 			"app/terragrunt.values.hcl": "region = \"us-east-1\"\n",
 		},
-		experiments: []string{experiment.ValuesBlock},
 	})
 
 	diag := requireOnlyDiagnosticAt(t, result, `Invalid value "region"`, "app/terragrunt.values.hcl", 1)
