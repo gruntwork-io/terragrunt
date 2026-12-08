@@ -70,7 +70,7 @@ func (d *Discovery) discoverInWorktrees(
 			if len(removalFilters) > 0 {
 				fromToG.Go(func() error {
 					components, err := d.discoverInWorktree(
-						fromToCtx, l, v, s, opts, pair.FromWorktree, removalFilters, FromWorktreeKind, boundary,
+						fromToCtx, l, v, s, opts, pair.FromWorktree, removalFilters, FromWorktreeKind, pair.ToWorktree.Path, boundary,
 					)
 					if err != nil {
 						return err
@@ -112,6 +112,7 @@ func (d *Discovery) discoverInWorktrees(
 						pair.ToWorktree,
 						finalToFilters,
 						ToWorktreeKind,
+						"",
 						boundary,
 					)
 					if err != nil {
@@ -164,7 +165,8 @@ func (d *Discovery) discoverInWorktrees(
 	return results, nil
 }
 
-// discoverInWorktree discovers components in a single worktree, narrowed to boundary when set.
+// discoverInWorktree discovers components in a single worktree, narrowed to boundary when set. For a "from" worktree,
+// toWorkingDir is the "to" worktree of its pair, where the components related to a removed one are found.
 func (d *Discovery) discoverInWorktree(
 	ctx context.Context,
 	l log.Logger,
@@ -174,11 +176,13 @@ func (d *Discovery) discoverInWorktree(
 	wt worktrees.Worktree,
 	filters filter.Filters,
 	kind WorktreeKind,
+	toWorkingDir string,
 	boundary string,
 ) (component.Components, error) {
 	discoveryContext := d.discoveryContext.Copy()
 	discoveryContext.Ref = wt.Ref
 	discoveryContext.WorkingDir = wt.Path
+	discoveryContext.ToWorkingDir = toWorkingDir
 	discoveryContext.SuggestOrigin(component.OriginWorktreeDiscovery)
 
 	if discoveryContext.Args != nil {
@@ -261,6 +265,7 @@ func (d *Discovery) deletedReadingComponentsToFilters(
 		fromWorktree,
 		readingFilters,
 		FromWorktreeKind,
+		"",
 		boundary,
 	)
 	if err != nil {
@@ -396,6 +401,7 @@ func (d *Discovery) walkChangedStack(
 	fromDiscoveryContext := d.discoveryContext.Copy()
 	fromDiscoveryContext.WorkingDir = fromStack.Path()
 	fromDiscoveryContext.Ref = fromStack.DiscoveryContext().Ref
+	fromDiscoveryContext.ToWorkingDir = toStack.DiscoveryContext().WorkingDir
 
 	fromDiscoveryContext, err := TranslateDiscoveryContextArgsForWorktree(
 		fromDiscoveryContext,

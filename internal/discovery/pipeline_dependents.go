@@ -229,11 +229,6 @@ func (p *graphTraversal) linkUnitsOf(
 	relocation := newWorktreeRelocation(state.discovery, targets, units, p.relations.declared)
 	discoveryCtx := targets[0].DiscoveryContext()
 
-	if fromRoot := discoveryCtx.WorkingDir; state.discovery.toWorktreeOf(fromRoot, fromRoot) != fromRoot {
-		discoveryCtx = discoveryCtx.Copy()
-		discoveryCtx.WorkingDir = state.discovery.toWorktreeOf(fromRoot, fromRoot)
-	}
-
 	var errs []error
 
 	for _, unit := range units {
@@ -289,7 +284,8 @@ func newWorktreeRelocation(
 
 	targetRoot := targets[i].DiscoveryContext().WorkingDir
 	r.worktreeRoot = d.paths.Resolve(targetRoot)
-	r.walkRoot = d.paths.Resolve(d.toWorktreeOf(targetRoot, targetRoot))
+	walkRoot, _ := atToRef(targets[i].DiscoveryContext(), targetRoot)
+	r.walkRoot = d.paths.Resolve(walkRoot)
 	r.gitRoot = d.paths.Resolve(d.worktreeGitRoot)
 
 	dependentsOf := map[string][]*component.Unit{}
