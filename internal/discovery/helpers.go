@@ -779,6 +779,43 @@ func (d *Discovery) markDeletedDependency(fsys vfs.FS, err error, components com
 	return err
 }
 
+// dependsOnRemoved returns a [DeletedDependencyError] for the first of components that a Git diff did not remove but
+// that depends on one it did. The dependency no longer exists at the reference that component is run at.
+func (d *Discovery) dependsOnRemoved(fsys vfs.FS, components component.Components) error {
+	for _, c := range components {
+		if c.DiscoveryContext() != nil && c.DiscoveryContext().RemovedInRef() {
+			continue
+		}
+
+		for _, dep := range c.Dependencies() {
+			dctx := dep.DiscoveryContext()
+			if dctx == nil || !dctx.RemovedInRef() {
+				continue
+			}
+
+			rel, ok := repoRelPath(fsys, dctx.WorkingDir, dep.Path())
+			if !ok {
+				continue
+			}
+
+			root := d.worktreeRootOf(fsys, c.Path())
+			if root == "" {
+				root = d.worktreeGitRoot
+			}
+
+			return DeletedDependencyError{
+				Err: config.TerragruntConfigNotFoundError{
+					Path: filepath.Join(root, filepath.FromSlash(rel), config.DefaultTerragruntConfigPath),
+				},
+				Path: rel,
+				Ref:  dctx.Ref,
+			}
+		}
+	}
+
+	return nil
+}
+
 // removedComponentRefs maps the repo path of each component removed in a Git diff to the reference it exists at.
 // Worktree discovery plans those components with a destroy command, which is how the runner recognizes them too.
 func removedComponentRefs(fsys vfs.FS, components component.Components) map[string]string {

@@ -1,0 +1,18 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Units related to a deleted unit run with their current configuration
+
+A graph expression on a Git range, such as `...[main...HEAD]` or `[main...HEAD]...`, found the dependents and dependencies of a deleted unit in the worktree for `main`, with the configuration the diff replaced. A unit the diff also edited then ran twice: once from `HEAD`, and once from `main`, where it could still depend on the deleted unit. With `--filter-allow-destroy`, both copies planned against the same state, so applying the saved plans failed with `Saved plan is stale`, or planned to revert the edit. `find` and `list` listed the unit twice.
+
+Terragrunt now finds the units related to a deleted unit in the worktree for `HEAD`, so each runs once, with its configuration at `HEAD`. Only the deleted unit itself runs from `main`, with `-destroy`.
+
+A unit that still has a `dependency` block pointing at the deleted unit now fails the run with the same error as `--filter '...[main...HEAD]... | ./**'`:
+
+```text
+a dependency points at dep, which exists at main but was deleted or moved in the Git diff
+```
+
+`find` and `list` still list such a unit without failing.

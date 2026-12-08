@@ -1285,7 +1285,7 @@ resource "null_resource" "test" {}
 // TestTFDestroyWithOutDirGitFilterDependentsWithRacing is a regression test for
 // https://github.com/gruntwork-io/terragrunt/issues/6319.
 // It verifies that --filter-allow-destroy works correctly when the filter uses
-// the ...[from...to] dependents syntax (not just the plain [from...to] syntax).
+// graph expressions (not just the plain [from...to] syntax).
 func TestTFDestroyWithOutDirGitFilterDependentsWithRacing(t *testing.T) {
 	t.Parallel()
 
@@ -1306,7 +1306,16 @@ func TestTFDestroyWithOutDirGitFilterDependentsWithRacing(t *testing.T) {
 	err = os.MkdirAll(unitDir, 0755)
 	require.NoError(t, err)
 
-	err = os.WriteFile(filepath.Join(unitDir, "terragrunt.hcl"), []byte(`# Unit to destroy`), 0644)
+	// unit-to-destroy depends on unit-a, so that the traversal of the deleted
+	// unit's dependencies gives unit-a a copy of its DiscoveryContext, which
+	// exercises DiscoveryContext.Copy().
+	err = os.WriteFile(filepath.Join(unitDir, "terragrunt.hcl"), []byte(`
+dependency "a" {
+  config_path = "../unit-a"
+  mock_outputs = {}
+  mock_outputs_allowed_terraform_commands = ["plan", "apply", "destroy"]
+}
+`), 0644)
 	require.NoError(t, err)
 
 	err = os.WriteFile(filepath.Join(unitDir, "main.tf"), []byte(pinnedProvidersTF("hashicorp/null")+`
@@ -1314,21 +1323,12 @@ resource "null_resource" "test" {}
 `), 0644)
 	require.NoError(t, err)
 
-	// create unit-a which depends on unit-to-destroy.
-	// This is necessary so that discoverDependentsUpstream finds unit-a as a
-	// dependent and calls processUpstreamCandidate, which exercises the
-	// shallow-copy path in DiscoveryContext.Copy().
+	// create unit-a, which the deleted unit depends on
 	unitADir := filepath.Join(tmpDir, "unit-a")
 	err = os.MkdirAll(unitADir, 0755)
 	require.NoError(t, err)
 
-	err = os.WriteFile(filepath.Join(unitADir, "terragrunt.hcl"), []byte(`
-dependency "b" {
-  config_path = "../unit-to-destroy"
-  mock_outputs = {}
-  mock_outputs_allowed_terraform_commands = ["plan", "apply"]
-}
-`), 0644)
+	err = os.WriteFile(filepath.Join(unitADir, "terragrunt.hcl"), []byte(`# Unit A`), 0644)
 	require.NoError(t, err)
 
 	err = os.WriteFile(filepath.Join(unitADir, "main.tf"), []byte(pinnedProvidersTF("hashicorp/null")+`
@@ -1352,11 +1352,11 @@ resource "null_resource" "unit_a" {}
 	require.NoError(t, runner.Add(t.Context(), "."))
 	require.NoError(t, runner.Commit(t.Context(), "Unit removal"))
 
-	// Use ...[HEAD~1...HEAD] (dependents syntax) instead of plain [HEAD~1...HEAD].
+	// Use ...[HEAD~1...HEAD]... (graph syntax) instead of plain [HEAD~1...HEAD].
 	// The graph expression wrapper must not strip the -destroy flag from the
-	// deleted unit's DiscoveryContext.
+	// deleted unit's DiscoveryContext when it reaches unit-a.
 	cmd = "terragrunt run --all --no-color --experiment-mode --non-interactive --working-dir " + tmpDir +
-		" --out-dir " + outDir + " --filter-allow-destroy --filter '...[HEAD~1...HEAD]' -- plan"
+		" --out-dir " + outDir + " --filter-allow-destroy --filter '...[HEAD~1...HEAD]...' -- plan"
 
 	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 	require.NoError(t, err)
@@ -1381,6 +1381,11 @@ resource "null_resource" "unit_a" {}
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, planFiles)
+
+	// the deleted unit keeps -destroy, so its destroy is planned
+	assert.True(t, slices.ContainsFunc(planFiles, func(path string) bool {
+		return strings.Contains(filepath.ToSlash(path), "/unit-to-destroy/")
+	}), "no plan for the deleted unit among %v", planFiles)
 }
 
 // TestTFFilterCompoundNegation pins the left-to-right reading of "|" for a filter whose negation

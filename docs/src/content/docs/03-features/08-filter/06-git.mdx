@@ -162,6 +162,8 @@ git commit -m "Remove cache"
 
 </FileTree>
 
+A [dependent](/features/filter/graph) expression such as `...[HEAD^...HEAD]` also runs the units that depend on `live/cache`. Terragrunt finds them in the temporary worktree generated for `HEAD`, so a dependent the commit edits runs once, with its configuration at `HEAD`. Remove the `dependency` blocks that point at a deleted unit in the same commit: a unit that still has one fails the run, as it does without a Git-based filter, and [`hcl validate`](/reference/cli/commands/hcl/validate) lists every such block.
+
 ### Deleted stacks
 
 Deleting a `terragrunt.stack.hcl` orphans every component the stack generated. e.g. a commit that deletes the `live` stack:
