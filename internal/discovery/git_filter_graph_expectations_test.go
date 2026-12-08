@@ -78,7 +78,8 @@ dependency "dep" {
 
 		depPath := ""
 		if unit.dep != "" {
-			depPath = g.unitPath(unit.dep)
+			// HCL reads a backslash in a string as an escape, so the path is written with slashes on every platform.
+			depPath = filepath.ToSlash(g.unitPath(unit.dep))
 		}
 
 		stack := g.homes[name]
