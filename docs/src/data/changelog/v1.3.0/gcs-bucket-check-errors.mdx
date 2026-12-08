@@ -11,7 +11,7 @@ Terragrunt treated every failed check of a GCS state bucket as a missing bucket,
 ERROR  'Create GCS bucket my-state-bucket' unsuccessful after 3 retries
 ```
 
-With `skip_bucket_creation = true`, the run reported only that the bucket does not exist. [`backend delete`](/reference/cli/commands/backend/delete) exited 0 without deleting anything.
+With `skip_bucket_creation = true`, the run reported only that the bucket does not exist. [`backend delete --force`](/reference/cli/commands/backend/delete) exited 0 without deleting anything.
 
 Terragrunt now treats the bucket as missing only when GCS reports that it does not exist. If Terragrunt cannot tell whether the bucket exists, [bootstrapping](/reference/hcl/blocks/remote_state#backend-bootstrapping) and `backend delete` stop and report the cause:
 

@@ -85,7 +85,7 @@ func (client *Client) CreateGCSBucketIfNecessary(
 	}
 
 	prompt := fmt.Sprintf(
-		"Remote state GCS bucket %s does not exist or you don't have permissions to access it. Would you like Terragrunt to create it?",
+		"Remote state GCS bucket %s does not exist. Would you like Terragrunt to create it?",
 		bucketName,
 	)
 
@@ -122,10 +122,13 @@ func (client *Client) CheckIfGCSVersioningEnabled(
 ) (bool, error) {
 	bucket := client.Bucket(bucketName)
 
-	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil {
+	exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+	if err != nil {
 		return false, err
-	} else if !exists {
-		return false, backend.NewBucketDoesNotExistError(bucketName)
+	}
+
+	if !exists {
+		return false, backend.NewBucketDoesNotExistError("GCS", bucketName)
 	}
 
 	attrs, err := bucket.Attrs(ctx)
@@ -255,9 +258,12 @@ func (client *Client) WaitUntilGCSBucketExists(
 	l.Debugf("Waiting for bucket %s to be created", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil {
+		exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+		if err != nil {
 			return util.FatalError{Underlying: err}
-		} else if exists {
+		}
+
+		if exists {
 			l.Debugf("GCS bucket %s created.", bucketName)
 			return nil
 		}
@@ -352,12 +358,17 @@ func (client *Client) WaitUntilGCSBucketDeleted(
 	l.Debugf("Waiting for bucket %s to be deleted", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil {
+		exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+		if err != nil {
 			return util.FatalError{Underlying: err}
-		} else if !exists {
+		}
+
+		if !exists {
 			l.Debugf("GCS bucket %s deleted.", bucketName)
 			return nil
-		} else if retries < maxRetriesWaitingForGcsBucket-1 {
+		}
+
+		if retries < maxRetriesWaitingForGcsBucket-1 {
 			l.Debugf(
 				"GCS bucket %s has not been deleted yet. Sleeping for %s and will check again.",
 				bucketName,

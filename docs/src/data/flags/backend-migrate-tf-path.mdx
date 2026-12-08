@@ -1,0 +1,12 @@
+---
+name: tf-path
+description: Path to the OpenTofu/Terraform binary. Default is tofu (on PATH).
+type: string
+env:
+  - TG_TF_PATH
+since: "v1.3.0"
+---
+
+Terragrunt runs this binary to check the OpenTofu/Terraform version of each unit before the migration, and when it moves the state with the OpenTofu/Terraform CLI.
+
+The flag takes precedence over the [`terraform_binary`](/reference/hcl/attributes/terraform_binary/) attribute of a unit.

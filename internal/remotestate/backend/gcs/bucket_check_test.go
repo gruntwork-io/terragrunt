@@ -33,8 +33,6 @@ const (
 
 var errCredentialsRefused = errors.New("credentials: status code 400: token exchange refused")
 
-// TestBootstrapReportsFailedBucketCheck checks that bootstrap returns the error from a bucket check it could not
-// complete, and sends no request that creates or changes a bucket.
 func TestBootstrapReportsFailedBucketCheck(t *testing.T) {
 	t.Parallel()
 
@@ -44,6 +42,7 @@ func TestBootstrapReportsFailedBucketCheck(t *testing.T) {
 	}{
 		{name: "bucket creation allowed"},
 		{name: "bucket creation skipped", config: backend.Config{"skip_bucket_creation": true}},
+		{name: "versioning check skipped", config: backend.Config{"skip_bucket_versioning": true}},
 	}
 
 	for _, tc := range testCases {
@@ -66,24 +65,106 @@ func TestBootstrapReportsFailedBucketCheck(t *testing.T) {
 	}
 }
 
-// TestNeedsBootstrapReportsFailedBucketCheck checks that a bucket check that could not be completed is an error, and
-// not a report that the bucket needs bootstrapping.
-func TestNeedsBootstrapReportsFailedBucketCheck(t *testing.T) {
+func TestBootstrapKeepsAnExistingBucket(t *testing.T) {
 	t.Parallel()
 
-	_, err := gcsbackend.NewBackend().NeedsBootstrap(
+	fake := &fakeGCS{buckets: []string{checkedBucket}}
+
+	err := gcsbackend.NewBackend().Bootstrap(
 		t.Context(),
 		logger.CreateLogger(),
-		gcsVenv(&fakeGCS{refusal: errCredentialsRefused}),
+		gcsVenv(fake),
 		checkedBucketConfig(nil),
 		&backend.Options{NonInteractive: true},
 	)
 
-	require.ErrorIs(t, err, errCredentialsRefused)
+	assert.Empty(t, fake.changes())
+	require.NoError(t, err)
 }
 
-// TestDeleteReportsFailedBucketCheck checks that deleting the state objects or the whole bucket returns the error from
-// a bucket check it could not complete.
+func TestNeedsBootstrapReportsFailedBucketCheck(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		config backend.Config
+		name   string
+	}{
+		{name: "bucket creation allowed"},
+		{name: "bucket creation skipped", config: backend.Config{"skip_bucket_creation": true}},
+		{name: "versioning check skipped", config: backend.Config{"skip_bucket_versioning": true}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := gcsbackend.NewBackend().NeedsBootstrap(
+				t.Context(),
+				logger.CreateLogger(),
+				gcsVenv(&fakeGCS{refusal: errCredentialsRefused}),
+				checkedBucketConfig(tc.config),
+				&backend.Options{NonInteractive: true},
+			)
+
+			require.ErrorIs(t, err, errCredentialsRefused)
+		})
+	}
+}
+
+func TestNeedsBootstrapReportsAMissingBucket(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		config  backend.Config
+		name    string
+		buckets []string
+		want    bool
+	}{
+		{name: "bucket exists", buckets: []string{checkedBucket}},
+		{name: "bucket missing", want: true},
+		{name: "missing, creation skipped", config: backend.Config{"skip_bucket_creation": true}, want: true},
+		{name: "missing, versioning check skipped", config: backend.Config{"skip_bucket_versioning": true}, want: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			needsBootstrap, err := gcsbackend.NewBackend().NeedsBootstrap(
+				t.Context(),
+				logger.CreateLogger(),
+				gcsVenv(&fakeGCS{buckets: tc.buckets}),
+				checkedBucketConfig(tc.config),
+				&backend.Options{NonInteractive: true},
+			)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, needsBootstrap)
+		})
+	}
+}
+
+func TestBootstrapSendsNoRequestWhenBothBucketChecksAreSkipped(t *testing.T) {
+	t.Parallel()
+
+	var (
+		gcs  = gcsbackend.NewBackend()
+		l    = logger.CreateLogger()
+		fake = &fakeGCS{refusal: errCredentialsRefused}
+		v    = gcsVenv(fake)
+		cfg  = checkedBucketConfig(backend.Config{"skip_bucket_creation": true, "skip_bucket_versioning": true})
+		opts = &backend.Options{NonInteractive: true}
+	)
+
+	needsBootstrap, err := gcs.NeedsBootstrap(t.Context(), l, v, cfg, opts)
+	require.NoError(t, err)
+	assert.False(t, needsBootstrap)
+
+	require.NoError(t, gcs.Bootstrap(t.Context(), l, v, cfg, opts))
+
+	assert.Zero(t, fake.requestCount())
+}
+
 func TestDeleteReportsFailedBucketCheck(t *testing.T) {
 	t.Parallel()
 
@@ -101,33 +182,79 @@ func TestDeleteReportsFailedBucketCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			fake := &fakeGCS{refusal: errCredentialsRefused}
+
 			err := tc.deleteState(
 				gcsbackend.NewBackend(),
 				t.Context(),
 				logger.CreateLogger(),
-				gcsVenv(&fakeGCS{refusal: errCredentialsRefused}),
+				gcsVenv(fake),
 				checkedBucketConfig(nil),
 				&backend.Options{NonInteractive: true},
 			)
 
+			assert.Empty(t, fake.changes(), "no bucket or object may be deleted")
 			require.ErrorIs(t, err, errCredentialsRefused)
 		})
 	}
 }
 
-// TestDoesGCSBucketExist checks that a bucket counts as missing only when GCS reports it as missing.
+func TestDeleteLeavesAMissingBucketAlone(t *testing.T) {
+	t.Parallel()
+
+	var (
+		gcs  = gcsbackend.NewBackend()
+		l    = logger.CreateLogger()
+		fake = &fakeGCS{}
+		v    = gcsVenv(fake)
+		cfg  = checkedBucketConfig(nil)
+		opts = &backend.Options{NonInteractive: true}
+	)
+
+	require.NoError(t, gcs.Delete(t.Context(), l, v, cfg, opts))
+	require.NoError(t, gcs.DeleteBucket(t.Context(), l, v, cfg, opts))
+
+	assert.Empty(t, fake.changes())
+}
+
+func TestDeleteBucketDeletesAnExistingBucket(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeGCS{buckets: []string{checkedBucket}}
+
+	err := gcsbackend.NewBackend().DeleteBucket(
+		t.Context(),
+		logger.CreateLogger(),
+		gcsVenv(fake),
+		checkedBucketConfig(nil),
+		&backend.Options{NonInteractive: true},
+	)
+
+	assert.Equal(t, []string{deleteBucketRequest}, fake.changes())
+	require.NoError(t, err)
+}
+
 func TestDoesGCSBucketExist(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
+		wantErr    error
 		fake       *fakeGCS
 		name       string
 		wantExists bool
-		wantErr    bool
 	}{
 		{name: "bucket exists", fake: &fakeGCS{buckets: []string{checkedBucket}}, wantExists: true},
 		{name: "bucket reported missing", fake: &fakeGCS{}},
-		{name: "credentials refused", fake: &fakeGCS{refusal: errCredentialsRefused}, wantErr: true},
+		{
+			name:       "object list denied",
+			fake:       &fakeGCS{buckets: []string{checkedBucket}, objectListStatus: http.StatusForbidden},
+			wantExists: true,
+		},
+		{
+			name: "bucket deleted before the object list",
+			fake: &fakeGCS{buckets: []string{checkedBucket}, objectListStatus: http.StatusNotFound},
+		},
+		{name: "credentials refused", fake: &fakeGCS{refusal: errCredentialsRefused}, wantErr: errCredentialsRefused},
 	}
 
 	for _, tc := range testCases {
@@ -143,14 +270,67 @@ func TestDoesGCSBucketExist(t *testing.T) {
 			require.NoError(t, err)
 
 			exists, err := client.DoesGCSBucketExist(t.Context(), checkedBucket)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
 
+				return
+			}
+
+			require.NoError(t, err)
 			assert.Equal(t, tc.wantExists, exists)
-			assert.Equal(t, tc.wantErr, err != nil, "error: %v", err)
 		})
 	}
 }
 
-// TestBootstrapCreatesMissingBucket checks that a bucket GCS reports as missing is created with a single request.
+func TestMissingBucketIsReportedAsGCSBucket(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		check func(context.Context, *venv.Venv) error
+		name  string
+	}{
+		{
+			name: "bootstrap without bucket creation",
+			check: func(ctx context.Context, v *venv.Venv) error {
+				return gcsbackend.NewBackend().Bootstrap(
+					ctx,
+					logger.CreateLogger(),
+					v,
+					checkedBucketConfig(backend.Config{"skip_bucket_creation": true}),
+					&backend.Options{NonInteractive: true},
+				)
+			},
+		},
+		{
+			name: "versioning check",
+			check: func(ctx context.Context, v *venv.Venv) error {
+				_, err := gcsbackend.NewBackend().IsVersionControlEnabled(
+					ctx,
+					logger.CreateLogger(),
+					v,
+					checkedBucketConfig(nil),
+					&backend.Options{NonInteractive: true},
+				)
+
+				return err
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.check(t.Context(), gcsVenv(&fakeGCS{}))
+
+			var missing *backend.BucketDoesNotExistError
+
+			require.ErrorAs(t, err, &missing)
+			require.EqualError(t, err, "GCS bucket "+checkedBucket+" does not exist")
+		})
+	}
+}
+
 func TestBootstrapCreatesMissingBucket(t *testing.T) {
 	t.Parallel()
 
@@ -168,8 +348,6 @@ func TestBootstrapCreatesMissingBucket(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestBootstrapReportsFailedCheckAfterCreate checks that bootstrap returns the error from a bucket check that fails
-// after the bucket was created, and does not send the create request again.
 func TestBootstrapReportsFailedCheckAfterCreate(t *testing.T) {
 	t.Parallel()
 
@@ -187,8 +365,6 @@ func TestBootstrapReportsFailedCheckAfterCreate(t *testing.T) {
 	requireForbidden(t, err)
 }
 
-// TestDeleteBucketReportsFailedCheckAfterDelete checks that deleting the bucket returns the error from a bucket check
-// that fails after the bucket was deleted, and does not send the delete request again.
 func TestDeleteBucketReportsFailedCheckAfterDelete(t *testing.T) {
 	t.Parallel()
 
@@ -215,10 +391,10 @@ func requireForbidden(t *testing.T, err error) {
 	assert.Equal(t, http.StatusForbidden, denied.Code)
 }
 
-// gcsVenv returns a Venv that sends every request to fake. The access token keeps the client from looking up real
-// credentials.
+// gcsVenv returns a Venv that sends every request to fake.
 func gcsVenv(fake *fakeGCS) *venv.Venv {
 	return venv.MemVenv().
+		// The access token stops the client from a lookup of real credentials.
 		WithEnv(map[string]string{"GOOGLE_OAUTH_ACCESS_TOKEN": "fake-access-token"}).
 		WithHTTP(vhttp.NewMemClient(fake.handle))
 }
@@ -239,12 +415,12 @@ func checkedBucketConfig(overrides backend.Config) backend.Config {
 
 // fakeGCS is an in-memory GCS that keeps the buckets created through it and records each request that is not a read.
 type fakeGCS struct {
-	// refusal, when set, fails every request before GCS answers it, as rejected credentials do.
-	refusal error
-	buckets []string
-	log     []string
-	mu      sync.Mutex
-	// readsDeniedAfterChange makes GCS answer 403 to every read once a request has created or deleted a bucket.
+	refusal                error
+	buckets                []string
+	log                    []string
+	mu                     sync.Mutex
+	requests               int
+	objectListStatus       int
 	readsDeniedAfterChange bool
 }
 
@@ -256,9 +432,18 @@ func (fake *fakeGCS) changes() []string {
 	return slices.Clone(fake.log)
 }
 
+func (fake *fakeGCS) requestCount() int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	return fake.requests
+}
+
 func (fake *fakeGCS) handle(_ context.Context, req *http.Request) (*http.Response, error) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
+
+	fake.requests++
 
 	if req.Method != http.MethodGet {
 		fake.log = append(fake.log, req.Method+" "+req.URL.Path)
@@ -318,6 +503,10 @@ func (fake *fakeGCS) readBucket(req *http.Request) *http.Response {
 	bucket, listsObjects := strings.CutSuffix(bucketPath, objectsPathSuffix)
 	if !slices.Contains(fake.buckets, bucket) {
 		return gcsError(http.StatusNotFound)
+	}
+
+	if listsObjects && fake.objectListStatus != 0 {
+		return gcsError(fake.objectListStatus)
 	}
 
 	if listsObjects {

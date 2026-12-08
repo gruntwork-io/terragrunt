@@ -96,7 +96,7 @@ Without it, Terragrunt cannot tell the bucket exists, so bootstrap offers to cre
 
 <Since version="v1.3.0">
 
-Without it, these commands stop with Google's permission error.
+Without it, these commands stop with Google's permission error. Two cases skip that read and still run: `backend migrate --force`, and bootstrap with both `skip_bucket_creation` and `skip_bucket_versioning` set.
 
 </Since>
 
