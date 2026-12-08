@@ -37,6 +37,6 @@ Without `--force`, `backend delete` now logs a warning and exits 0, as there is 
 
 #### `backend migrate` accepts `--tf-path`
 
-[`backend migrate`](/reference/cli/commands/backend/migrate) rejected `--tf-path` and ignored `TG_TF_PATH`. Before a migration, it checks the OpenTofu/Terraform version of each unit with `tofu` or `terraform` from `PATH`. If neither was on `PATH`, the command failed with `failed to populate OpenTofu/Terraform version for unit`.
+[`backend migrate`](/reference/cli/commands/backend/migrate) rejected `--tf-path` and ignored `TG_TF_PATH`. Before a migration, it checks the OpenTofu version of each unit with `tofu` from `PATH`. If `tofu` was not on `PATH`, the command failed.
 
 `backend migrate` now accepts [`--tf-path`](/reference/cli/commands/backend/migrate#tf-path) and reads `TG_TF_PATH`. The version checks and the state migration use that binary.
