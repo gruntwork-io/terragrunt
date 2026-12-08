@@ -621,7 +621,7 @@ func (client *Client) CheckIfVersioningEnabled(
 	if exists, err := client.DoesS3BucketExist(ctx, bucketName); err != nil {
 		return false, err
 	} else if !exists {
-		return false, backend.NewBucketDoesNotExistError(bucketName)
+		return false, backend.NewBucketDoesNotExistError("S3", bucketName)
 	}
 
 	l.Debugf("Verifying AWS S3 bucket versioning %s", bucketName)
