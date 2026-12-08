@@ -241,6 +241,7 @@ func TestDoesGCSBucketExist(t *testing.T) {
 		wantErr    error
 		fake       *fakeGCS
 		name       string
+		wantStatus int
 		wantExists bool
 	}{
 		{name: "bucket exists", fake: &fakeGCS{buckets: []string{checkedBucket}}, wantExists: true},
@@ -253,6 +254,11 @@ func TestDoesGCSBucketExist(t *testing.T) {
 		{
 			name: "bucket deleted before the object list",
 			fake: &fakeGCS{buckets: []string{checkedBucket}, objectListStatus: http.StatusNotFound},
+		},
+		{
+			name:       "object list rejected",
+			fake:       &fakeGCS{buckets: []string{checkedBucket}, objectListStatus: http.StatusBadRequest},
+			wantStatus: http.StatusBadRequest,
 		},
 		{name: "credentials refused", fake: &fakeGCS{refusal: errCredentialsRefused}, wantErr: errCredentialsRefused},
 	}
@@ -272,6 +278,12 @@ func TestDoesGCSBucketExist(t *testing.T) {
 			exists, err := client.DoesGCSBucketExist(t.Context(), checkedBucket)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
+
+				return
+			}
+
+			if tc.wantStatus != 0 {
+				requireGCSStatus(t, err, tc.wantStatus)
 
 				return
 			}
@@ -362,7 +374,7 @@ func TestBootstrapReportsFailedCheckAfterCreate(t *testing.T) {
 	)
 
 	assert.Equal(t, []string{createBucketRequest}, fake.changes())
-	requireForbidden(t, err)
+	requireGCSStatus(t, err, http.StatusForbidden)
 }
 
 func TestDeleteBucketReportsFailedCheckAfterDelete(t *testing.T) {
@@ -379,16 +391,16 @@ func TestDeleteBucketReportsFailedCheckAfterDelete(t *testing.T) {
 	)
 
 	assert.Equal(t, []string{deleteBucketRequest}, fake.changes())
-	requireForbidden(t, err)
+	requireGCSStatus(t, err, http.StatusForbidden)
 }
 
-func requireForbidden(t *testing.T, err error) {
+func requireGCSStatus(t *testing.T, err error, status int) {
 	t.Helper()
 
-	var denied *googleapi.Error
+	var apiErr *googleapi.Error
 
-	require.ErrorAs(t, err, &denied)
-	assert.Equal(t, http.StatusForbidden, denied.Code)
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, status, apiErr.Code)
 }
 
 // gcsVenv returns a Venv that sends every request to fake.

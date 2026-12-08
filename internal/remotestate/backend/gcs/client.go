@@ -3,6 +3,7 @@ package gcs
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -298,11 +300,21 @@ func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string)
 	}
 
 	it := bucketHandle.Objects(ctx, nil)
-	if _, err := it.Next(); errors.Is(err, storage.ErrBucketNotExist) {
+
+	_, err := it.Next()
+	if err == nil || errors.Is(err, iterator.Done) {
+		return true, nil
+	}
+
+	if errors.Is(err, storage.ErrBucketNotExist) {
 		return false, nil
 	}
 
-	return true, nil
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == http.StatusForbidden {
+		return true, nil
+	}
+
+	return false, fmt.Errorf("error checking if GCS bucket %s exists: %w", bucketName, err)
 }
 
 // DeleteGCSBucketIfNecessary deletes the given GCS bucket with all its objects if it exists.
