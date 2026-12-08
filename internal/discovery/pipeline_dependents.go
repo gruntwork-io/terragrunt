@@ -226,7 +226,7 @@ func (p *graphTraversal) linkUnitsOf(
 
 	p.relations.readUnread(ctx, l, v, parsed, nil)
 
-	relocation := newWorktreeRelocation(state.discovery, targets, units, p.relations.declared)
+	relocation := newWorktreeRelocation(v.FS, state.discovery, targets, units, p.relations.declared)
 	discoveryCtx := targets[0].DiscoveryContext()
 
 	var errs []error
@@ -270,6 +270,7 @@ type worktreeRelocation struct {
 // newWorktreeRelocation returns the relocation of the dependency paths of units, which a walk from targets found.
 // It moves no path when none of targets was found in a Git worktree.
 func newWorktreeRelocation(
+	fsys vfs.FS,
 	d *Discovery,
 	targets []component.Component,
 	units []boundaryUnit,
@@ -284,7 +285,7 @@ func newWorktreeRelocation(
 
 	targetRoot := targets[i].DiscoveryContext().WorkingDir
 	r.worktreeRoot = d.paths.Resolve(targetRoot)
-	walkRoot, _ := atToRef(targets[i].DiscoveryContext(), targetRoot)
+	walkRoot, _ := atToRef(fsys, targets[i].DiscoveryContext(), targetRoot)
 	r.walkRoot = d.paths.Resolve(walkRoot)
 	r.gitRoot = d.paths.Resolve(d.worktreeGitRoot)
 

@@ -199,7 +199,7 @@ func worktreeDependentRoot(
 		root = c.DiscoveryContext().WorkingDir
 	}
 
-	root, _ = atToRef(c.DiscoveryContext(), root)
+	root, _ = atToRef(fsys, c.DiscoveryContext(), root)
 
 	if _, ok, err := WorktreeWalkRoot(fsys, root, ""); err != nil || !ok {
 		l.Debugf("Boundary %s is not a directory at %s; no dependents of %s there", root, c.DiscoveryContext().Ref, c.Path())
@@ -214,19 +214,41 @@ func worktreeDependentRoot(
 //
 // Only a removed component runs at the "from" reference. The components related to it are found at the "to"
 // reference: at the "from" reference they have the configuration the diff replaced, which can still depend on it.
-func atToRef(dctx *component.DiscoveryContext, path string) (string, bool) {
+func atToRef(fsys vfs.FS, dctx *component.DiscoveryContext, path string) (string, bool) {
 	// A command that runs nothing, such as find, marks no removed component with -destroy, so ToWorkingDir, which only
 	// a removed component has, is what identifies one.
 	if dctx == nil || dctx.ToWorkingDir == "" {
 		return path, false
 	}
 
-	rel, err := filepath.Rel(dctx.WorkingDir, path)
+	rel, err := filepath.Rel(vfs.ResolveForCompare(fsys, dctx.WorkingDir), vfs.ResolveForCompare(fsys, path))
 	if err != nil || !filepath.IsLocal(rel) {
 		return path, false
 	}
 
 	return filepath.Join(dctx.ToWorkingDir, rel), true
+}
+
+// dependencyAtToRef returns depPath, a dependency of the component that owns dctx, at the "to" reference as [atToRef]
+// describes when a configuration named in filenames is there, and depPath otherwise, as for a dependency the diff
+// removed too.
+func dependencyAtToRef(fsys vfs.FS, filenames []string, dctx *component.DiscoveryContext, depPath string) string {
+	moved, ok := atToRef(fsys, dctx, depPath)
+	if !ok {
+		return depPath
+	}
+
+	if len(filenames) == 0 {
+		filenames = DefaultConfigFilenames
+	}
+
+	for _, filename := range filenames {
+		if _, err := fsys.Stat(filepath.Join(moved, filename)); err == nil {
+			return moved
+		}
+	}
+
+	return depPath
 }
 
 // resolveDependency resolves a dependency path to a component.
@@ -272,6 +294,12 @@ func assignGraphDiscoveryContext(
 	}
 
 	depCtx := graphDiscoveryContext(parentCtx)
+
+	// A dependency of a removed component that the diff removed too stays in the "from" worktree.
+	if parentCtx.ToWorkingDir != "" && !isExternal(fsys, parentCtx.WorkingDir, depPath) {
+		depCtx.WorkingDir = parentCtx.WorkingDir
+	}
+
 	dep.SetDiscoveryContext(depCtx)
 
 	if isExternal(fsys, depCtx.WorkingDir, depPath) {

@@ -192,21 +192,6 @@ func componentFromDependencyPath(
 	return unit
 }
 
-// hasComponentConfig reports whether dir holds a unit or stack configuration.
-func hasComponentConfig(fsys vfs.FS, dir string) bool {
-	for _, fname := range []string{
-		config.DefaultTerragruntConfigPath,
-		config.DefaultTerragruntJSONConfigPath,
-		config.DefaultStackFile,
-	} {
-		if _, err := fsys.Stat(filepath.Join(dir, fname)); err == nil {
-			return true
-		}
-	}
-
-	return false
-}
-
 // unitConfigFilename returns the unit config filename that exists in dir, preferring
 // terragrunt.hcl and falling back to terragrunt.hcl.json, mirroring the unit-relevant entries
 // in DefaultConfigFilenames. Returns the terragrunt.hcl default if neither exists, e.g. because

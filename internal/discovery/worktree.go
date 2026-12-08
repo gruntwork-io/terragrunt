@@ -401,7 +401,7 @@ func (d *Discovery) walkChangedStack(
 	fromDiscoveryContext := d.discoveryContext.Copy()
 	fromDiscoveryContext.WorkingDir = fromStack.Path()
 	fromDiscoveryContext.Ref = fromStack.DiscoveryContext().Ref
-	fromDiscoveryContext.ToWorkingDir = toStack.DiscoveryContext().WorkingDir
+	fromDiscoveryContext.ToWorkingDir = toStack.Path()
 
 	fromDiscoveryContext, err := TranslateDiscoveryContextArgsForWorktree(
 		fromDiscoveryContext,
@@ -458,6 +458,7 @@ func (d *Discovery) walkChangedStack(
 		for _, c := range fromComponents {
 			dc := c.DiscoveryContext().CopyWithNewOrigin(component.OriginWorktreeDiscovery)
 			dc.WorkingDir = fromStack.DiscoveryContext().WorkingDir
+			dc.ToWorkingDir = toStack.DiscoveryContext().WorkingDir
 			c.SetDiscoveryContext(dc)
 		}
 
