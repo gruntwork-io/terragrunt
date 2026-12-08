@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
@@ -318,6 +319,10 @@ func linkReached(
 			return err
 		}
 
+		if moved, ok := atToRef(parentCtx, depPath); ok && hasComponentConfig(fsys, moved) {
+			depPath = moved
+		}
+
 		dep := componentFromDependencyPath(fsys, depPath, components)
 
 		assignGraphDiscoveryContext(fsys, dep, parentCtx, depPath)
@@ -502,14 +507,19 @@ func (t *dependencyTraversal) dependenciesOf(
 }
 
 // reach links c to its dependency at depPath and adds the dependency to the results. It reports false for a
-// dependency outside the boundary or one that cannot be resolved.
+// dependency outside the boundary or one that cannot be resolved. The dependency of a removed component is the one at
+// the "to" reference, as [atToRef] describes, unless the diff removed it too.
 func (t *dependencyTraversal) reach(
 	l log.Logger,
 	fsys vfs.FS,
 	c component.Component,
 	depPath string,
 ) (component.Component, bool) {
-	if t.boundary != "" && isExternal(fsys, t.boundary, depPath) {
+	if moved, ok := atToRef(c.DiscoveryContext(), depPath); ok && hasComponentConfig(fsys, moved) {
+		depPath = moved
+	}
+
+	if t.boundary != "" && t.outsideBoundary(fsys, depPath) {
 		l.Debugf("Dependency %s is outside discovery boundary %s; skipping", depPath, t.boundary)
 
 		return nil, false
@@ -525,6 +535,24 @@ func (t *dependencyTraversal) reach(
 	t.state.addReached(dep)
 
 	return dep, true
+}
+
+// outsideBoundary reports whether depPath is outside the boundary of the traversal. A path in another Git worktree
+// than the boundary, as the dependencies of a removed component are, is compared by its place in its worktree.
+func (t *dependencyTraversal) outsideBoundary(fsys vfs.FS, depPath string) bool {
+	d := t.state.discovery
+
+	boundaryRoot, depRoot := d.worktreeRootOf(fsys, t.boundary), d.worktreeRootOf(fsys, depPath)
+	if boundaryRoot == "" || depRoot == "" || boundaryRoot == depRoot {
+		return isExternal(fsys, t.boundary, depPath)
+	}
+
+	rel, err := filepath.Rel(boundaryRoot, t.boundary)
+	if err != nil {
+		return isExternal(fsys, t.boundary, depPath)
+	}
+
+	return isExternal(fsys, filepath.Join(depRoot, rel), depPath)
 }
 
 // continuesFrom reports whether the traversal goes on from c, which it reached with left depth to go: it does when
@@ -609,13 +637,18 @@ type dependencyLinker struct {
 	reached map[string]*component.Unit
 }
 
-// add links c to the component at each of paths, creating a unit for a path that has none.
+// add links c to the component at each of paths, creating a unit for a path that has none. A removed component is
+// linked to its dependencies at the "to" reference, as [dependencyTraversal.reach] finds them.
 //
 // Returns the error of ctx when ctx ends before every path is linked.
 func (k *dependencyLinker) add(ctx context.Context, v *venv.Venv, c component.Component, paths []string) error {
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+
+		if moved, ok := atToRef(c.DiscoveryContext(), path); ok && hasComponentConfig(v.FS, moved) {
+			path = moved
 		}
 
 		dep := k.dependency(v, path)
