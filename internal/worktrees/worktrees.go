@@ -442,8 +442,9 @@ type gitSurvey struct {
 }
 
 // neededRefs returns the references that have to be materialized. An expression
-// adding units reads only its "to" side, and one removing them only its "from"
-// side, so the other is never checked out.
+// adding units reads only its "to" side, so its "from" side is never checked
+// out. One removing them reads both: the removed units at the "from" side, and
+// the units related to them, such as their dependents, at the "to" side.
 func (s *gitSurvey) neededRefs(gitExpressions filter.GitExpressions) map[string]struct{} {
 	needed := make(map[string]struct{}, len(s.trees))
 
@@ -464,7 +465,7 @@ func (s *gitSurvey) neededRefs(gitExpressions filter.GitExpressions) map[string]
 			needed[gitExpression.FromRef] = struct{}{}
 		}
 
-		if len(expansion.toFilters) > 0 || both {
+		if len(expansion.toFilters) > 0 || len(expansion.fromFilters) > 0 || both {
 			needed[gitExpression.ToRef] = struct{}{}
 		}
 	}

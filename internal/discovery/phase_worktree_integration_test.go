@@ -232,18 +232,19 @@ func TestWorktreePhase_Integration_RemovedUnitDependencyIsNotDestroyed(t *testin
 		Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 
-	fromWorktree := w.WorktreePairs["[HEAD~1...HEAD]"].FromWorktree.Path
+	pair := w.WorktreePairs["[HEAD~1...HEAD]"]
 
 	contexts := make(map[string]*component.DiscoveryContext, len(components))
 	for _, c := range components {
 		contexts[c.Path()] = c.DiscoveryContext()
 	}
 
-	appCtx := contexts[filepath.Join(fromWorktree, "app")]
+	appCtx := contexts[filepath.Join(pair.FromWorktree.Path, "app")]
 	require.NotNil(t, appCtx, "removed unit should be discovered in %v", components.Paths())
 	assert.Contains(t, appCtx.Args, "-destroy")
 
-	vpcCtx := contexts[filepath.Join(fromWorktree, "vpc")]
+	// The dependency of a removed unit is found at the "to" reference, with the configuration the diff left it.
+	vpcCtx := contexts[filepath.Join(pair.ToWorktree.Path, "vpc")]
 	require.NotNil(t, vpcCtx, "dependency should be discovered in %v", components.Paths())
 	assert.Empty(t, vpcCtx.Ref)
 	assert.NotContains(t, vpcCtx.Args, "-destroy")
