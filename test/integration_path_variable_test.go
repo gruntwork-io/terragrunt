@@ -10,15 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 )
 
-const (
-	testFixturePathVariable    = "fixtures/path-variable"
-	pathVariableExperimentFlag = " --experiment path-variable"
-)
+const testFixturePathVariable = "fixtures/path-variable"
 
 func TestPathVariableInUnitIncludeAndRead(t *testing.T) {
 	t.Parallel()
@@ -74,7 +70,7 @@ func TestPathVariableModuleRejectsDependencyReference(t *testing.T) {
 
 	_, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt render --format json --non-interactive --working-dir "+unitDir+pathVariableExperimentFlag,
+		"terragrunt render --format json --non-interactive --working-dir "+unitDir,
 	)
 
 	var got config.ModuleDirReferencesDependencyError
@@ -114,7 +110,7 @@ func TestPathVariableInRenderAll(t *testing.T) {
 			helpers.RunTerragrunt(
 				t,
 				"terragrunt render --all --format json --write --non-interactive --working-dir "+workingDir+
-					" --filter '!./dependency/**'"+pathVariableExperimentFlag,
+					" --filter '!./dependency/**'",
 			)
 
 			got := map[string]map[string]any{}
@@ -135,8 +131,7 @@ func TestPathVariableUnitInBackendDeleteAll(t *testing.T) {
 
 	_, stderr, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt backend delete --all --force --non-interactive --working-dir "+filepath.Join(root, "all")+
-			pathVariableExperimentFlag,
+		"terragrunt backend delete --all --force --non-interactive --working-dir "+filepath.Join(root, "all"),
 	)
 	require.NoError(t, err)
 
@@ -150,7 +145,7 @@ func TestPathVariableInGeneratedStack(t *testing.T) {
 	stackDir := filepath.Join(root, "stack", "live")
 	unitDir := filepath.Join(stackDir, ".terragrunt-stack", "app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+pathVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	assert.Equal(t, map[string]any{
 		"unit":            unitDir,
@@ -168,7 +163,7 @@ func TestPathVariableInFileReadByGeneratedStack(t *testing.T) {
 	stackDir := filepath.Join(root, "stack-read", "live")
 	unitDir := filepath.Join(stackDir, ".terragrunt-stack", "app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+pathVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	assert.Equal(t, map[string]any{
 		"read_stack":      stackDir,
@@ -189,7 +184,7 @@ func TestPathVariableInGeneratedAutoInclude(t *testing.T) {
 	stackDir := filepath.Join(root, "autoinclude", "live")
 	unitDir := filepath.Join(stackDir, ".terragrunt-stack", "app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+pathVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	inputs := renderPathVariableInputs(t, unitDir)
 
@@ -214,7 +209,7 @@ func TestPathVariableInGeneratedStackInclude(t *testing.T) {
 	rootDir := filepath.Join(stackDir, ".terragrunt-stack", "root")
 	appDir := filepath.Join(stackDir, ".terragrunt-stack", "catalog-app")
 
-	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir+pathVariableExperimentFlag)
+	helpers.RunTerragrunt(t, "terragrunt stack generate --working-dir "+stackDir)
 
 	assert.Equal(t, map[string]any{
 		"unit":      rootDir,
@@ -251,7 +246,7 @@ func TestPathVariableInStackDependencyDiscovery(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt stack generate --working-dir "+filepath.Join(stackRoot, "live")+pathVariableExperimentFlag,
+		"terragrunt stack generate --working-dir "+filepath.Join(stackRoot, "live"),
 	)
 
 	assert.Equal(
@@ -261,28 +256,13 @@ func TestPathVariableInStackDependencyDiscovery(t *testing.T) {
 	)
 }
 
-func TestPathVariableRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.PathVariable)
-
-	root := copyPathVariableFixture(t)
-
-	_, _, err := helpers.RunTerragruntCommandWithOutput(
-		t,
-		"terragrunt render --format json --non-interactive --working-dir "+filepath.Join(root, "live", "json"),
-	)
-	require.ErrorContains(t, err, "--experiment "+experiment.PathVariable)
-}
-
 // findPathVariableDependencies returns the dependencies of each component that discovery finds in workingDir.
 func findPathVariableDependencies(t *testing.T, workingDir string) map[string][]string {
 	t.Helper()
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt find --dag --dependencies --json --non-interactive --working-dir "+workingDir+
-			pathVariableExperimentFlag,
+		"terragrunt find --dag --dependencies --json --non-interactive --working-dir "+workingDir,
 	)
 	require.NoError(t, err)
 
@@ -315,13 +295,13 @@ func copyPathVariableFixture(t *testing.T) string {
 	return filepath.Join(tmpEnvPath, testFixturePathVariable)
 }
 
-// renderPathVariableInputs renders the unit in unitDir with the path-variable experiment and returns its inputs.
+// renderPathVariableInputs renders the unit in unitDir and returns its inputs.
 func renderPathVariableInputs(t *testing.T, unitDir string) map[string]any {
 	t.Helper()
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt render --format json --non-interactive --working-dir "+unitDir+pathVariableExperimentFlag,
+		"terragrunt render --format json --non-interactive --working-dir "+unitDir,
 	)
 	require.NoError(t, err)
 

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -101,7 +100,6 @@ func TestScaffoldCopiesUnitWithDeclaredValues(t *testing.T) {
 
 	opts.WorkingDir = outputDir
 	opts.NonInteractive = true
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.ValuesBlock))
 
 	ctx := config.WithCaches(t.Context())
 	require.NoError(

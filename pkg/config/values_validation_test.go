@@ -62,7 +62,6 @@ func TestGenerateStackFileReportsFailedValidationAtValue(t *testing.T) {
 			"catalog/units/validated/main.tf":        "",
 			"live/terragrunt.stack.hcl":              validatedStack,
 		},
-		experiment: valuesExperimentOn,
 	}.run(t)
 
 	diag := singleDiagnostic(t, err)
@@ -76,24 +75,6 @@ func TestGenerateStackFileReportsFailedValidationAtValue(t *testing.T) {
 	assert.False(t, vfs.Exists(v.FS, generatedValuesFile("validated")))
 }
 
-func TestGenerateStackFileWithoutExperimentSkipsValidation(t *testing.T) {
-	t.Parallel()
-
-	v, err := valuesGeneration{
-		files: map[string]string{
-			"catalog/units/validated/terragrunt.hcl": validatedUnit,
-			"catalog/units/validated/main.tf":        "",
-			"live/terragrunt.stack.hcl":              validatedStack,
-		},
-		experiment: valuesExperimentOff,
-	}.run(t)
-	require.NoError(t, err)
-
-	written, err := vfs.ReadFile(v.FS, generatedValuesFile("validated"))
-	require.NoError(t, err)
-	assert.Contains(t, string(written), `name = "Payments"`)
-}
-
 func TestParseConfigReportsFailedValidationAtValuesFile(t *testing.T) {
 	t.Parallel()
 
@@ -105,7 +86,7 @@ func TestParseConfigReportsFailedValidationAtValuesFile(t *testing.T) {
 		"unit/terragrunt.values.hcl": "name           = \"api\"\ninstance_count = 0\n",
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 
@@ -130,7 +111,7 @@ func TestParseConfigResolvesValuesThatPassValidation(t *testing.T) {
 		"unit/terragrunt.values.hcl": `name = "api"`,
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	cfg, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 	require.NoError(t, err)
@@ -156,7 +137,7 @@ func TestParseConfigReportsDefaultThatFailsValidation(t *testing.T) {
 `,
 	})
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 
 	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
 
@@ -167,25 +148,6 @@ func TestParseConfigReportsDefaultThatFailsValidation(t *testing.T) {
 	assert.Equal(t, `Invalid default for value "size"`, diags[0].Summary)
 	assert.Equal(t, cfgPath, diags[0].Subject.Filename)
 	assert.Equal(t, 3, diags[0].Subject.Start.Line)
-}
-
-func TestParseConfigValidationRequiresExperiment(t *testing.T) {
-	t.Parallel()
-
-	root := venvtest.Root("/fixture")
-	cfgPath := filepath.Join(root, "unit", config.DefaultTerragruntConfigPath)
-	v := writeValuesFixture(t, root, map[string]string{
-		"unit/terragrunt.hcl":        validatedUnit,
-		"unit/terragrunt.values.hcl": `name = "api"`,
-	})
-
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOff)
-
-	_, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, cfgPath)
-
-	var experimentErr config.ValuesBlockRequiresExperimentError
-
-	require.ErrorAs(t, err, &experimentErr)
 }
 
 func TestReadValuesWithIgnoredDiagnosticsLeavesValuesThatFailValidationUnknown(t *testing.T) {
@@ -200,7 +162,7 @@ func TestReadValuesWithIgnoredDiagnosticsLeavesValuesThatFailValidationUnknown(t
 
 	l := logger.CreateLogger()
 
-	ctx, pctx := newValuesTestContext(t, cfgPath, valuesExperimentOn)
+	ctx, pctx := newTestParsingContext(t, cfgPath)
 	pctx.Parser.IgnoreDiagnostics = true
 
 	file, err := pctx.NewParser(l, v).ParseFromFile(v.FS, cfgPath)

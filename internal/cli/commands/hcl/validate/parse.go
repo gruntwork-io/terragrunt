@@ -300,7 +300,7 @@ func (p ComponentParser) Stack(
 	}
 
 	stackCfg, err := config.ParseStackConfig(ctx, l, v, s, parser, file)
-	valuesErr := p.checkValueReferences(parser, file, valuesblock.KindStack)
+	valuesErr := p.checkValueReferences(file, valuesblock.KindStack)
 
 	if err != nil {
 		return errors.Join(err, valuesErr)

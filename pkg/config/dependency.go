@@ -700,10 +700,7 @@ func decodeDependencies(
 			return nil, err
 		}
 
-		depCtx = depCtx.WithDecodeList(TerragruntFlags).WithSkipOutputsResolution().WithDiagnosticsSuppressed()
-		if pctx.Experiments.Evaluate(experiment.OutputsBlock) {
-			depCtx = depCtx.WithDecodeList(TerragruntFlags, OutputsBlock)
-		}
+		depCtx = depCtx.WithDecodeList(TerragruntFlags, OutputsBlock).WithSkipOutputsResolution().WithDiagnosticsSuppressed()
 
 		depConfig, err := s.ResolvePartialConfig(ctx, l, v, depCtx, depPath)
 		if err != nil {
@@ -913,14 +910,6 @@ func DependencyBlocksToCtyValue(
 					return err
 				}
 
-				if experimentErr, ok := errors.AsType[OutputsBlockRequiresExperimentError](err); ok {
-					return DependencyBlockError{
-						Name:       dependencyConfig.Name,
-						ConfigPath: pctx.TerragruntConfigPath,
-						Err:        experimentErr,
-					}
-				}
-
 				return fmt.Errorf("resolving dependency %q outputs: %w", dependencyConfig.Name, err)
 			}
 
@@ -1024,8 +1013,7 @@ func DependencyBlocksToCtyValue(
 // behavior is different depending on the configuration of the dependency:
 //   - If the dependency block indicates a mock_outputs attribute, this will return that.
 //     If the dependency block indicates a mock_outputs_merge_strategy_with_state attribute, mock_outputs and state outputs will be merged following the merge strategy
-//   - If the dependency block does NOT indicate a mock_outputs attribute, this will return an error, or an empty
-//     object when the empty-dependency-outputs experiment is enabled.
+//   - If the dependency block does NOT indicate a mock_outputs attribute, this will return an empty object.
 func getTerragruntOutputIfAppliedElseConfiguredDefault(
 	ctx context.Context,
 	l log.Logger,
@@ -1074,7 +1062,7 @@ func getTerragruntOutputIfAppliedElseConfiguredDefault(
 
 	// When we get no output, it can be an indication that either the module has no outputs or the module is not
 	// applied. In either case, check if there are default output values to return. If yes, return that. Else,
-	// return error.
+	// return an empty object.
 	configPath, ok := dependencyConfig.configPathString()
 	if !ok {
 		if dependencyConfig.shouldReturnMockOutputs(pctx) {
@@ -1096,27 +1084,13 @@ func getTerragruntOutputIfAppliedElseConfiguredDefault(
 		return dependencyConfig.MockOutputs, nil
 	}
 
-	if pctx.Experiments.Evaluate(experiment.EmptyDependencyOutputs) {
-		l.Debugf(
-			"Config %s is a dependency of %s that has no outputs, resolving its outputs to an empty object.",
-			targetConfig,
-			pctx.TerragruntConfigPath,
-		)
+	l.Debugf(
+		"Config %s is a dependency of %s that has no outputs, resolving its outputs to an empty object.",
+		targetConfig,
+		pctx.TerragruntConfigPath,
+	)
 
-		return new(cty.EmptyObjectVal), nil
-	}
-
-	// At this point, we expect outputs to exist because there is a `dependency` block without skip_outputs = true, and
-	// returning mocks is not allowed. So return a useful error message indicating that we expected outputs, but they
-	// did not exist.
-	err := TerragruntOutputTargetNoOutputs{
-		targetName:    dependencyConfig.Name,
-		targetPath:    configPath,
-		targetConfig:  targetConfig,
-		currentConfig: pctx.TerragruntConfigPath,
-	}
-
-	return nil, err
+	return new(cty.EmptyObjectVal), nil
 }
 
 // We should only return default outputs if the mock_outputs attribute is set, and if we are running one of the

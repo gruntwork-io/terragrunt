@@ -17,7 +17,6 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -529,9 +528,8 @@ func parseHCLValueTokens(name, raw string) (hclwrite.Tokens, error) {
 	return attr.Expr().BuildTokens(nil), nil
 }
 
-// collectValues reads the values the configuration at path takes. When exps
-// enables the values block and the configuration declares one, the values are
-// the declarations. Otherwise each `values.<name>` read is classified as
+// collectValues reads the values the configuration at path takes. When the
+// configuration declares a values block, the values are its declarations. Otherwise each `values.<name>` read is classified as
 // required (not inside a try) or optional (inside a try). For an optional
 // read, the innermost try's last arg is evaluated in an empty context; if the
 // eval succeeds and the value is wholly known, it's recorded as the default.
@@ -539,7 +537,7 @@ func parseHCLValueTokens(name, raw string) (hclwrite.Tokens, error) {
 // If path does not exist, returns (zero ValuesReferences, nil).
 //
 // Returns the diagnostics of the values block when it fails to decode.
-func collectValues(fsys vfs.FS, exps experiment.Experiments, path string) (ValuesReferences, error) {
+func collectValues(fsys vfs.FS, path string) (ValuesReferences, error) {
 	raw, err := vfs.ReadFile(fsys, path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -556,15 +554,13 @@ func collectValues(fsys vfs.FS, exps experiment.Experiments, path string) (Value
 		return ValuesReferences{}, diags
 	}
 
-	if exps.Evaluate(experiment.ValuesBlock) {
-		decls, declDiags := valuesblock.Decode(file.Body)
-		if declDiags.HasErrors() {
-			return ValuesReferences{}, declDiags
-		}
+	decls, declDiags := valuesblock.Decode(file.Body)
+	if declDiags.HasErrors() {
+		return ValuesReferences{}, declDiags
+	}
 
-		if decls != nil {
-			return declaredValues(decls), nil
-		}
+	if decls != nil {
+		return declaredValues(decls), nil
 	}
 
 	body, ok := file.Body.(*hclsyntax.Body)

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
 	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 )
@@ -652,8 +651,8 @@ func (err TerragruntOutputListEncodingError) Error() string {
 	)
 }
 
-// TerragruntOutputTargetNoOutputs reports a dependency that returned no outputs when no mock outputs may
-// stand in for them. Its message suggests `mock_outputs` and the `dependencies` block.
+// TerragruntOutputTargetNoOutputs reports a reference to an output of a dependency that returned no outputs
+// when no mock outputs may stand in for them. Its message suggests `mock_outputs`.
 type TerragruntOutputTargetNoOutputs struct {
 	targetName    string
 	targetPath    string
@@ -684,9 +683,6 @@ dependency "` + err.targetName + `" {
 
 For more info, see:
 https://docs.terragrunt.com/features/stacks/#unapplied-dependency-and-mock-outputs
-
-If you do not require outputs from your dependency, consider using the dependencies block instead:
-https://docs.terragrunt.com/reference/config-blocks-and-attributes/#dependencies
 `
 
 	return fmt.Sprintf(
@@ -842,19 +838,6 @@ func (err DeepMergeRequiresExperimentError) Error() string {
 	)
 }
 
-// VariablesBlockRequiresExperimentError is returned when a config sets a variables block without the
-// variables-block experiment enabled.
-type VariablesBlockRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err VariablesBlockRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"the variables block in %s requires the 'variables-block' experiment; enable it with --experiment variables-block",
-		err.ConfigPath,
-	)
-}
-
 // InvalidVariablesKindError is returned when a variables block sets a kind Terragrunt does not know.
 type InvalidVariablesKindError struct {
 	ConfigPath string
@@ -896,23 +879,6 @@ func (err Base64GzipCompatRequiresExperimentError) Error() string {
 	return fmt.Sprintf(
 		"base64gzip_compat in %s requires the 'base64gzip-compat' experiment; enable it with --experiment base64gzip-compat",
 		err.ConfigPath,
-	)
-}
-
-// SlashFnsRequiresExperimentError is returned when a config calls to_slash or from_slash while their experiment is
-// disabled.
-type SlashFnsRequiresExperimentError struct {
-	Func       string
-	ConfigPath string
-}
-
-func (err SlashFnsRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"%s in %s requires the '%s' experiment; enable it with --experiment %s",
-		err.Func,
-		err.ConfigPath,
-		experiment.SlashFns,
-		experiment.SlashFns,
 	)
 }
 
@@ -1049,22 +1015,6 @@ func (err BlockNestingExceededError) Error() string {
 	)
 }
 
-// ValuesBlockRequiresExperimentError reports a values block declared without the values-block experiment.
-type ValuesBlockRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err ValuesBlockRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"%s declares a values block, which needs the %s experiment. "+
-			"Enable it with --experiment %s or TG_EXPERIMENT=%s, or remove the block.",
-		err.ConfigPath,
-		experiment.ValuesBlock,
-		experiment.ValuesBlock,
-		experiment.ValuesBlock,
-	)
-}
-
 // ValuesBlockInIncludeError reports a values block in a file that another config includes, or in an autoinclude file.
 type ValuesBlockInIncludeError struct {
 	ConfigPath string
@@ -1075,22 +1025,6 @@ func (err ValuesBlockInIncludeError) Error() string {
 		"%s declares a values block, but it is included by another config or generated as an autoinclude. "+
 			"Move the block to the terragrunt.hcl or terragrunt.stack.hcl of the component.",
 		err.ConfigPath,
-	)
-}
-
-// OutputsBlockRequiresExperimentError reports an outputs block declared without the outputs-block experiment.
-type OutputsBlockRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err OutputsBlockRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"%s declares an outputs block, which needs the %s experiment. "+
-			"Enable it with --experiment %s or TG_EXPERIMENT=%s, or remove the block.",
-		err.ConfigPath,
-		experiment.OutputsBlock,
-		experiment.OutputsBlock,
-		experiment.OutputsBlock,
 	)
 }
 

@@ -69,7 +69,7 @@ func (c *CopyCmd) Run() error {
 
 	c.logger.Debugf("Copying component %q to %q", paths.Src, paths.Dst)
 
-	result, err := component.Scaffold(fsys, c.opts.Experiments, c.component.Kind, paths, c.values)
+	result, err := component.Scaffold(fsys, c.component.Kind, paths, c.values)
 	if err != nil {
 		return err
 	}

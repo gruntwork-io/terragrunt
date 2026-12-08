@@ -1206,7 +1206,7 @@ func TestTFLocalNoDotTerragruntCacheSkipsTerragruntCache(t *testing.T) {
 
 	helpers.RunTerragrunt(
 		t,
-		"terragrunt apply -auto-approve --non-interactive --experiment no-dot-terragrunt-cache --working-dir "+rootPath,
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+rootPath,
 	)
 
 	// The unit runs in place: no cache directory, and local state lands next to terragrunt.hcl.

@@ -274,8 +274,7 @@ inputs = {
 			},
 		},
 		{
-			name:             "unreferenced dependency that was never applied",
-			wantRunConfigErr: true,
+			name: "unreferenced dependency that was never applied",
 			files: map[string]string{
 				"app/terragrunt.hcl": `
 dependency "broken" {
@@ -306,8 +305,8 @@ include "root" {
   path = "../root.hcl"
 }
 
-dependency "broken" {
-  config_path = "../broken"
+dependency "missing" {
+  config_path = "../missing"
 }
 `,
 			},

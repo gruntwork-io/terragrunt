@@ -11,7 +11,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cloner"
 	"github.com/gruntwork-io/terragrunt/internal/errfmt"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/shell"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
@@ -29,9 +28,6 @@ const (
 	HookCtxCommandEnvName = "TG_CTX_COMMAND"
 	// HookCtxHookNameEnvName is the hook environment variable that holds the name of the running hook.
 	HookCtxHookNameEnvName = "TG_CTX_HOOK_NAME"
-
-	// The following are gated behind the hook-context-env experiment.
-
 	// HookCtxHookTypeEnvName is the hook environment variable that holds before_hook, after_hook, or error_hook.
 	HookCtxHookTypeEnvName = "TG_CTX_HOOK_TYPE"
 	// HookCtxSourceEnvName is the hook environment variable that holds the terraform source URL of the unit,
@@ -341,11 +337,11 @@ func executeTFLint(
 	return nil
 }
 
-// hookEnv clones v.Env and adds the hook context variables (TFPath,
-// TerraformCommand, hookName). The returned map is independent of v.Env so
-// mutations during hook execution don't leak back to the run-wide
-// environment. When the hook-context-env experiment is enabled it also injects
-// the TG_CTX_* variables for the hook type, source, and Terragrunt directory.
+// hookEnv clones v.Env and adds the TG_CTX_* hook context variables: the
+// tofu binary path, the command being run, the hook name and type, the unit
+// source, and the Terragrunt directory. The returned map is independent of
+// v.Env so mutations during hook execution don't leak back to the run-wide
+// environment.
 func hookEnv(
 	v *venv.Venv,
 	opts *Options,
@@ -353,31 +349,28 @@ func hookEnv(
 	hookName string,
 	hookType HookType,
 ) (map[string]string, error) {
+	hookTypeValue, ok := hookTypeName(hookType)
+	if !ok {
+		return nil, fmt.Errorf("unknown hook type: %d", hookType)
+	}
+
+	source, err := runcfg.GetTerraformSourceURL(
+		opts.Source,
+		opts.SourceMap,
+		opts.OriginalTerragruntConfigPath,
+		cfg,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	cloned := cloner.Clone(v.Env)
 	cloned[HookCtxTFPathEnvName] = tfimpl.BinaryOrDefault(v.Exec, opts.TFPath)
 	cloned[HookCtxCommandEnvName] = opts.TerraformCliArgs.CommandName(opts.TerraformCommand)
 	cloned[HookCtxHookNameEnvName] = hookName
-
-	if opts.Experiments.Evaluate(experiment.HookContextEnv) {
-		hookTypeValue, ok := hookTypeName(hookType)
-		if !ok {
-			return nil, fmt.Errorf("unknown hook type: %d", hookType)
-		}
-
-		source, err := runcfg.GetTerraformSourceURL(
-			opts.Source,
-			opts.SourceMap,
-			opts.OriginalTerragruntConfigPath,
-			cfg,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		cloned[HookCtxHookTypeEnvName] = hookTypeValue
-		cloned[HookCtxSourceEnvName] = source
-		cloned[HookCtxTerragruntDirEnvName] = filepath.Dir(opts.TerragruntConfigPath)
-	}
+	cloned[HookCtxHookTypeEnvName] = hookTypeValue
+	cloned[HookCtxSourceEnvName] = source
+	cloned[HookCtxTerragruntDirEnvName] = filepath.Dir(opts.TerragruntConfigPath)
 
 	return cloned, nil
 }

@@ -27,7 +27,7 @@ func TestHclValidateOutputsMockedChecksStackAutoInclude(t *testing.T) {
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt hcl validate --outputs-mocked --json --experiment outputs-block --working-dir "+rootPath,
+		"terragrunt hcl validate --outputs-mocked --json --working-dir "+rootPath,
 	)
 	require.Error(t, err)
 

@@ -13,7 +13,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cache"
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/panicreport"
 	"github.com/gruntwork-io/terragrunt/internal/shell"
 	"github.com/gruntwork-io/terragrunt/internal/spinner"
@@ -78,40 +77,21 @@ func TestRunActionReturnsReportableErrorOnActionPanic(t *testing.T) {
 	assert.Contains(t, string(stack), "run_action_test.go")
 }
 
-// TestRunActionProgressReporter checks that the run reports a slow operation only with the experiment on.
+// TestRunActionProgressReporter checks that the run logs the start and end of a slow operation.
 func TestRunActionProgressReporter(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name         string
-		experiments  []string
-		wantLogLines int
-	}{
-		{name: "experiment off"},
-		{name: "experiment on", experiments: []string{experiment.SlowTaskReporting}, wantLogLines: 2},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		logs := new(bytes.Buffer)
+		l := logger.CreateLogger()
+		l.SetOptions(log.WithOutput(logs), log.WithLevel(log.InfoLevel))
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		opts := options.NewTerragruntOptions()
+		opts.NoAutoProviderCacheDir = true
 
-			synctest.Test(t, func(t *testing.T) {
-				logs := new(bytes.Buffer)
-				l := logger.CreateLogger()
-				l.SetOptions(log.WithOutput(logs), log.WithLevel(log.InfoLevel))
-
-				opts := options.NewTerragruntOptions()
-				opts.NoAutoProviderCacheDir = true
-
-				for _, name := range tc.experiments {
-					require.NoError(t, opts.Experiments.EnableExperiment(name))
-				}
-
-				require.NoError(t, commands.RunAction(t.Context(), nil, l, opts, venv.MemVenv(), slowAction(l)))
-				assert.Equal(t, tc.wantLogLines, strings.Count(logs.String(), "\n"), logs)
-			})
-		})
-	}
+		require.NoError(t, commands.RunAction(t.Context(), nil, l, opts, venv.MemVenv(), slowAction(l)))
+		assert.Equal(t, 2, strings.Count(logs.String(), "\n"), logs)
+	})
 }
 
 // TestRunActionProgressReporterAnimated checks that only a terminal with text logs at info level, outside CI, draws.
@@ -360,8 +340,6 @@ func terminalRun(t *testing.T) (log.Logger, *options.TerragruntOptions, *venv.Ve
 
 	opts := options.NewTerragruntOptions()
 	opts.NoAutoProviderCacheDir = true
-
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.SlowTaskReporting))
 
 	return l, opts, v, term
 }

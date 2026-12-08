@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -123,7 +122,7 @@ const stateWithoutNewAttribute = `{
 func TestParseOutputMockStrategy(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, outputStrategyConfig, true)
+	cfg := parseOutputsConfig(t, outputStrategyConfig)
 
 	port := cfg.Outputs.Declaration("port")
 	require.NotNil(t, port)
@@ -193,7 +192,6 @@ outputs {
 			l := createLogger()
 			v := venv.MemVenv()
 			ctx, pctx := newTestParsingContext(t, config.DefaultTerragruntConfigPath)
-			require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 			_, err := resolveRunConfigString(
 				t,
@@ -214,7 +212,7 @@ outputs {
 func TestOutputStrategyRender(t *testing.T) {
 	t.Parallel()
 
-	cfg := parseOutputsConfig(t, outputStrategyConfig, true)
+	cfg := parseOutputsConfig(t, outputStrategyConfig)
 
 	var rendered bytes.Buffer
 
@@ -222,7 +220,7 @@ func TestOutputStrategyRender(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, n)
 
-	roundTrip := parseOutputsConfig(t, rendered.String(), true)
+	roundTrip := parseOutputsConfig(t, rendered.String())
 	assert.Equal(t, *cfg.Outputs, *roundTrip.Outputs)
 
 	ctyVal, err := config.TerragruntConfigAsCty(cfg)
@@ -317,13 +315,7 @@ func TestDependencyReadsOutputMockStrategies(t *testing.T) {
 				vpcConfig: secretOutputs(`"validate"`, "", strict, ""),
 				command:   "plan",
 			},
-			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
-				t.Helper()
-
-				var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-				require.ErrorAs(t, err, &noOutputsErr)
-			},
+			check: expectSecretInputs("absent", "absent"),
 		},
 		{
 			name: "render reads the mock of an output whose allowed_commands exclude render",
@@ -1115,7 +1107,6 @@ func resolveDependent(t *testing.T, run *dependentRun) (*config.TerragruntConfig
 	v := venv.MemVenv().WithFS(fsys).WithExec(vexec.NewMemExec(tofuOutputStub(state)))
 	ctx, pctx := newDependentParsingContext(t, appConfigPath, run.command)
 	pctx.SkipOutput = run.skipOutput
-	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OutputsBlock))
 
 	return new(config.Store).ResolveRunConfig(ctx, l, v, pctx, appConfigPath)
 }
@@ -1346,7 +1337,6 @@ func (b *matrixBlock) expect(t *testing.T, applied bool, cfg *config.TerragruntC
 	t.Helper()
 
 	expected := map[string]string{"vpc_id": "absent", "cfg_old": "absent", "cfg_new": "absent"}
-	mocked := false
 
 	if applied {
 		expected["cfg_old"] = "real"
@@ -1360,8 +1350,6 @@ func (b *matrixBlock) expect(t *testing.T, applied bool, cfg *config.TerragruntC
 		if strategy != nil {
 			merge = cmp.Or(strategy.merge, "no_merge")
 		}
-
-		mocked = mocked || allowed
 
 		switch {
 		case !applied && allowed && output.name == "cfg":
@@ -1379,14 +1367,6 @@ func (b *matrixBlock) expect(t *testing.T, applied bool, cfg *config.TerragruntC
 		case applied && allowed && merge == "deep_map_only":
 			expected["cfg_new"] = output.new
 		}
-	}
-
-	if !applied && !mocked {
-		var noOutputsErr config.TerragruntOutputTargetNoOutputs
-
-		require.ErrorAs(t, err, &noOutputsErr)
-
-		return
 	}
 
 	require.NoError(t, err)

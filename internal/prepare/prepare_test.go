@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/codegen"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/prepare"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate"
 	"github.com/gruntwork-io/terragrunt/internal/report"
@@ -202,7 +201,6 @@ func TestPrepareInitInPlaceKeepsNullVarsFileWhenConfigIsElsewhere(t *testing.T) 
 	require.NoError(t, err)
 
 	opts.WorkingDir = unitDir
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 
 	var initRan atomic.Bool
 
@@ -238,8 +236,6 @@ func prepareSourceInPlace(
 	cfg *config.TerragruntConfig,
 ) *options.TerragruntOptions {
 	t.Helper()
-
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 
 	cfg.Terraform = &config.TerraformConfig{NoDotTerragruntCache: new(true)}
 

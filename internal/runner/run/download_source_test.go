@@ -1400,7 +1400,6 @@ func TestDownloadSourceWithCASOfflineDamagedStoreFails(t *testing.T) {
 	require.NoError(t, err)
 
 	opts.Experiments = experiment.NewExperiments()
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.OfflineCAS))
 
 	cfg := &runcfg.RunConfig{
 		Terraform: runcfg.TerraformConfig{
@@ -1485,7 +1484,6 @@ func TestDownloadSourceWithCASOfflineMissFails(t *testing.T) {
 	require.NoError(t, err)
 
 	opts.Experiments = experiment.NewExperiments()
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.OfflineCAS))
 	opts.CASOffline = true
 
 	cfg := &runcfg.RunConfig{
@@ -1544,7 +1542,6 @@ func TestDownloadSourceWithCASOfflineInitFailureFails(t *testing.T) {
 	require.NoError(t, err)
 
 	opts.Experiments = experiment.NewExperiments()
-	require.NoError(t, opts.Experiments.EnableExperiment(experiment.OfflineCAS))
 	opts.CASOffline = true
 
 	cfg := &runcfg.RunConfig{

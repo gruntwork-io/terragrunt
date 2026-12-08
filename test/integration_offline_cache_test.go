@@ -77,11 +77,11 @@ func TestOfflineCacheServesGitTag(t *testing.T) {
 	repo := newOfflineCacheRepo(t, "tagged")
 	source := repo.Source(offlineCacheModuleDir, offlineCacheTag)
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "tagged", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
 	})
@@ -109,7 +109,7 @@ func TestOfflineCacheRunAllServesDependentUnits(t *testing.T) {
 			"\ndependencies {\n  paths = [\"../first\"]\n}\n",
 	)
 
-	report := env.run(t, unsandboxed, env.runCommand(root, "--all", offlineCacheExperimentFlag))
+	report := env.run(t, unsandboxed, env.runCommand(root, "--all"))
 	requireOfflineCacheSuccess(t, report)
 
 	for _, unit := range []string{"first", "second"} {
@@ -119,7 +119,7 @@ func TestOfflineCacheRunAllServesDependentUnits(t *testing.T) {
 	requireNoHitsDuring(t, first.server, func() {
 		requireNoHitsDuring(t, second.server, func() {
 			report := env.run(
-				t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+				t, noNetwork, env.runCommand(root, "--all", offlineCacheOfflineFlag),
 			)
 			requireOfflineCacheSuccess(t, report)
 		})
@@ -161,14 +161,14 @@ func TestOfflineCacheRunAllKeepsCurrentDownload(t *testing.T) {
 
 			writeFixtureFile(t, filepath.Join(root, "app", "terragrunt.hcl"), unitConfig)
 
-			report := env.run(t, unsandboxed, env.runCommand(root, "--all", offlineCacheExperimentFlag))
+			report := env.run(t, unsandboxed, env.runCommand(root, "--all"))
 			requireOfflineCacheSuccess(t, report)
 
 			require.NoError(t, os.RemoveAll(env.storePath()))
 
 			requireNoHitsDuring(t, repo.server, func() {
 				report := env.run(
-					t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+					t, noNetwork, env.runCommand(root, "--all", offlineCacheOfflineFlag),
 				)
 				requireOfflineCacheSuccess(t, report)
 			})
@@ -190,13 +190,13 @@ func TestOfflineCacheServesGitBranchAsRecorded(t *testing.T) {
 	repo := newOfflineCacheRepo(t, "recorded")
 	source := repo.Source(offlineCacheModuleDir, offlineCacheBranch)
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
 	repo.Commit(t, "upstream")
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "recorded", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
 	})
@@ -212,11 +212,11 @@ func TestOfflineCacheServesGitCommit(t *testing.T) {
 	head := repo.Commit(t, "pinned commit")
 	source := repo.Source(offlineCacheModuleDir, head)
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "pinned commit", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
 	})
@@ -251,13 +251,11 @@ func TestOfflineCacheServesHTTPArchive(t *testing.T) {
 			archive := newOfflineCacheArchive(t, "archived", "v1")
 			source := archive.Source(tc.query(archive))
 
-			report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+			report, _ := env.runUnit(t, unsandboxed, source)
 			requireOfflineCacheSuccess(t, report)
 
 			requireNoHitsDuring(t, archive.server, func() {
-				report, unitDir := env.runUnit(
-					t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag,
-				)
+				report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 				requireOfflineCacheSuccess(t, report)
 				assert.Equal(t, "archived", readDownloadedFile(t, unitDir, offlineCacheMarkerFile))
 			})
@@ -287,20 +285,14 @@ func TestOfflineCacheServesOCIModule(t *testing.T) {
 
 	source := "oci://" + registry.Address() + "/modules?tag=v1"
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
-	report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+	report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 	requireOfflineCacheSuccess(t, report)
 	assert.Equal(t, "oci", readDownloadedFile(t, unitDir, offlineCacheMarkerFile))
 
-	report, _ = env.runUnit(
-		t,
-		noNetwork,
-		"oci://"+registry.Address()+"/modules?tag=v2",
-		offlineCacheExperimentFlag,
-		offlineCacheOfflineFlag,
-	)
+	report, _ = env.runUnit(t, noNetwork, "oci://"+registry.Address()+"/modules?tag=v2", offlineCacheOfflineFlag)
 	requireOfflineMiss(t, report, registry.Address()+"/modules?tag=v2", "")
 }
 
@@ -316,24 +308,22 @@ func TestOfflineCacheChecksumPinNeedsNoRecordedProbe(t *testing.T) {
 	validated := newOfflineCacheArchive(t, "validated", "v1")
 	pinnedSource := pinned.Source("checksum=sha256:" + pinned.SHA256())
 
-	report, _ := env.runUnit(t, unsandboxed, pinnedSource, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, pinnedSource)
 	requireOfflineCacheSuccess(t, report)
 
-	report, _ = env.runUnit(t, unsandboxed, validated.Source(""), offlineCacheExperimentFlag)
+	report, _ = env.runUnit(t, unsandboxed, validated.Source(""))
 	requireOfflineCacheSuccess(t, report)
 
 	require.NoError(t, os.RemoveAll(filepath.Join(env.storePath(), "probes")))
 
 	requireNoHitsDuring(t, pinned.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, pinnedSource, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+		report, unitDir := env.runUnit(t, noNetwork, pinnedSource, offlineCacheOfflineFlag)
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "pinned", readDownloadedFile(t, unitDir, offlineCacheMarkerFile))
 	})
 
 	requireNoHitsDuring(t, validated.server, func() {
-		report, _ := env.runUnit(
-			t, noNetwork, validated.Source(""), offlineCacheExperimentFlag, offlineCacheOfflineFlag,
-		)
+		report, _ := env.runUnit(t, noNetwork, validated.Source(""), offlineCacheOfflineFlag)
 		requireOfflineMiss(t, report, validated.server.Host(), "")
 	})
 }
@@ -351,7 +341,7 @@ func TestOfflineCacheServesLocalSource(t *testing.T) {
 	writeFixtureFile(t, filepath.Join(root, "module", offlineCacheMarkerFile), "local")
 	writeFixtureFile(t, filepath.Join(unitDir, "terragrunt.hcl"), terraformSourceConfig("../module"))
 
-	report := env.run(t, noNetwork, env.runCommand(unitDir, offlineCacheExperimentFlag, offlineCacheOfflineFlag))
+	report := env.run(t, noNetwork, env.runCommand(unitDir, offlineCacheOfflineFlag))
 	requireOfflineCacheSuccess(t, report)
 	assert.Equal(t, "local", readDownloadedFile(t, filepath.Join(unitDir, ".terragrunt-cache"), offlineCacheMarkerFile))
 }
@@ -369,7 +359,6 @@ func TestOfflineCacheNoCASIgnoresOffline(t *testing.T) {
 		t,
 		unsandboxed,
 		repo.Source(offlineCacheModuleDir, offlineCacheTag),
-		offlineCacheExperimentFlag,
 		offlineCacheOfflineFlag,
 		"--no-cas",
 	)
@@ -391,13 +380,7 @@ func TestOfflineCacheMissFailsNamingSource(t *testing.T) {
 		repo := newOfflineCacheRepo(t, "unfetched")
 
 		requireNoHitsDuring(t, repo.server, func() {
-			report, _ := env.runUnit(
-				t,
-				noNetwork,
-				repo.Source(offlineCacheModuleDir, offlineCacheTag),
-				offlineCacheExperimentFlag,
-				offlineCacheOfflineFlag,
-			)
+			report, _ := env.runUnit(t, noNetwork, repo.Source(offlineCacheModuleDir, offlineCacheTag), offlineCacheOfflineFlag)
 			requireOfflineMiss(t, report, repo.server.Host(), offlineCacheTag)
 		})
 	})
@@ -408,9 +391,7 @@ func TestOfflineCacheMissFailsNamingSource(t *testing.T) {
 		env := newOfflineCacheEnv(t)
 		repo := newOfflineCacheRepo(t, "cached")
 
-		report, _ := env.runUnit(
-			t, unsandboxed, repo.Source(offlineCacheModuleDir, offlineCacheTag), offlineCacheExperimentFlag,
-		)
+		report, _ := env.runUnit(t, unsandboxed, repo.Source(offlineCacheModuleDir, offlineCacheTag))
 		requireOfflineCacheSuccess(t, report)
 
 		requireNoHitsDuring(t, repo.server, func() {
@@ -418,7 +399,6 @@ func TestOfflineCacheMissFailsNamingSource(t *testing.T) {
 				t,
 				noNetwork,
 				repo.Source(offlineCacheModuleDir, offlineCacheBranch),
-				offlineCacheExperimentFlag,
 				offlineCacheOfflineFlag,
 			)
 			requireOfflineMiss(t, report, repo.server.Host(), offlineCacheBranch)
@@ -432,9 +412,7 @@ func TestOfflineCacheMissFailsNamingSource(t *testing.T) {
 		archive := newOfflineCacheArchive(t, "unfetched", "v1")
 
 		requireNoHitsDuring(t, archive.server, func() {
-			report, _ := env.runUnit(
-				t, noNetwork, archive.Source(""), offlineCacheExperimentFlag, offlineCacheOfflineFlag,
-			)
+			report, _ := env.runUnit(t, noNetwork, archive.Source(""), offlineCacheOfflineFlag)
 			requireOfflineMiss(t, report, archive.server.Host(), "")
 		})
 	})
@@ -446,11 +424,11 @@ func TestOfflineCacheMissFailsNamingSource(t *testing.T) {
 		archive := newOfflineCacheArchive(t, "unrecordable", "")
 		source := archive.Source("checksum=file:" + archive.ChecksumFileURL())
 
-		report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+		report, _ := env.runUnit(t, unsandboxed, source)
 		requireOfflineCacheSuccess(t, report)
 
 		requireNoHitsDuring(t, archive.server, func() {
-			report, _ := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+			report, _ := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 			require.True(t, report.CASOffline, "the error does not unwrap to cas.ErrCASOffline: %s", report.Error)
 			require.Len(t, report.OfflineUnrecordable, 1, "got: %s", report.Error)
 			assert.Contains(t, report.OfflineUnrecordable[0], archive.server.Host())
@@ -463,13 +441,11 @@ func TestOfflineCacheMissFailsNamingSource(t *testing.T) {
 		env := newOfflineCacheEnv(t)
 		archive := newOfflineCacheArchive(t, "unrecorded", "")
 
-		report, _ := env.runUnit(t, unsandboxed, archive.Source(""), offlineCacheExperimentFlag)
+		report, _ := env.runUnit(t, unsandboxed, archive.Source(""))
 		requireOfflineCacheSuccess(t, report)
 
 		requireNoHitsDuring(t, archive.server, func() {
-			report, _ := env.runUnit(
-				t, noNetwork, archive.Source(""), offlineCacheExperimentFlag, offlineCacheOfflineFlag,
-			)
+			report, _ := env.runUnit(t, noNetwork, archive.Source(""), offlineCacheOfflineFlag)
 			requireOfflineMiss(t, report, archive.server.Host(), "")
 		})
 	})
@@ -500,9 +476,7 @@ func TestOfflineCacheReportsEveryMissInOnePass(t *testing.T) {
 			terraformSourceConfig(second.Source(offlineCacheModuleDir, offlineCacheTag)),
 		)
 
-		report := env.run(
-			t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
-		)
+		report := env.run(t, noNetwork, env.runCommand(root, "--all", offlineCacheOfflineFlag))
 
 		requireOfflineMiss(t, report, first.server.Host(), offlineCacheTag)
 		requireOfflineMiss(t, report, second.server.Host(), offlineCacheTag)
@@ -525,7 +499,7 @@ func TestOfflineCacheReportsEveryMissInOnePass(t *testing.T) {
 		}
 
 		report := env.run(
-			t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+			t, noNetwork, env.runCommand(root, "--all", offlineCacheOfflineFlag),
 		)
 
 		requireOfflineMiss(t, report, repo.server.Host(), offlineCacheTag)
@@ -553,7 +527,7 @@ func TestOfflineCacheReportsEveryMissInOnePass(t *testing.T) {
 		)
 
 		report := env.run(
-			t, noNetwork, env.runCommand(root, "--all", offlineCacheExperimentFlag, offlineCacheOfflineFlag),
+			t, noNetwork, env.runCommand(root, "--all", offlineCacheOfflineFlag),
 		)
 
 		requireOfflineMiss(t, report, first.server.Host(), offlineCacheTag)
@@ -582,8 +556,7 @@ unit "second" {
 		report := env.run(
 			t,
 			noNetwork,
-			"terragrunt stack generate --non-interactive "+offlineCacheExperimentFlag+" "+
-				offlineCacheOfflineFlag+" --working-dir "+stackDir,
+			"terragrunt stack generate --non-interactive "+offlineCacheOfflineFlag+" --working-dir "+stackDir,
 		)
 
 		requireOfflineMiss(t, report, first.server.Host(), offlineCacheTag)
@@ -601,13 +574,13 @@ func TestOfflineCacheMissingContentFailsWithRepairError(t *testing.T) {
 	repo := newOfflineCacheRepo(t, "stored")
 	source := repo.Source(offlineCacheModuleDir, offlineCacheTag)
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
 	require.NoError(t, os.RemoveAll(filepath.Join(env.storePath(), "blobs")))
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, _ := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+		report, _ := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 		require.NotEmpty(t, report.Error, "the command succeeded")
 		require.Len(t, report.OfflineRepairs, 1, "want one repair error, got: %s", report.Error)
 		assert.Contains(t, report.OfflineRepairs[0], repo.server.Host())
@@ -624,11 +597,11 @@ func TestOfflineCachePinnedSourceServedWithoutNetwork(t *testing.T) {
 	repo := newOfflineCacheRepo(t, "tagged")
 	source := repo.Source(offlineCacheModuleDir, offlineCacheTag)
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag)
+		report, unitDir := env.runUnit(t, noNetwork, source)
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "tagged", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
 	})
@@ -644,15 +617,15 @@ func TestOfflineCacheProbeTTLServesBranchWithoutNetwork(t *testing.T) {
 	repo := newOfflineCacheRepo(t, "branch")
 	source := repo.Source(offlineCacheModuleDir, offlineCacheBranch)
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, "--cas-probe-ttl 1h")
+		report, unitDir := env.runUnit(t, noNetwork, source, "--cas-probe-ttl 1h")
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "branch", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
 
-		report, _ = env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag)
+		report, _ = env.runUnit(t, noNetwork, source)
 		assert.NotEmpty(t, report.Error, "a branch resolved without the network at the default TTL")
 	})
 }
@@ -667,48 +640,28 @@ func TestOfflineCacheRefreshAsksTheRemote(t *testing.T) {
 	repo := newOfflineCacheRepo(t, "before")
 	source := repo.Source(offlineCacheModuleDir, offlineCacheBranch)
 
-	report, _ := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag)
+	report, _ := env.runUnit(t, unsandboxed, source)
 	requireOfflineCacheSuccess(t, report)
 
 	repo.Commit(t, "after")
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, "--cas-probe-ttl 1h")
+		report, unitDir := env.runUnit(t, noNetwork, source, "--cas-probe-ttl 1h")
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "before", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
 
-		report, _ = env.runUnit(
-			t, noNetwork, source, offlineCacheExperimentFlag, "--cas-probe-ttl 1h", offlineCacheRefreshFlag,
-		)
+		report, _ = env.runUnit(t, noNetwork, source, "--cas-probe-ttl 1h", offlineCacheRefreshFlag)
 		assert.NotEmpty(t, report.Error, "--cas-refresh resolved a branch without the network")
 	})
 
-	report, unitDir := env.runUnit(t, unsandboxed, source, offlineCacheExperimentFlag, offlineCacheRefreshFlag)
+	report, unitDir := env.runUnit(t, unsandboxed, source, offlineCacheRefreshFlag)
 	requireOfflineCacheSuccess(t, report)
 	assert.Equal(t, "after", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
+		report, unitDir := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag)
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "after", readDownloadedFile(t, unitDir, offlineCacheModuleMarker))
-	})
-}
-
-// TestOfflineCacheRecordsNothingWithoutExperiment fills the store with the
-// experiment off and checks that an offline run has no answer to serve.
-func TestOfflineCacheRecordsNothingWithoutExperiment(t *testing.T) {
-	t.Parallel()
-
-	env := newOfflineCacheEnv(t)
-	repo := newOfflineCacheRepo(t, "unrecorded")
-	source := repo.Source(offlineCacheModuleDir, offlineCacheTag)
-
-	report, _ := env.runUnit(t, unsandboxed, source)
-	requireOfflineCacheSuccess(t, report)
-
-	requireNoHitsDuring(t, repo.server, func() {
-		report, _ := env.runUnit(t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag)
-		requireOfflineMiss(t, report, repo.server.Host(), offlineCacheTag)
 	})
 }
 
@@ -722,7 +675,7 @@ func TestOfflineCacheStackGenerate(t *testing.T) {
 	unfetched := newOfflineCacheRepo(t, "unfetched")
 	source := repo.Source(offlineCacheUnitDir, offlineCacheTag)
 
-	report := env.run(t, unsandboxed, stackGenerateCommand(t, source, offlineCacheExperimentFlag))
+	report := env.run(t, unsandboxed, stackGenerateCommand(t, source))
 	requireOfflineCacheSuccess(t, report)
 
 	requireNoHitsDuring(t, repo.server, func() {
@@ -731,8 +684,7 @@ func TestOfflineCacheStackGenerate(t *testing.T) {
 		report := env.run(
 			t,
 			noNetwork,
-			"terragrunt stack generate --non-interactive "+offlineCacheExperimentFlag+" "+
-				offlineCacheOfflineFlag+" --working-dir "+stackDir,
+			"terragrunt stack generate --non-interactive "+offlineCacheOfflineFlag+" --working-dir "+stackDir,
 		)
 		requireOfflineCacheSuccess(t, report)
 		assert.Equal(t, "stacked", readDownloadedFile(t, stackDir, ".terragrunt-stack/app/"+offlineCacheMarkerFile))
@@ -742,12 +694,7 @@ func TestOfflineCacheStackGenerate(t *testing.T) {
 		report := env.run(
 			t,
 			noNetwork,
-			stackGenerateCommand(
-				t,
-				unfetched.Source(offlineCacheUnitDir, offlineCacheTag),
-				offlineCacheExperimentFlag,
-				offlineCacheOfflineFlag,
-			),
+			stackGenerateCommand(t, unfetched.Source(offlineCacheUnitDir, offlineCacheTag), offlineCacheOfflineFlag),
 		)
 		requireOfflineMiss(t, report, unfetched.server.Host(), offlineCacheTag)
 	})
@@ -761,18 +708,18 @@ func TestOfflineCacheCatalog(t *testing.T) {
 	env := newOfflineCacheEnv(t)
 	repo := newOfflineCacheRepo(t, "catalogued")
 
-	report := env.run(t, unsandboxed, catalogCommand(t, repo, offlineCacheExperimentFlag))
+	report := env.run(t, unsandboxed, catalogCommand(t, repo))
 	requireOfflineCacheSuccess(t, report)
 
 	requireNoHitsDuring(t, repo.server, func() {
-		report := env.run(t, noNetwork, catalogCommand(t, repo, offlineCacheExperimentFlag, offlineCacheOfflineFlag))
+		report := env.run(t, noNetwork, catalogCommand(t, repo, offlineCacheOfflineFlag))
 		requireOfflineCacheSuccess(t, report)
 		assert.Contains(t, parseCatalogJSONL(t, report.Stdout), offlineCacheModuleDir)
 	})
 }
 
-// TestOfflineCacheFlagValidation checks the flag rules the experiment page
-// documents. Both are settled before any source is resolved.
+// TestOfflineCacheFlagValidation checks that --cas-offline and --cas-refresh
+// refuse each other before any source is resolved.
 func TestOfflineCacheFlagValidation(t *testing.T) {
 	t.Parallel()
 
@@ -783,26 +730,13 @@ func TestOfflineCacheFlagValidation(t *testing.T) {
 	t.Run("offline and refresh together", func(t *testing.T) {
 		t.Parallel()
 
-		report, _ := env.runUnit(
-			t, noNetwork, source, offlineCacheExperimentFlag, offlineCacheOfflineFlag, offlineCacheRefreshFlag,
-		)
+		report, _ := env.runUnit(t, noNetwork, source, offlineCacheOfflineFlag, offlineCacheRefreshFlag)
 		assert.True(t, report.OfflineRefreshConflict, "want the flag conflict, got: %s", report.Error)
 	})
 
 	t.Cleanup(func() {
 		assert.Zero(t, repo.server.Hits(), "flag validation reached the repository")
 	})
-
-	for _, flag := range []string{offlineCacheOfflineFlag, offlineCacheRefreshFlag, "--cas-probe-ttl 1h"} {
-		name := strings.TrimPrefix(strings.Fields(flag)[0], "--")
-
-		t.Run(name+" without the experiment", func(t *testing.T) {
-			t.Parallel()
-
-			report, _ := env.runUnit(t, noNetwork, source, flag)
-			assert.Equal(t, []string{name}, report.ExperimentRequired, "got: %s", report.Error)
-		})
-	}
 }
 
 // stackGenerateCommand writes a stack with one unit sourcing source and

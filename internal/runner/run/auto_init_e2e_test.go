@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds"
@@ -402,8 +401,6 @@ resource "null_resource" "this" {
 				cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{Source: tc.source}}
 
 				if tc.inPlace {
-					require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
-
 					cfg.Terraform.NoDotTerragruntCache = true
 				}
 
@@ -480,7 +477,6 @@ func TestRunAutoInitCountsCommandEnvVarsOfTheVariablesInitReads(t *testing.T) {
 			} {
 				opts := newRunE2EOpts(t, s, command)
 				opts.AutoInit = true
-				require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 
 				cfg := &runcfg.RunConfig{
 					Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true, ExtraArgs: extraArgs},
@@ -522,7 +518,6 @@ func TestRunExplicitInitRemovesInitRequiredFile(t *testing.T) {
 	for _, command := range []string{tf.CommandNameInit, tf.CommandNamePlan} {
 		opts := newRunE2EOpts(t, s, command)
 		opts.AutoInit = true
-		require.NoError(t, opts.Experiments.EnableExperiment(experiment.NoDotTerragruntCache))
 
 		cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{NoDotTerragruntCache: true}}
 
