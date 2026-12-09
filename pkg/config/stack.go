@@ -19,6 +19,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/spinner"
 	"github.com/gruntwork-io/terragrunt/internal/strict"
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
@@ -249,6 +250,8 @@ func GenerateStackFile(
 		return err
 	}
 
+	impl := registryImplementation(ctx, l, v, pctx, stackFile)
+
 	genOpts := generateOpts{
 		rootWorkingDir:   pctx.RootWorkingDir,
 		logShowAbsPaths:  pctx.LogShowAbsPaths,
@@ -269,7 +272,7 @@ func GenerateStackFile(
 		quietParserOpts:  pctx.WithDiagnosticsDiscarded().ParserOptions(l, v),
 		diagsMu:          new(sync.Mutex),
 		reportTryDefault: reportTryDefault,
-		tfrGetter:        getter.NewRegistryGetter(l, v),
+		tfrGetter:        getter.NewRegistryGetter(l, v).WithTofuImplementation(impl),
 		// One getter per stack, so every component shares its credential resolution.
 		ociGetter: getter.NewOCIGetter(l, v),
 	}
@@ -2843,4 +2846,67 @@ func withDefaultRegistryHost(v *venv.Venv, impl tfimpl.Type, packageURL string) 
 	}
 
 	return forced + "::" + u.String()
+}
+
+// registryImplementation probes the selected binary when stackFile has a tfr source, and returns OpenTofu otherwise.
+func registryImplementation(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	pctx *ParsingContext,
+	stackFile *StackConfig,
+) tfimpl.Type {
+	if !hasRegistrySource(pctx, stackFile) {
+		return tfimpl.OpenTofu
+	}
+
+	_, probe, err := run.PopulateTFVersion(ctx, l, v, run.PopulateTFVersionInput{
+		TFOpts:       tfRunOptsFromPctx(v, pctx),
+		WorkingDir:   pctx.WorkingDir,
+		VersionFiles: pctx.VersionManagerFileName,
+	})
+	if err != nil {
+		l.Debugf(
+			"Failed to detect the OpenTofu/Terraform implementation of %s: %v",
+			tfimpl.BinaryOrDefault(v.Exec, pctx.TFPath),
+			err,
+		)
+
+		return tfimpl.OpenTofu
+	}
+
+	return probe.Type
+}
+
+// hasRegistrySource reports whether an enabled unit or stack of stackFile fetches a tfr source after the source map.
+func hasRegistrySource(pctx *ParsingContext, stackFile *StackConfig) bool {
+	sources := make([]string, 0, len(stackFile.Units)+len(stackFile.Stacks))
+
+	for _, unit := range stackFile.Units {
+		if unit.IsEnabled() {
+			sources = append(sources, unit.Source)
+		}
+	}
+
+	for _, stack := range stackFile.Stacks {
+		if stack.IsEnabled() {
+			sources = append(sources, stack.Source)
+		}
+	}
+
+	return slices.ContainsFunc(sources, func(source string) bool {
+		mapped, err := adjustSourceWithMap(pctx.SourceMap, source, pctx.TerragruntStackConfigPath)
+		if err != nil {
+			return false
+		}
+
+		base, _ := getter.SourceDirSubdir(mapped)
+		if forced, _ := getter.SplitForcedGetter(base); forced != "" {
+			return strings.EqualFold(forced, getter.SchemeTFR)
+		}
+
+		u, err := url.Parse(base)
+
+		return err == nil && u.Scheme == getter.SchemeTFR
+	})
 }

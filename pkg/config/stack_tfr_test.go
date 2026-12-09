@@ -2,11 +2,16 @@ package config_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,14 +20,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
+	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/tf/cliconfig"
 	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
+	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
+	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 )
 
 // The module address, version and token the in-process registry serves.
@@ -58,7 +70,7 @@ func TestGenerateStackTFRReachesGetter(t *testing.T) {
 
 			stackPath := ociStackFixture(t, v.FS, tc.kind, tc.source+"?version="+tfrTestVersion)
 
-			err := generateCatalogStack(t, v, stackPath)
+			err := generateTFRStack(t, v, stackPath)
 			require.ErrorIs(t, err, vhttp.ErrNoNetwork, "the registry getter must send the service discovery request")
 		})
 	}
@@ -96,7 +108,7 @@ func TestGenerateStackTFRBadCredentialsFileFails(t *testing.T) {
 
 			stackPath := ociStackFixture(t, v.FS, "unit", "tfr://"+ociTestRegistry+"/"+tfrTestModule+"?version="+tfrTestVersion)
 
-			err := generateCatalogStack(t, v, stackPath)
+			err := generateTFRStack(t, v, stackPath)
 			require.ErrorIs(t, err, tc.expected)
 		})
 	}
@@ -199,7 +211,7 @@ func TestGenerateStackTFRGeneratesComponent(t *testing.T) {
 			v := tfrCatalogVenv(t, registry, tc.env)
 			stackPath := catalogLiveStack(t, v, tc.kind, tc.source, tc.attrs...)
 
-			err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
+			err := generateTFRStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
 			require.NoError(t, err)
 
 			assert.FileExists(t, filepath.Join(filepath.Dir(stackPath), config.StackDir, "svc", tc.wantFile))
@@ -229,7 +241,7 @@ func TestGenerateStackTFRCatalogUpdateSourceWithCAS(t *testing.T) {
 			v := tfrCatalogVenv(t, registry, nil)
 			stackPath := catalogLiveStack(t, v, "stack", tfrCatalogSource(registry.Listener.Addr().String(), "stacks/svc"))
 
-			err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
+			err := generateTFRStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
 			require.NoError(t, err)
 
 			content, err := vfs.ReadFile(v.FS, filepath.Join(
@@ -251,7 +263,7 @@ func TestGenerateStackTFRCASOfflineMissFails(t *testing.T) {
 	v := tfrCatalogVenv(t, registry, nil)
 	stackPath := catalogLiveStack(t, v, "stack", tfrCatalogSource(registry.Listener.Addr().String(), "stacks/svc"))
 
-	err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.CASOffline = true })
+	err := generateTFRStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.CASOffline = true })
 	require.ErrorIs(t, err, cas.ErrCASOffline)
 
 	assert.NoFileExists(t, filepath.Join(filepath.Dir(stackPath), config.StackDir, "svc", config.DefaultStackFile))
@@ -278,12 +290,12 @@ func TestGenerateStackTFRCASOfflineHitServesStore(t *testing.T) {
 			source := tc.source(registry.Listener.Addr().String(), "stacks/svc")
 
 			v := tfrCatalogVenv(t, registry, nil)
-			require.NoError(t, generateCatalogStack(t, v, catalogLiveStack(t, v, "stack", source)))
+			require.NoError(t, generateTFRStack(t, v, catalogLiveStack(t, v, "stack", source)))
 
 			offline := v.WithHTTP(vhttp.NewNoNetworkClient())
 			stackPath := catalogLiveStack(t, offline, "stack", source)
 
-			err := generateCatalogStack(t, offline, stackPath, func(pctx *config.ParsingContext) { pctx.CASOffline = true })
+			err := generateTFRStack(t, offline, stackPath, func(pctx *config.ParsingContext) { pctx.CASOffline = true })
 			require.NoError(t, err)
 
 			assert.FileExists(t, filepath.Join(filepath.Dir(stackPath), config.StackDir, "svc", config.DefaultStackFile))
@@ -313,13 +325,13 @@ func TestGenerateStackTFRRepeatGenerationSkipsDownload(t *testing.T) {
 			v := tfrCatalogVenv(t, registry, nil)
 
 			stackPath := catalogLiveStack(t, v, "stack", source)
-			require.NoError(t, generateCatalogStack(t, v, stackPath))
+			require.NoError(t, generateTFRStack(t, v, stackPath))
 
 			downloads := registry.downloads.Load()
 			require.Positive(t, downloads, "the first generation must download the package")
 
 			stackPath = catalogLiveStack(t, v, "stack", source)
-			require.NoError(t, generateCatalogStack(t, v, stackPath))
+			require.NoError(t, generateTFRStack(t, v, stackPath))
 			assert.Equal(t, downloads, registry.downloads.Load(), "the second generation must link the stored package")
 		})
 	}
@@ -346,7 +358,7 @@ func TestGenerateStackTFRDefaultRegistryHostKeysStore(t *testing.T) {
 			second := newTFRRegistry(t, "")
 
 			v := tfrCatalogVenv(t, first, map[string]string{"TG_TF_DEFAULT_REGISTRY_HOST": first.Listener.Addr().String()})
-			require.NoError(t, generateCatalogStack(t, v, catalogLiveStack(t, v, "stack", tc.source)))
+			require.NoError(t, generateTFRStack(t, v, catalogLiveStack(t, v, "stack", tc.source)))
 			require.Positive(t, first.downloads.Load(), "the first registry must serve the first generation")
 
 			env := maps.Clone(v.Env)
@@ -354,12 +366,78 @@ func TestGenerateStackTFRDefaultRegistryHostKeysStore(t *testing.T) {
 			v = v.WithEnv(env)
 
 			stackPath := catalogLiveStack(t, v, "stack", tc.source)
-			require.NoError(t, generateCatalogStack(t, v, stackPath))
+			require.NoError(t, generateTFRStack(t, v, stackPath))
 
 			assert.FileExists(t, filepath.Join(filepath.Dir(stackPath), config.StackDir, "svc", config.DefaultStackFile))
 			assert.Positive(t, second.downloads.Load(), "the second registry must serve the second generation")
 		})
 	}
+}
+
+// TestGenerateStackTFRDefaultRegistryHostFollowsBinary: a hostless tfr:/// source uses the selected binary's registry.
+func TestGenerateStackTFRDefaultRegistryHostFollowsBinary(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		version  string
+		wantHost string
+		noCAS    bool
+	}{
+		{name: "terraform through the CAS", version: "Terraform v1.5.7\n", wantHost: "registry.terraform.io"},
+		{name: "terraform without the CAS", version: "Terraform v1.5.7\n", wantHost: "registry.terraform.io", noCAS: true},
+		{name: "opentofu through the CAS", version: "OpenTofu v1.7.2\n", wantHost: "registry.opentofu.org"},
+		{name: "opentofu without the CAS", version: "OpenTofu v1.7.2\n", wantHost: "registry.opentofu.org", noCAS: true},
+		{name: "no binary", wantHost: "registry.opentofu.org"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			hosts := &hostRecorder{}
+			v := venv.MemVenv().
+				WithEnv(map[string]string{"HOME": ociTestHome, "APPDATA": ociTestHome}).
+				WithUserHomeDir(func() (string, error) { return ociTestHome, nil }).
+				WithHTTP(hosts.client())
+
+			if tc.version != "" {
+				v = v.WithHandler(func(context.Context, vexec.Invocation) vexec.Result {
+					return vexec.Result{Stdout: []byte(tc.version)}
+				})
+			}
+
+			stackPath := ociStackFixture(t, v.FS, "unit", "tfr:///"+tfrTestModule+"?version="+tfrTestVersion)
+
+			err := generateTFRStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
+			require.Error(t, err)
+
+			assert.Equal(t, []string{tc.wantHost}, hosts.list())
+		})
+	}
+}
+
+// TestGenerateStackTFRProbeOnlyForRegistrySources: a stack without a tfr source does not run the binary.
+func TestGenerateStackTFRProbeOnlyForRegistrySources(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+
+	v := venv.MemVenv().
+		WithEnv(map[string]string{"HOME": ociTestHome}).
+		WithUserHomeDir(func() (string, error) { return ociTestHome, nil }).
+		WithHandler(func(context.Context, vexec.Invocation) vexec.Result {
+			calls.Add(1)
+
+			return vexec.Result{Stdout: []byte("Terraform v1.5.7\n")}
+		})
+
+	stackPath := ociStackFixture(t, v.FS, "unit", "https://"+ociTestRegistry+"/catalog.zip")
+
+	err := generateTFRStack(t, v, stackPath)
+	require.ErrorIs(t, err, vhttp.ErrNoNetwork)
+
+	assert.Zero(t, calls.Load())
 }
 
 // TestGenerateStackTFRRegistryCredentials: a private registry accepts the token from each credential source.
@@ -390,7 +468,7 @@ func TestGenerateStackTFRRegistryCredentials(t *testing.T) {
 
 			stackPath := catalogLiveStack(t, v, "unit", tfrCatalogSource(host, "modules/vpc"), "no_validation = true")
 
-			err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
+			err := generateTFRStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
 			require.NoError(t, err)
 
 			assert.FileExists(t, filepath.Join(filepath.Dir(stackPath), config.StackDir, "svc", "main.tf"))
@@ -425,7 +503,7 @@ func TestGenerateStackTFRRegistryRejectsCredentials(t *testing.T) {
 
 			stackPath := catalogLiveStack(t, v, "unit", tfrCatalogSource(host, "modules/vpc"), "no_validation = true")
 
-			err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
+			err := generateTFRStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
 
 			var apiErr getter.RegistryAPIErr
 			require.ErrorAs(t, err, &apiErr)
@@ -467,7 +545,7 @@ func TestGenerateStackTFRParallelUnitsWithRacing(t *testing.T) {
 			require.NoError(t, v.FS.MkdirAll(filepath.Dir(stackPath), 0o755))
 			require.NoError(t, vfs.WriteFile(v.FS, stackPath, []byte(body.String()), 0o644))
 
-			err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
+			err := generateTFRStack(t, v, stackPath, func(pctx *config.ParsingContext) { pctx.NoCAS = tc.noCAS })
 			require.NoError(t, err)
 
 			for _, unit := range units {
@@ -475,6 +553,36 @@ func TestGenerateStackTFRParallelUnitsWithRacing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hostRecorder is an HTTP client that answers 404 and records the hosts it is asked for.
+type hostRecorder struct {
+	hosts map[string]bool
+	mu    sync.Mutex
+}
+
+// client returns the vhttp client that records into r.
+func (r *hostRecorder) client() vhttp.Client {
+	return vhttp.NewMemClient(func(_ context.Context, req *http.Request) (*http.Response, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+
+		if r.hosts == nil {
+			r.hosts = map[string]bool{}
+		}
+
+		r.hosts[req.URL.Host] = true
+
+		return vhttp.Respond(http.StatusNotFound, nil, nil), nil
+	})
+}
+
+// list returns the recorded hosts in sorted order.
+func (r *hostRecorder) list() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return slices.Sorted(maps.Keys(r.hosts))
 }
 
 // tfrRegistry is an in-process module registry serving casCatalogFiles as one module version.
@@ -544,7 +652,7 @@ func tfrForcedCatalogSource(host, subdir string) string {
 	return "tfr::https://" + host + "/" + tfrTestModule + "//" + subdir + "?version=" + tfrTestVersion
 }
 
-// tfrCatalogVenv is casCatalogVenv trusting the registry, with APPDATA at its home and env added to its environment.
+// tfrCatalogVenv is casCatalogVenv trusting the registry, with APPDATA at its home, env added and an OpenTofu binary.
 func tfrCatalogVenv(t *testing.T, registry *tfrRegistry, env map[string]string) *venv.Venv {
 	t.Helper()
 
@@ -553,10 +661,13 @@ func tfrCatalogVenv(t *testing.T, registry *tfrRegistry, env map[string]string) 
 	merged["APPDATA"] = merged["HOME"]
 	maps.Copy(merged, env)
 
-	return v.WithEnv(merged).WithHTTP(registry.Client())
+	return v.WithEnv(merged).WithHTTP(registry.Client()).
+		WithHandler(func(context.Context, vexec.Invocation) vexec.Result {
+			return vexec.Result{Stdout: []byte("OpenTofu v1.7.2\n")}
+		})
 }
 
-// tfrCredentialsFile renders the credentials.tfrc.json that `tofu login` and `terraform login` write for host.
+// tfrCredentialsFile renders the credentials.tfrc.json that `tofu login` writes for host.
 func tfrCredentialsFile(host, token string) string {
 	hostname, _, _ := strings.Cut(host, ":")
 
@@ -578,4 +689,48 @@ func writeTFRCredentials(t *testing.T, v *venv.Venv, content string) {
 	path := filepath.Join(dir, "credentials.tfrc.json")
 	require.NoError(t, v.FS.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, vfs.WriteFile(v.FS, path, []byte(content), 0o600))
+}
+
+// generateTFRStack is generateCatalogStack with the run caches on the context.
+func generateTFRStack(
+	t *testing.T,
+	v *venv.Venv,
+	stackPath string,
+	configure ...func(pctx *config.ParsingContext),
+) error {
+	t.Helper()
+
+	l := logger.CreateLogger()
+	l.SetOptions(log.WithOutput(io.Discard))
+
+	pctx := config.NewParsingContext(config.WithStrictControls(controls.New()))
+	pctx.TerragruntStackConfigPath = stackPath
+	pctx.RootWorkingDir = filepath.Dir(stackPath)
+	pctx.WorkingDir = filepath.Dir(stackPath)
+	pctx.TerragruntConfigPath = stackPath
+	pctx.CASCloneDepth = 1
+	pctx.Experiments = experiment.NewExperiments()
+
+	for _, c := range configure {
+		c(pctx)
+	}
+
+	pool := worker.NewWorkerPool(options.DefaultParallelism)
+	pool.Start()
+
+	defer pool.Stop()
+
+	genErr := config.GenerateStackFile(
+		config.WithCaches(t.Context()),
+		l,
+		v,
+		new(config.Store),
+		pctx,
+		pool,
+		stackPath,
+		func(config.TryDefault) {},
+	)
+	waitErr := pool.Wait()
+
+	return errors.Join(genErr, waitErr)
 }

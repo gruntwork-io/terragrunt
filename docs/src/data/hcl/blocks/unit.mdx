@@ -167,7 +167,7 @@ The unit can declare the values it accepts in a [`values`](/reference/hcl/blocks
 
 <Since version="v1.3.0">
 
-`source` can also name a package in a module registry, e.g. `tfr://registry.opentofu.org/acme/units/aws//vpc?version=1.0.0`. The directory that `source` selects in the package must contain the unit's `terragrunt.hcl` file. To deploy a registry module that has no `terragrunt.hcl` file, give its [`tfr://` source](/reference/hcl/blocks/terraform#module-sources) to the `terraform` block of a unit instead. For a private registry, Terragrunt uses the token that `tofu login` or `terraform login` stores, or the `TG_TF_REGISTRY_TOKEN` environment variable.
+`source` can also name a package in a module registry, e.g. `tfr://registry.opentofu.org/acme/units/aws//vpc?version=1.0.0`. The directory that `source` selects in the package must contain the unit's `terragrunt.hcl` file. To deploy a registry module that has no `terragrunt.hcl` file, give its [`tfr://` source](/reference/hcl/blocks/terraform#module-sources) to the `terraform` block of a unit instead. For a private registry, Terragrunt uses the token that `tofu login` stores, or the `TG_TF_REGISTRY_TOKEN` environment variable.
 
 </Since>
 
