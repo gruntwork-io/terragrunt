@@ -311,9 +311,9 @@ func (g *CASGetter) matchGenericScheme(req *getter.Request) (string, string, boo
 			}
 		}
 
-		if scheme == SchemeOCI {
+		if scheme == SchemeOCI || scheme == SchemeTFR {
 			if u, perr := url.Parse(req.Src); perr == nil && (u.Scheme == SchemeHTTP || u.Scheme == SchemeHTTPS) {
-				u.Scheme = SchemeOCI
+				u.Scheme = scheme
 				src = u.String()
 			}
 		}

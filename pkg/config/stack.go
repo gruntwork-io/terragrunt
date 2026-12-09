@@ -24,6 +24,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/view"
@@ -268,6 +269,7 @@ func GenerateStackFile(
 		quietParserOpts:  pctx.WithDiagnosticsDiscarded().ParserOptions(l, v),
 		diagsMu:          new(sync.Mutex),
 		reportTryDefault: reportTryDefault,
+		tfrGetter:        getter.NewRegistryGetter(l, v),
 		// One getter per stack, so every component shares its credential resolution.
 		ociGetter: getter.NewOCIGetter(l, v),
 	}
@@ -552,6 +554,7 @@ type generateOpts struct {
 	autoIncludes     map[string]*inthclparse.AutoIncludeResolved
 	casInstance      *cas.CAS
 	ociGetter        *getter.OCIGetter
+	tfrGetter        *getter.RegistryGetter
 	sourceMap        map[string]string
 	diagsMu          *sync.Mutex
 	reportTryDefault func(TryDefault)
@@ -1418,9 +1421,10 @@ var stagedPackageSchemes = map[string]bool{
 	getter.SchemeHg:    true,
 	getter.SchemeSMB:   true,
 	getter.SchemeOCI:   true,
+	getter.SchemeTFR:   true,
 }
 
-// isPackageURL reports whether a detected source is a staged forced getter, an oci reference, or an http archive.
+// isPackageURL reports whether a detected source is a staged forced getter, a registry reference, or an http archive.
 func isPackageURL(detected string) bool {
 	if forced, _ := getter.SplitForcedGetter(detected); forced != "" {
 		return stagedPackageSchemes[strings.ToLower(forced)]
@@ -1432,7 +1436,7 @@ func isPackageURL(detected string) bool {
 	}
 
 	switch strings.ToLower(u.Scheme) {
-	case getter.SchemeOCI:
+	case getter.SchemeOCI, getter.SchemeTFR:
 		return true
 	case getter.SchemeHTTP, getter.SchemeHTTPS:
 		return getter.IsArchiveURL(u)
@@ -1459,6 +1463,7 @@ func stagePackage(
 	source string,
 ) (*stagedPackage, error) {
 	packageURL, subdir := getter.SourceDirSubdir(source)
+	packageURL = withDefaultRegistryHost(v, opts.tfrGetter.TofuImplementation, packageURL)
 
 	tempDir, err := vfs.MkdirTemp(v.FS, "", "terragrunt-cas-stack-package-")
 	if err != nil {
@@ -1483,6 +1488,7 @@ func stagePackage(
 			getter.WithDispatchFS(v.FS),
 			getter.WithDispatchVenv(v),
 			getter.WithOCIConfig(v),
+			getter.WithTFRConfig(opts.tfrGetter.TofuImplementation),
 		),
 	)
 
@@ -1598,7 +1604,7 @@ func copyFiles(
 
 // stackGetterOptions builds the getter options a component fetch needs, adding oci:// when enabled.
 func stackGetterOptions(opts *generateOpts) []getter.Option {
-	var clientOpts []getter.Option
+	clientOpts := []getter.Option{getter.WithTFRegistry(opts.tfrGetter)}
 
 	if opts.ociGetter != nil {
 		clientOpts = append(clientOpts, getter.WithOCI(opts.ociGetter))
@@ -2813,4 +2819,16 @@ func casFailureIsFinal(err error) bool {
 		errors.Is(err, cas.ErrRewriteIncomplete) ||
 		errors.Is(err, getter.ErrSubdirNotResolved) ||
 		errors.As(err, &packageErr)
+}
+
+// withDefaultRegistryHost returns packageURL with the default registry host when it is a hostless tfr:/// source.
+func withDefaultRegistryHost(v *venv.Venv, impl tfimpl.Type, packageURL string) string {
+	u, err := url.Parse(packageURL)
+	if err != nil || u.Scheme != getter.SchemeTFR || u.Host != "" || u.Opaque != "" {
+		return packageURL
+	}
+
+	u.Host = tfimpl.DefaultRegistryDomain(v.Env, impl)
+
+	return u.String()
 }

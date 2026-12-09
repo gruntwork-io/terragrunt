@@ -150,6 +150,48 @@ func TestCASGetter_TFRBareSchemeIsClaimed(t *testing.T) {
 	assert.Equal(t, "tfr", req.Forced, "matchGenericScheme must set Forced=tfr")
 }
 
+// TestCASGetter_TFRForcedSourceIsCanonicalized: a forced tfr request reaches the CAS dispatch as a tfr:// URL.
+func TestCASGetter_TFRForcedSourceIsCanonicalized(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name string
+		src  string
+	}{
+		{name: "https", src: "https://registry.example.com/terraform-aws-modules/vpc/aws?version=3.3.0"},
+		{name: "http", src: "http://registry.example.com/terraform-aws-modules/vpc/aws?version=3.3.0"},
+		{name: "tfr", src: "tfr://registry.example.com/terraform-aws-modules/vpc/aws?version=3.3.0"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+			require.NoError(t, err)
+
+			g := getter.NewCASGetter(logger.CreateLogger(), c, venvtest.NewOSWithEmptyEnv(), &tgcas.CloneOptions{},
+				getter.WithGenericFetchers(map[string]gogetter.Getter{
+					getter.SchemeTFR: &countingGetter{calls: &atomic.Int32{}},
+				}),
+			)
+
+			req := &gogetter.Request{Src: tc.src, Forced: getter.SchemeTFR}
+
+			ok, err := g.Detect(req)
+			require.NoError(t, err)
+			require.True(t, ok)
+
+			u, err := url.Parse(req.Src)
+			require.NoError(t, err)
+			assert.Equal(t, getter.SchemeTFR, u.Scheme)
+			assert.Equal(t, "registry.example.com", u.Host)
+			assert.Equal(t, "/terraform-aws-modules/vpc/aws", u.Path)
+			assert.Equal(t, "3.3.0", u.Query().Get("version"))
+		})
+	}
+}
+
 // countingGetter is a no-op gogetter.Getter used to confirm CASGetter
 // dispatched a request without actually performing a fetch.
 type countingGetter struct {
