@@ -5,7 +5,7 @@ category: "bug-fixes"
 
 #### `unit` and `stack` blocks fetch `tfr://` sources
 
-A `unit` or `stack` block in a `terragrunt.stack.hcl` file can now use a `tfr://` source. Before, stack generation failed with `error downloading 'tfr://...'` for public and private registries. For a private registry, Terragrunt uses the token that `tofu login` stores, or `TG_TF_REGISTRY_TOKEN`. See the [`unit`](/reference/hcl/blocks/unit) block.
+A `unit` or `stack` block in a `terragrunt.stack.hcl` file can now use a `tfr://` source. Before, stack generation failed with `error downloading 'tfr://...'` for public and private registries. For a private registry, Terragrunt reads the credentials of the binary it runs, e.g. the token that `tofu login` stores, or `TG_TF_REGISTRY_TOKEN`. See the [`unit`](/reference/hcl/blocks/unit) block.
 
 ```hcl title="terragrunt.stack.hcl"
 unit "vpc" {
