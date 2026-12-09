@@ -2821,14 +2821,26 @@ func casFailureIsFinal(err error) bool {
 		errors.As(err, &packageErr)
 }
 
-// withDefaultRegistryHost returns packageURL with the default registry host when it is a hostless tfr:/// source.
+// withDefaultRegistryHost returns packageURL with the default registry host when it is a hostless registry source.
 func withDefaultRegistryHost(v *venv.Venv, impl tfimpl.Type, packageURL string) string {
-	u, err := url.Parse(packageURL)
-	if err != nil || u.Scheme != getter.SchemeTFR || u.Host != "" || u.Opaque != "" {
+	forced, src := getter.SplitForcedGetter(packageURL)
+
+	u, err := url.Parse(src)
+	if err != nil || u.Host != "" || u.Opaque != "" {
+		return packageURL
+	}
+
+	forcedHTTP := strings.EqualFold(forced, getter.SchemeTFR) &&
+		(u.Scheme == getter.SchemeHTTP || u.Scheme == getter.SchemeHTTPS)
+	if u.Scheme != getter.SchemeTFR && !forcedHTTP {
 		return packageURL
 	}
 
 	u.Host = tfimpl.DefaultRegistryDomain(v.Env, impl)
 
-	return u.String()
+	if forced == "" {
+		return u.String()
+	}
+
+	return forced + "::" + u.String()
 }

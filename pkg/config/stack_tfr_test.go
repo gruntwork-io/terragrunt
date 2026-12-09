@@ -17,6 +17,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cas"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/internal/tf/cliconfig"
+	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
@@ -89,7 +90,7 @@ func TestGenerateStackTFRBadCredentialsFileFails(t *testing.T) {
 			t.Parallel()
 
 			v := venv.MemVenv().
-				WithEnv(map[string]string{"HOME": ociTestHome}).
+				WithEnv(map[string]string{"HOME": ociTestHome, "APPDATA": ociTestHome}).
 				WithUserHomeDir(func() (string, error) { return ociTestHome, nil })
 			writeTFRCredentials(t, v, tc.credentials)
 
@@ -328,23 +329,37 @@ func TestGenerateStackTFRRepeatGenerationSkipsDownload(t *testing.T) {
 func TestGenerateStackTFRDefaultRegistryHostKeysStore(t *testing.T) {
 	t.Parallel()
 
-	first := newTFRRegistry(t, "")
-	second := newTFRRegistry(t, "")
-	source := "tfr:///" + tfrTestModule + "//stacks/svc?version=" + tfrTestVersion
+	testCases := []struct {
+		name   string
+		source string
+	}{
+		{name: "tfr scheme", source: "tfr:///" + tfrTestModule + "//stacks/svc?version=" + tfrTestVersion},
+		{name: "forced form", source: "tfr::tfr:///" + tfrTestModule + "//stacks/svc?version=" + tfrTestVersion},
+		{name: "forced https form", source: "tfr::https:///" + tfrTestModule + "//stacks/svc?version=" + tfrTestVersion},
+	}
 
-	v := tfrCatalogVenv(t, first, map[string]string{"TG_TF_DEFAULT_REGISTRY_HOST": first.Listener.Addr().String()})
-	require.NoError(t, generateCatalogStack(t, v, catalogLiveStack(t, v, "stack", source)))
-	require.Positive(t, first.downloads.Load(), "the first registry must serve the first generation")
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	env := maps.Clone(v.Env)
-	env["TG_TF_DEFAULT_REGISTRY_HOST"] = second.Listener.Addr().String()
-	v = v.WithEnv(env)
+			first := newTFRRegistry(t, "")
+			second := newTFRRegistry(t, "")
 
-	stackPath := catalogLiveStack(t, v, "stack", source)
-	require.NoError(t, generateCatalogStack(t, v, stackPath))
+			v := tfrCatalogVenv(t, first, map[string]string{"TG_TF_DEFAULT_REGISTRY_HOST": first.Listener.Addr().String()})
+			require.NoError(t, generateCatalogStack(t, v, catalogLiveStack(t, v, "stack", tc.source)))
+			require.Positive(t, first.downloads.Load(), "the first registry must serve the first generation")
 
-	assert.FileExists(t, filepath.Join(filepath.Dir(stackPath), config.StackDir, "svc", config.DefaultStackFile))
-	assert.Positive(t, second.downloads.Load(), "the second registry must serve the second generation")
+			env := maps.Clone(v.Env)
+			env["TG_TF_DEFAULT_REGISTRY_HOST"] = second.Listener.Addr().String()
+			v = v.WithEnv(env)
+
+			stackPath := catalogLiveStack(t, v, "stack", tc.source)
+			require.NoError(t, generateCatalogStack(t, v, stackPath))
+
+			assert.FileExists(t, filepath.Join(filepath.Dir(stackPath), config.StackDir, "svc", config.DefaultStackFile))
+			assert.Positive(t, second.downloads.Load(), "the second registry must serve the second generation")
+		})
+	}
 }
 
 // TestGenerateStackTFRRegistryCredentials: a private registry accepts the token from each credential source.
@@ -529,12 +544,13 @@ func tfrForcedCatalogSource(host, subdir string) string {
 	return "tfr::https://" + host + "/" + tfrTestModule + "//" + subdir + "?version=" + tfrTestVersion
 }
 
-// tfrCatalogVenv is casCatalogVenv trusting the registry, with env added to its environment.
+// tfrCatalogVenv is casCatalogVenv trusting the registry, with APPDATA at its home and env added to its environment.
 func tfrCatalogVenv(t *testing.T, registry *tfrRegistry, env map[string]string) *venv.Venv {
 	t.Helper()
 
 	v := casCatalogVenv(t)
 	merged := maps.Clone(v.Env)
+	merged["APPDATA"] = merged["HOME"]
 	maps.Copy(merged, env)
 
 	return v.WithEnv(merged).WithHTTP(registry.Client())
@@ -555,10 +571,11 @@ func writeTFRCredentials(t *testing.T, v *venv.Venv, content string) {
 		return
 	}
 
-	home, err := v.Platform.UserHomeDir()
+	dir, err := cliconfig.UserConfigDir(v, tfimpl.OpenTofu)
 	require.NoError(t, err)
+	require.NotEmpty(t, dir)
 
-	path := filepath.Join(home, ".terraform.d", "credentials.tfrc.json")
+	path := filepath.Join(dir, "credentials.tfrc.json")
 	require.NoError(t, v.FS.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, vfs.WriteFile(v.FS, path, []byte(content), 0o600))
 }
