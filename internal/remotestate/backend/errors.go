@@ -19,8 +19,8 @@ type BucketDoesNotExistError struct {
 	bucketName string
 }
 
-// NewBucketDoesNotExistError creates a new `BucketDoesNotExistError` instance for an S3 bucket.
-func NewBucketDoesNotExistError(bucketName string) *BucketDoesNotExistError {
+// NewS3BucketDoesNotExistError creates a new `BucketDoesNotExistError` instance for an S3 bucket.
+func NewS3BucketDoesNotExistError(bucketName string) *BucketDoesNotExistError {
 	return &BucketDoesNotExistError{storage: "S3", bucketName: bucketName}
 }
 
