@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/runner"
 	"github.com/gruntwork-io/terragrunt/internal/util"
@@ -75,6 +76,14 @@ func Run(
 	srcV := v.WithEnvCloned()
 	dstV := v.WithEnvCloned()
 
+	if err := applyUnitTFPath(ctx, l, srcV, s, srcOpts, srcUnit); err != nil {
+		return err
+	}
+
+	if err := applyUnitTFPath(ctx, l, dstV, s, dstOpts, dstUnit); err != nil {
+		return err
+	}
+
 	srcPctx := configbridge.NewParsingContext(srcOpts)
 
 	srcRemoteState, err := config.ParseRemoteState(ctx, l, srcV, s, srcPctx)
@@ -131,4 +140,32 @@ func Run(
 		configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, dstOpts),
 		dstRemoteState,
 	)
+}
+
+// applyUnitTFPath sets the TFPath of unitOpts from the terraform_binary attribute of unit.
+func applyUnitTFPath(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	unitOpts *options.TerragruntOptions,
+	unit *component.Unit,
+) error {
+	unitConfig := unit.Config()
+	if unitConfig != nil {
+		unitOpts.SetTFPathFromConfig(unitConfig.TerraformBinary)
+
+		return nil
+	}
+
+	pctx := configbridge.NewParsingContext(unitOpts).WithDecodeList(config.TerragruntVersionConstraints)
+
+	unitConfig, err := s.ResolvePartialConfig(ctx, l, v, pctx, unitOpts.TerragruntConfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to parse config for unit %s: %w", unit.DisplayPath(), err)
+	}
+
+	unitOpts.SetTFPathFromConfig(unitConfig.TerraformBinary)
+
+	return nil
 }

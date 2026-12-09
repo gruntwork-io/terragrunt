@@ -93,12 +93,27 @@ func TestNewCommandRunsTheConfiguredTFBinary(t *testing.T) {
 	const tfPath = "tofu-custom"
 
 	testCases := []struct {
-		env  map[string]string
-		name string
-		args []string
+		env                    map[string]string
+		name                   string
+		unitHCL                string
+		args                   []string
+		noAutoProviderCacheDir bool
 	}{
 		{name: "tf-path flag", env: map[string]string{}, args: []string{"--force", "--tf-path", tfPath, "src", "dst"}},
 		{name: "TG_TF_PATH", env: map[string]string{"TG_TF_PATH": tfPath}, args: []string{"--force", "src", "dst"}},
+		{
+			name:                   "unit terraform_binary",
+			env:                    map[string]string{},
+			unitHCL:                `terraform_binary = "` + tfPath + `"`,
+			args:                   []string{"--force", "src", "dst"},
+			noAutoProviderCacheDir: true,
+		},
+		{
+			name:    "tf-path flag over unit terraform_binary",
+			env:     map[string]string{},
+			unitHCL: `terraform_binary = "tofu-unit"`,
+			args:    []string{"--force", "--tf-path", tfPath, "src", "dst"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -120,11 +135,14 @@ func TestNewCommandRunsTheConfiguredTFBinary(t *testing.T) {
 					return vexec.Result{Stdout: []byte("OpenTofu v1.9.0\n")}
 				}).
 				WithFS(venvtest.NewFS(t, memRoot, map[string]string{
-					"src/terragrunt.hcl": localBackendHCL,
-					"dst/terragrunt.hcl": httpBackendHCL,
+					"src/terragrunt.hcl": tc.unitHCL + localBackendHCL,
+					"dst/terragrunt.hcl": tc.unitHCL + httpBackendHCL,
 				}))
 
-			cmd := migrate.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store))
+			opts := newOpts(t, v)
+			opts.NoAutoProviderCacheDir = tc.noAutoProviderCacheDir
+
+			cmd := migrate.NewCommand(logger.CreateLogger(), opts, v, new(config.Store))
 
 			require.NoError(t, runCommand(t, tc.env, cmd, tc.args...))
 
