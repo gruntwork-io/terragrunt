@@ -1,0 +1,20 @@
+---
+version: "v1.2.5"
+category: "bug-fixes"
+---
+
+#### A missing GCS state bucket is reported as a GCS bucket
+
+When a GCS state bucket did not exist, Terragrunt reported it as an S3 bucket:
+
+```text
+ERROR  S3 bucket my-state-bucket does not exist
+```
+
+It now names the right backend:
+
+```text
+ERROR  GCS bucket my-state-bucket does not exist
+```
+
+The message for a missing S3 bucket is unchanged.

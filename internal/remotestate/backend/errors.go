@@ -15,15 +15,21 @@ func (bucketName BucketCreationNotAllowed) Error() string {
 
 // BucketDoesNotExistError is the error that is returned when the bucket does not exist.
 type BucketDoesNotExistError struct {
+	storage    string
 	bucketName string
 }
 
-// NewBucketDoesNotExistError creates a new `BucketDoesNotExistError` instance.
-func NewBucketDoesNotExistError(bucketName string) *BucketDoesNotExistError {
-	return &BucketDoesNotExistError{bucketName: bucketName}
+// NewS3BucketDoesNotExistError creates a new `BucketDoesNotExistError` instance for an S3 bucket.
+func NewS3BucketDoesNotExistError(bucketName string) *BucketDoesNotExistError {
+	return &BucketDoesNotExistError{storage: "S3", bucketName: bucketName}
+}
+
+// NewGCSBucketDoesNotExistError creates a new `BucketDoesNotExistError` instance for a GCS bucket.
+func NewGCSBucketDoesNotExistError(bucketName string) *BucketDoesNotExistError {
+	return &BucketDoesNotExistError{storage: "GCS", bucketName: bucketName}
 }
 
 // Error implements `error` interface.
 func (err BucketDoesNotExistError) Error() string {
-	return fmt.Sprintf("S3 bucket %s does not exist", err.bucketName)
+	return fmt.Sprintf("%s bucket %s does not exist", err.storage, err.bucketName)
 }
