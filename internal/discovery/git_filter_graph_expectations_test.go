@@ -137,11 +137,13 @@ func TestDiscovery_GitFilterGraphExpectations(t *testing.T) {
 		"app": {dep: "db", version: 1},
 	}
 
-	// want lists "<unit>@<ref>", with " -destroy" for a unit run with -destroy.
+	// want lists "<unit>@<ref>", with " -destroy" for a unit run with -destroy. A check that fails with a
+	// [discovery.DeletedDependencyError] names the deleted unit in wantDeleted, and what find lists instead in findWant.
 	type check struct {
 		query       string
 		wantDeleted string
 		want        []string
+		findWant    []string
 	}
 
 	scenarios := []struct {
@@ -209,7 +211,7 @@ func TestDiscovery_GitFilterGraphExpectations(t *testing.T) {
 			},
 			checks: []check{
 				{query: "[HEAD~1...HEAD]", want: []string{"db@HEAD~1 -destroy"}},
-				{query: "...[HEAD~1...HEAD]", wantDeleted: "db"},
+				{query: "...[HEAD~1...HEAD]", wantDeleted: "db", findWant: []string{"db@HEAD~1", "app@HEAD"}},
 				{query: "[HEAD~1...HEAD]...", want: []string{"db@HEAD~1 -destroy", "vpc@HEAD"}},
 			},
 		},
@@ -238,7 +240,7 @@ func TestDiscovery_GitFilterGraphExpectations(t *testing.T) {
 	}
 
 	// plan runs a removed unit with -destroy, as `run --all -- plan` does. find runs nothing, so it marks a removed unit
-	// with nothing, and it tolerates a dependency on a deleted unit.
+	// with nothing, and it lists a unit that depends on a deleted unit.
 	for _, cmd := range []string{"plan", "find"} {
 		for _, layout := range layouts {
 			for _, sc := range scenarios {
@@ -252,10 +254,6 @@ func TestDiscovery_GitFilterGraphExpectations(t *testing.T) {
 							t.Skip("a deleted stack that depends on an unchanged stack cannot resolve that dependency")
 						}
 
-						if cmd == "find" && ck.wantDeleted != "" {
-							t.Skip("find tolerates a dependency on a deleted unit")
-						}
-
 						root, runner := setupGitRepo(t)
 
 						layout.write(t, root, base)
@@ -264,8 +262,13 @@ func TestDiscovery_GitFilterGraphExpectations(t *testing.T) {
 						layout.write(t, root, sc.head)
 						commitChanges(t, runner, sc.name)
 
-						got, err := discoverGitGraph(t, root, cmd, ck.query)
-						if ck.wantDeleted != "" {
+						wantUnits := ck.want
+						if cmd == "find" && ck.wantDeleted != "" {
+							wantUnits = ck.findWant
+						}
+
+						got, err := discoverGitGraph(t, root, cmd, "", ck.query)
+						if cmd == "plan" && ck.wantDeleted != "" {
 							deleted, ok := errors.AsType[discovery.DeletedDependencyError](err)
 							require.True(t, ok, "unexpected error %v, discovered %v", err, got)
 							assert.Equal(t, filepath.ToSlash(layout.unitPath(ck.wantDeleted)), deleted.Path)
@@ -275,9 +278,9 @@ func TestDiscovery_GitFilterGraphExpectations(t *testing.T) {
 
 						require.NoError(t, err)
 
-						want := make([]string, 0, len(ck.want))
+						want := make([]string, 0, len(wantUnits))
 
-						for _, w := range ck.want {
+						for _, w := range wantUnits {
 							unit, rest, _ := strings.Cut(w, "@")
 							if cmd == "find" {
 								rest = strings.TrimSuffix(rest, " -destroy")
@@ -323,7 +326,7 @@ func TestDiscovery_GitFilterGraphSharedReference(t *testing.T) {
 	})
 	commitChanges(t, runner, "edit app, delete old")
 
-	got, err := discoverGitGraph(t, root, "plan", "...[HEAD~2...HEAD~1]", "[HEAD~1...HEAD]")
+	got, err := discoverGitGraph(t, root, "plan", "", "...[HEAD~2...HEAD~1]", "[HEAD~1...HEAD]")
 	require.NoError(t, err)
 
 	assert.ElementsMatch(t, []string{
@@ -334,10 +337,120 @@ func TestDiscovery_GitFilterGraphSharedReference(t *testing.T) {
 	}, got)
 }
 
+// TestDiscovery_GitFilterGraphDependencyOfRemovedAtSharedReference pins that a component run at the reference a later
+// Git expression removes its dependency from still finds that dependency there.
+func TestDiscovery_GitFilterGraphDependencyOfRemovedAtSharedReference(t *testing.T) {
+	t.Parallel()
+
+	root, runner := setupGitRepo(t)
+	layout := graphLayout{homes: map[string]string{}}
+
+	layout.write(t, root, map[string]graphUnit{
+		"vpc": {version: 1},
+		"app": {dep: "vpc", version: 1},
+	})
+	commitChanges(t, runner, "base")
+
+	layout.write(t, root, map[string]graphUnit{
+		"vpc": {version: 1},
+		"app": {dep: "vpc", version: 2},
+	})
+	commitChanges(t, runner, "edit app")
+
+	layout.write(t, root, map[string]graphUnit{
+		"app": {version: 3},
+	})
+	commitChanges(t, runner, "delete vpc, app drops it")
+
+	got, err := discoverGitGraph(t, root, "plan", "", "[HEAD~2...HEAD~1]", "[HEAD~1...HEAD]")
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []string{
+		"live/app@HEAD~1",
+		"live/app@HEAD",
+		"live/vpc@HEAD~1 -destroy",
+	}, got)
+}
+
+// TestDiscovery_GitFilterGraphSharedFromReference pins that a unit two Git expressions remove from the same "from"
+// reference has its dependents found at the "to" reference of the graph expression, whatever the order of the
+// filters.
+func TestDiscovery_GitFilterGraphSharedFromReference(t *testing.T) {
+	t.Parallel()
+
+	queries := [][]string{
+		{"...[HEAD~2...HEAD~1]", "[HEAD~2...HEAD]"},
+		{"[HEAD~2...HEAD]", "...[HEAD~2...HEAD~1]"},
+	}
+
+	for _, q := range queries {
+		t.Run(strings.Join(q, " "), func(t *testing.T) {
+			t.Parallel()
+
+			root, runner := setupGitRepo(t)
+			layout := graphLayout{homes: map[string]string{}}
+
+			layout.write(t, root, map[string]graphUnit{
+				"db":  {version: 1},
+				"app": {dep: "db", version: 1},
+			})
+			commitChanges(t, runner, "base")
+
+			layout.write(t, root, map[string]graphUnit{
+				"app": {dep: "db", version: 1},
+			})
+			commitChanges(t, runner, "delete db, app still depends on it")
+
+			layout.write(t, root, map[string]graphUnit{
+				"app": {version: 2},
+			})
+			commitChanges(t, runner, "app drops db")
+
+			got, err := discoverGitGraph(t, root, "plan", "", q...)
+
+			deleted, ok := errors.AsType[discovery.DeletedDependencyError](err)
+			require.True(t, ok, "unexpected error %v, discovered %v", err, got)
+			assert.Equal(t, "live/db", deleted.Path)
+		})
+	}
+}
+
+// TestDiscovery_GitFilterGraphRemovedTargetBoundary pins that the discovery boundary keeps the dependencies of a
+// removed unit, which are found at the "to" reference, when they are inside it.
+func TestDiscovery_GitFilterGraphRemovedTargetBoundary(t *testing.T) {
+	t.Parallel()
+
+	root, runner := setupGitRepo(t)
+	layout := graphLayout{homes: map[string]string{}}
+
+	layout.write(t, root, map[string]graphUnit{
+		"vpc": {version: 1},
+		"app": {dep: "vpc", version: 1},
+	})
+	commitChanges(t, runner, "base")
+
+	layout.write(t, root, map[string]graphUnit{
+		"vpc": {version: 1},
+	})
+	commitChanges(t, runner, "delete app")
+
+	for _, cmd := range []string{"plan", "find"} {
+		got, err := discoverGitGraph(t, root, cmd, filepath.Join(root, "live"), "[HEAD~1...HEAD]...")
+		require.NoError(t, err)
+
+		want := []string{"live/app@HEAD~1 -destroy", "live/vpc@HEAD"}
+		if cmd == "find" {
+			want[0] = "live/app@HEAD~1"
+		}
+
+		assert.ElementsMatch(t, want, got, cmd)
+	}
+}
+
 // discoverGitGraph discovers the units of the repository at root for queries the way `run --all -- plan` does for
-// cmd "plan", and `find` does for cmd "find". It returns each unit as "<path>@<ref>", with " -destroy" when it runs
-// with -destroy. The ref is the one of the worktree the unit was found in.
-func discoverGitGraph(t *testing.T, root, cmd string, queries ...string) ([]string, error) {
+// cmd "plan", and `find` does for cmd "find", within boundary when it is set. It returns each unit as "<path>@<ref>",
+// with " -destroy" when it runs with -destroy. The ref is the one of the worktree the unit was found in.
+func discoverGitGraph(t *testing.T, root, cmd, boundary string, queries ...string) ([]string, error) {
 	t.Helper()
 
 	l := logger.CreateLogger()
@@ -365,12 +478,21 @@ func discoverGitGraph(t *testing.T, root, cmd string, queries ...string) ([]stri
 
 	require.NoError(t, generate.WorktreeStacks(ctx, l, v, new(config.Store), opts, w))
 
+	d := discovery.NewDiscovery(root)
 	discoveryContext := &component.DiscoveryContext{WorkingDir: root}
-	if cmd == "plan" {
-		discoveryContext.Cmd = "plan"
+
+	// These are the settings of discovery.NewForDiscoveryCommand.
+	if cmd == "find" {
+		d = d.WithSuppressParseErrors().WithBreakCycles()
+	} else {
+		discoveryContext.Cmd = cmd
 	}
 
-	components, err := discovery.NewDiscovery(root).
+	if boundary != "" {
+		d = d.WithDiscoveryBoundary(boundary)
+	}
+
+	components, err := d.
 		WithRelationships().
 		WithDiscoveryContext(discoveryContext).
 		WithWorktrees(w).
