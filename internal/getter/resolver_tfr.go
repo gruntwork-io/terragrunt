@@ -155,7 +155,7 @@ func (r *TFRResolver) Probe(ctx context.Context, source redact.URL) (string, err
 		return "", cas.ErrNoVersionMetadata
 	}
 
-	terraformGet, err := GetTerraformGetHeader(ctx, r.Logger, r.HTTPClient, r.resolverAuth(), moduleURL)
+	terraformGet, err := GetTerraformGetHeader(ctx, r.Logger, r.HTTPClient, r.resolverAuth(), registryDomain, moduleURL)
 	if err != nil {
 		return "", cas.ErrNoVersionMetadata
 	}
