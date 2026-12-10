@@ -51,14 +51,16 @@ func (d *Discovery) discoverInWorktrees(
 		return results, nil
 	}
 
-	discoveredComponents := component.NewThreadSafeComponents(d.paths, component.Components{})
-
 	boundary := d.worktreeBoundary(ctx, l, v)
+
+	// A component two pairs find keeps the discovery context it joins with first, so the components join in a fixed
+	// order once every pair is done.
+	found := new(worktreeFindings)
 
 	discoveryGroup, discoveryCtx := errgroup.WithContext(ctx)
 	discoveryGroup.SetLimit(d.numWorkers)
 
-	for _, pair := range w.WorktreePairs {
+	for key, pair := range w.WorktreePairs {
 		discoveryGroup.Go(func() error {
 			// Expand routes reading filters for deleted files onto the from side, since a deleted file
 			// only exists in the from worktree where its read relationship can be evaluated. These need
@@ -76,9 +78,7 @@ func (d *Discovery) discoverInWorktrees(
 						return err
 					}
 
-					for _, c := range components {
-						discoveredComponents.EnsureComponent(c)
-					}
+					found.add(removedFinding, key, components)
 
 					return nil
 				})
@@ -119,9 +119,7 @@ func (d *Discovery) discoverInWorktrees(
 						return err
 					}
 
-					for _, c := range components {
-						discoveredComponents.EnsureComponent(c)
-					}
+					found.add(keptFinding, key, components)
 
 					return nil
 				})
@@ -137,15 +135,19 @@ func (d *Discovery) discoverInWorktrees(
 			return err
 		}
 
-		for _, c := range components {
-			discoveredComponents.EnsureComponent(c)
-		}
+		found.add(stackFinding, "", components)
 
 		return nil
 	})
 
 	if err := discoveryGroup.Wait(); err != nil {
 		return nil, err
+	}
+
+	discoveredComponents := component.NewThreadSafeComponents(d.paths, component.Components{})
+
+	for _, c := range found.inOrder(d.pairOrder(w)) {
+		discoveredComponents.EnsureComponent(c)
 	}
 
 	for _, c := range discoveredComponents.ToComponents() {
@@ -163,6 +165,97 @@ func (d *Discovery) discoverInWorktrees(
 	}
 
 	return results, nil
+}
+
+// findingKind is what part of worktree discovery found a component.
+type findingKind int
+
+const (
+	// removedFinding is a component a pair removed, found in its "from" worktree.
+	removedFinding findingKind = iota
+	// keptFinding is a component found in the "to" worktree of a pair.
+	keptFinding
+	// stackFinding is a component found in a changed stack.
+	stackFinding
+)
+
+// worktreeFindings holds the components the concurrent parts of worktree discovery found, by kind and by the key of
+// the pair that found them.
+type worktreeFindings struct {
+	byKind [stackFinding + 1]map[string]component.Components
+	mu     sync.Mutex
+}
+
+// add records the components that a part of kind found for the pair of key.
+func (f *worktreeFindings) add(kind findingKind, key string, components component.Components) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.byKind[kind] == nil {
+		f.byKind[kind] = map[string]component.Components{}
+	}
+
+	f.byKind[kind][key] = append(f.byKind[kind][key], components...)
+}
+
+// inOrder returns the components found, removed ones first, each kind in the order of pairKeys.
+//
+// A removed component two pairs share is found in the same "from" worktree, so the first pair decides the "to"
+// worktree where the components related to it are found.
+func (f *worktreeFindings) inOrder(pairKeys []string) component.Components {
+	var components component.Components
+
+	for _, byKey := range f.byKind {
+		for _, key := range slices.Concat(pairKeys, []string{""}) {
+			components = append(components, byKey[key]...)
+		}
+	}
+
+	return components
+}
+
+// pairOrder returns the keys of the worktree pairs of w in the order their Git expressions first appear in the
+// filters, those a graph expression targets first.
+func (d *Discovery) pairOrder(w *worktrees.Worktrees) []string {
+	targeted := map[string]bool{}
+
+	for _, expr := range d.classifier.GraphExpressions() {
+		if git, ok := expr.Target.(*filter.GitExpression); ok && !expr.IsNegated {
+			targeted[git.String()] = true
+		}
+	}
+
+	keys := make([]string, 0, len(w.WorktreePairs))
+
+	for _, expr := range d.gitExpressions {
+		if _, ok := w.WorktreePairs[expr.String()]; ok {
+			keys = append(keys, expr.String())
+		}
+	}
+
+	var rest []string
+
+	for key := range w.WorktreePairs {
+		if !slices.Contains(keys, key) {
+			rest = append(rest, key)
+		}
+	}
+
+	slices.Sort(rest)
+	keys = append(keys, rest...)
+
+	slices.SortStableFunc(keys, func(a, b string) int {
+		switch {
+		case targeted[a] == targeted[b]:
+			return 0
+		case targeted[a]:
+			return -1
+		default:
+			return 1
+		}
+	})
+
+	return keys
 }
 
 // discoverInWorktree discovers components in a single worktree, narrowed to boundary when set. For a "from" worktree,
