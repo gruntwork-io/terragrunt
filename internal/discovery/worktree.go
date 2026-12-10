@@ -269,8 +269,7 @@ func (d *Discovery) discoverInWorktree(
 	wt worktrees.Worktree,
 	filters filter.Filters,
 	kind WorktreeKind,
-	toWorkingDir string,
-	boundary string,
+	toWorkingDir, boundary string,
 ) (component.Components, error) {
 	discoveryContext := d.discoveryContext.Copy()
 	discoveryContext.Ref = wt.Ref

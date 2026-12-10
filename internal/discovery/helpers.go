@@ -787,36 +787,46 @@ func (d *Discovery) dependsOnRemoved(fsys vfs.FS, components component.Component
 			continue
 		}
 
-		root := d.worktreeRootOf(fsys, c.Path())
+		if err := d.removedDependencyOf(fsys, c); err != nil {
+			return err
+		}
+	}
 
-		for _, dep := range c.Dependencies() {
-			dctx := dep.DiscoveryContext()
-			if dctx == nil || !dctx.RemovedInRef() {
-				continue
-			}
+	return nil
+}
 
-			// A component in the worktree a dependency was removed from runs at a reference where it still exists,
-			// as when another Git expression selects that reference.
-			if root != "" && root == d.worktreeRootOf(fsys, dep.Path()) {
-				continue
-			}
+// removedDependencyOf returns a [DeletedDependencyError] for the first dependency of c that a Git diff removed,
+// when c runs at a reference where that dependency no longer exists.
+func (d *Discovery) removedDependencyOf(fsys vfs.FS, c component.Component) error {
+	root := d.worktreeRootOf(fsys, c.Path())
 
-			rel, ok := repoRelPath(fsys, dctx.WorkingDir, dep.Path())
-			if !ok {
-				continue
-			}
+	for _, dep := range c.Dependencies() {
+		dctx := dep.DiscoveryContext()
+		if dctx == nil || !dctx.RemovedInRef() {
+			continue
+		}
 
-			if root == "" {
-				root = d.worktreeGitRoot
-			}
+		// A component in the worktree a dependency was removed from runs at a reference where it still exists,
+		// as when another Git expression selects that reference.
+		if root != "" && root == d.worktreeRootOf(fsys, dep.Path()) {
+			continue
+		}
 
-			return DeletedDependencyError{
-				Err: config.TerragruntConfigNotFoundError{
-					Path: filepath.Join(root, filepath.FromSlash(rel), config.DefaultTerragruntConfigPath),
-				},
-				Path: rel,
-				Ref:  dctx.Ref,
-			}
+		rel, ok := repoRelPath(fsys, dctx.WorkingDir, dep.Path())
+		if !ok {
+			continue
+		}
+
+		if root == "" {
+			root = d.worktreeGitRoot
+		}
+
+		return DeletedDependencyError{
+			Err: config.TerragruntConfigNotFoundError{
+				Path: filepath.Join(root, filepath.FromSlash(rel), config.DefaultTerragruntConfigPath),
+			},
+			Path: rel,
+			Ref:  dctx.Ref,
 		}
 	}
 
