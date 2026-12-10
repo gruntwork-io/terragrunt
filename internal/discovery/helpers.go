@@ -870,14 +870,15 @@ func missingConfigErrors(err error) []config.TerragruntConfigNotFoundError {
 	return nil
 }
 
-// repoRelPath returns path relative to the repository or worktree root, reporting false when path is not below it.
+// repoRelPath returns path relative to the repository or worktree root, reporting false when path is outside it.
+// The root itself is ".", since a unit can sit at the root of the repository.
 func repoRelPath(fsys vfs.FS, root, path string) (string, bool) {
 	if root == "" {
 		return "", false
 	}
 
 	rel, err := filepath.Rel(vfs.ResolveForCompare(fsys, root), vfs.ResolveForCompare(fsys, path))
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+	if err != nil || !filepath.IsLocal(rel) {
 		return "", false
 	}
 
