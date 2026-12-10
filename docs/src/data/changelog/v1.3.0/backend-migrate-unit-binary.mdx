@@ -5,4 +5,4 @@ category: "bug-fixes"
 
 #### `backend migrate` uses the unit `terraform_binary`
 
-`backend migrate` moved state with `tofu` from `PATH`, also when a unit set [`terraform_binary`](/reference/hcl/attributes/terraform_binary/). It now uses that attribute. [`--tf-path`](/reference/cli/commands/backend/migrate#tf-path) and `TG_TF_PATH` still take precedence.
+When [`backend migrate`](/reference/cli/commands/backend/migrate) moved state with the OpenTofu CLI, it ran `tofu` from `PATH`, also when a unit set [`terraform_binary`](/reference/hcl/attributes/terraform_binary/). It now runs the binary that the attribute sets. Moves with the cloud provider SDK do not run a binary and do not change. [`--tf-path`](/reference/cli/commands/backend/migrate#tf-path) and `TG_TF_PATH` still take precedence.
