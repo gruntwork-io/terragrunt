@@ -1,0 +1,8 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `backend migrate` uses the unit `terraform_binary`
+
+`backend migrate` moved state with `tofu` from `PATH`, also when a unit set [`terraform_binary`](/reference/hcl/attributes/terraform_binary/). It now uses that attribute. [`--tf-path`](/reference/cli/commands/backend/migrate#tf-path) and `TG_TF_PATH` still take precedence.
