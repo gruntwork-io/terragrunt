@@ -821,9 +821,14 @@ func (d *Discovery) removedDependencyOf(fsys vfs.FS, c component.Component) erro
 			root = d.worktreeGitRoot
 		}
 
+		configFile := dep.ConfigFile()
+		if configFile == "" {
+			configFile = config.DefaultTerragruntConfigPath
+		}
+
 		return DeletedDependencyError{
 			Err: config.TerragruntConfigNotFoundError{
-				Path: filepath.Join(root, filepath.FromSlash(rel), config.DefaultTerragruntConfigPath),
+				Path: filepath.Join(root, filepath.FromSlash(rel), configFile),
 			},
 			Path: rel,
 			Ref:  dctx.Ref,
