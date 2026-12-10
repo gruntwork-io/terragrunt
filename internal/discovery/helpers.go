@@ -780,16 +780,24 @@ func (d *Discovery) markDeletedDependency(fsys vfs.FS, err error, components com
 }
 
 // dependsOnRemoved returns a [DeletedDependencyError] for the first of components that a Git diff did not remove but
-// that depends on one it did. The dependency no longer exists at the reference that component is run at.
+// that depends on one it did, at a reference where that dependency no longer exists.
 func (d *Discovery) dependsOnRemoved(fsys vfs.FS, components component.Components) error {
 	for _, c := range components {
 		if c.DiscoveryContext() != nil && c.DiscoveryContext().RemovedInRef() {
 			continue
 		}
 
+		root := d.worktreeRootOf(fsys, c.Path())
+
 		for _, dep := range c.Dependencies() {
 			dctx := dep.DiscoveryContext()
 			if dctx == nil || !dctx.RemovedInRef() {
+				continue
+			}
+
+			// A component in the worktree a dependency was removed from runs at a reference where it still exists,
+			// as when another Git expression selects that reference.
+			if root != "" && root == d.worktreeRootOf(fsys, dep.Path()) {
 				continue
 			}
 
@@ -798,7 +806,6 @@ func (d *Discovery) dependsOnRemoved(fsys vfs.FS, components component.Component
 				continue
 			}
 
-			root := d.worktreeRootOf(fsys, c.Path())
 			if root == "" {
 				root = d.worktreeGitRoot
 			}
