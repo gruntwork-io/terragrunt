@@ -5,9 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 
 	gogetter "github.com/hashicorp/go-getter/v2"
 	"github.com/stretchr/testify/assert"
@@ -192,6 +195,83 @@ func TestCASGetter_TFRForcedSourceIsCanonicalized(t *testing.T) {
 	}
 }
 
+// TestCASGetter_TFRStoresArchiveUnderItsOwnRedirect: a redirect that moves between probe and fetch keys what it served.
+func TestCASGetter_TFRStoresArchiveUnderItsOwnRedirect(t *testing.T) {
+	t.Parallel()
+
+	static := fstest.MapFS{
+		".well-known/terraform.json": {Data: []byte(`{"modules.v1":"/v1/modules/"}`)},
+		"archives/a.zip":             {Data: moduleZipBytes(t, map[string]string{"main.tf": "# archive a\n"})},
+		"archives/b.zip":             {Data: moduleZipBytes(t, map[string]string{"main.tf": "# archive b\n"})},
+	}
+
+	var downloadCalls atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.Handle("/", http.FileServerFS(static))
+
+	mux.HandleFunc("/v1/modules/acme/vpc/aws/1.0.0/download", func(w http.ResponseWriter, r *http.Request) {
+		archive := "a.zip"
+		if downloadCalls.Add(1) == 2 {
+			archive = "b.zip"
+		}
+
+		w.Header().Set("X-Terraform-Get", "https://"+r.Host+"/archives/"+archive)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+
+	client := newRegistryCASClient(t, server)
+	src := "tfr://" + server.Listener.Addr().String() + "/acme/vpc/aws?version=1.0.0"
+
+	assert.Equal(t, "# archive b\n", getModuleMainTF(t, client, src), "the first fetch keeps the archive it downloaded")
+	assert.Equal(t, "# archive a\n", getModuleMainTF(t, client, src), "the key of a must not serve archive b")
+
+	callsBeforeHit := downloadCalls.Load()
+
+	assert.Equal(t, "# archive a\n", getModuleMainTF(t, client, src))
+	assert.Equal(t, callsBeforeHit, downloadCalls.Load(), "archive a must come from the store")
+}
+
+// TestCASGetter_TFRArchiveAndChecksumValuesAreNotDropped: a tfr source with an archive or checksum value fails.
+func TestCASGetter_TFRArchiveAndChecksumValuesAreNotDropped(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		query   string
+		wantErr bool
+	}{
+		{name: "none", query: ""},
+		{name: "checksum", query: "&checksum=sha256:" + strings.Repeat("0", 64), wantErr: true},
+		{name: "archive", query: "&archive=zip", wantErr: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := newRegistryTestServer(t)
+			client := newRegistryCASClient(t, server)
+			src := "tfr://" + server.Listener.Addr().String() + "/terraform-aws-modules/vpc/aws?version=3.3.0" + tc.query
+
+			_, err := client.Get(t.Context(), &gogetter.Request{
+				Src:     src,
+				Dst:     filepath.Join(helpers.TmpDirWOSymlinks(t), "module"),
+				GetMode: gogetter.ModeAny,
+			})
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
 // countingGetter is a no-op gogetter.Getter used to confirm CASGetter
 // dispatched a request without actually performing a fetch.
 type countingGetter struct {
@@ -250,4 +330,45 @@ func newCountingRegistryTestServer(t *testing.T, archiveGets *atomic.Int32) *htt
 	t.Cleanup(server.Close)
 
 	return server
+}
+
+// getModuleMainTF fetches src through client into a new directory and returns the content of its main.tf.
+func getModuleMainTF(t *testing.T, client *gogetter.Client, src string) string {
+	t.Helper()
+
+	dst := filepath.Join(helpers.TmpDirWOSymlinks(t), "module")
+
+	_, err := client.Get(t.Context(), &gogetter.Request{Src: src, Dst: dst, GetMode: gogetter.ModeAny})
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(filepath.Join(dst, "main.tf"))
+	require.NoError(t, err)
+
+	return string(content)
+}
+
+// newRegistryCASClient returns a client whose CAS getter fetches tfr sources from server into a new store.
+func newRegistryCASClient(t *testing.T, server *httptest.Server) *gogetter.Client {
+	t.Helper()
+
+	l := logger.CreateLogger()
+	httpClient := server.Client()
+
+	c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+	require.NoError(t, err)
+
+	g := getter.NewCASGetter(l, c, venvtest.NewOSWithEmptyEnv(), &tgcas.CloneOptions{},
+		getter.WithGenericFetchers(map[string]gogetter.Getter{
+			getter.SchemeTFR: getter.NewRegistryGetter(l, venvtest.NewWithOSFS().WithHTTP(httpClient)),
+		}),
+		getter.WithGenericResolvers(map[string]getter.SourceResolver{
+			getter.SchemeTFR: getter.NewTFRResolver().WithHTTPClient(httpClient).WithLogger(l),
+		}),
+		getter.WithInnerClientBuilder(func(bare gogetter.Getter, _ string) *gogetter.Client {
+			return getter.NewClient(l, venvtest.NewWithOSFS(),
+				getter.WithCustomGettersPrepended(bare, &gogetter.HttpGetter{Client: httpClient}))
+		}),
+	)
+
+	return &gogetter.Client{Getters: []gogetter.Getter{g}}
 }

@@ -113,59 +113,12 @@ func (r *RegistryGetter) Detect(req *getter.Request) (bool, error) {
 func (r *RegistryGetter) Get(ctx context.Context, req *getter.Request) error {
 	srcURL := req.URL()
 
-	registryDomain := srcURL.Host
-	if registryDomain == "" {
-		registryDomain = tfimpl.DefaultRegistryDomain(r.Venv.Env, r.TofuImplementation)
-	}
-
-	queryValues := srcURL.Query()
-	modulePath, moduleSubDir := SourceDirSubdir(srcURL.Path)
-
-	moduleRegistryBasePath, err := GetModuleRegistryURLBasePath(
-		ctx,
-		r.Logger,
-		r.Venv.HTTP,
-		r.auth(),
-		registryDomain,
-	)
+	downloadURL, err := r.resolveDownloadURL(ctx, srcURL)
 	if err != nil {
 		return err
 	}
 
-	version, err := r.resolveVersion(
-		ctx,
-		queryValues,
-		registryDomain,
-		moduleRegistryBasePath,
-		modulePath,
-	)
-	if err != nil {
-		return err
-	}
-
-	moduleURL, err := BuildRequestURL(registryDomain, moduleRegistryBasePath, modulePath, version)
-	if err != nil {
-		return err
-	}
-
-	terraformGet, err := GetTerraformGetHeader(ctx, r.Logger, r.Venv.HTTP, r.auth(), moduleURL)
-	if err != nil {
-		return err
-	}
-
-	downloadURL, err := GetDownloadURLFromHeader(moduleURL, terraformGet)
-	if err != nil {
-		return err
-	}
-
-	source, subDir := SourceDirSubdir(downloadURL)
-	if subDir == "" && moduleSubDir == "" {
-		return r.delegateGet(ctx, req.Dst, source)
-	}
-
-	// Subdir present: download the root into a temp dir then copy out the
-	// requested subdirectory.
-	return r.getSubdir(ctx, r.Logger, req.Dst, source, path.Join(subDir, moduleSubDir))
+	return r.getDownloadURL(ctx, req.Dst, srcURL, downloadURL)
 }
 
 // GetFile is not implemented for the Terraform module registry Getter since
@@ -309,4 +262,61 @@ func (r *RegistryGetter) resolveVersion(
 	)
 
 	return latestVersion, nil
+}
+
+// resolveDownloadURL returns the archive URL that the X-Terraform-Get header of the registry gives for srcURL.
+func (r *RegistryGetter) resolveDownloadURL(ctx context.Context, srcURL *url.URL) (string, error) {
+	registryDomain := srcURL.Host
+	if registryDomain == "" {
+		registryDomain = tfimpl.DefaultRegistryDomain(r.Venv.Env, r.TofuImplementation)
+	}
+
+	modulePath, _ := SourceDirSubdir(srcURL.Path)
+
+	moduleRegistryBasePath, err := GetModuleRegistryURLBasePath(
+		ctx,
+		r.Logger,
+		r.Venv.HTTP,
+		r.auth(),
+		registryDomain,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	version, err := r.resolveVersion(
+		ctx,
+		srcURL.Query(),
+		registryDomain,
+		moduleRegistryBasePath,
+		modulePath,
+	)
+	if err != nil {
+		return "", err
+	}
+
+	moduleURL, err := BuildRequestURL(registryDomain, moduleRegistryBasePath, modulePath, version)
+	if err != nil {
+		return "", err
+	}
+
+	terraformGet, err := GetTerraformGetHeader(ctx, r.Logger, r.Venv.HTTP, r.auth(), moduleURL)
+	if err != nil {
+		return "", err
+	}
+
+	return GetDownloadURLFromHeader(moduleURL, terraformGet)
+}
+
+// getDownloadURL downloads the archive at downloadURL to dst and keeps the subdirectory that srcURL selects.
+func (r *RegistryGetter) getDownloadURL(ctx context.Context, dst string, srcURL *url.URL, downloadURL string) error {
+	_, moduleSubDir := SourceDirSubdir(srcURL.Path)
+
+	source, subDir := SourceDirSubdir(downloadURL)
+	if subDir == "" && moduleSubDir == "" {
+		return r.delegateGet(ctx, dst, source)
+	}
+
+	// Subdir present: download the root into a temp dir, then copy out the requested subdirectory.
+	return r.getSubdir(ctx, r.Logger, dst, source, path.Join(subDir, moduleSubDir))
 }

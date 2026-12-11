@@ -525,6 +525,15 @@ func (g *CASGetter) buildInnerFetch(bare getter.Getter, scheme string, source re
 
 		inner := g.innerClient(bare, scheme)
 
+		if tfr, ok := bare.(*RegistryGetter); ok && g.innerQuery.archive == "" && g.innerQuery.checksum == "" {
+			downloadURL, err := getPinnedRegistryArchive(ctx, tfr, inner, source, tempDir)
+			if err != nil {
+				return "", err
+			}
+
+			return g.CAS.IngestDirectory(l, v, tempDir, tfrDownloadKey(downloadURL))
+		}
+
 		fetchURL, treeKey := g.pinOCIDigest(ctx, scheme, source, suggestedKey)
 
 		if _, err := inner.Get(ctx, &getter.Request{
@@ -634,4 +643,29 @@ func claimsScheme(d getter.Getter, scheme string) bool {
 	}
 
 	return false
+}
+
+// getPinnedRegistryArchive downloads to dst the archive of one registry resolution of source and returns its URL.
+func getPinnedRegistryArchive(
+	ctx context.Context,
+	tfr *RegistryGetter,
+	inner *getter.Client,
+	source redact.URL,
+	dst string,
+) (string, error) {
+	srcURL, err := url.Parse(source.Reveal())
+	if err != nil {
+		return "", err
+	}
+
+	downloadURL, err := tfr.resolveDownloadURL(ctx, srcURL)
+	if err != nil {
+		return "", err
+	}
+
+	if err := tfr.getDownloadURL(getter.NewContextWithClient(ctx, inner), dst, srcURL, downloadURL); err != nil {
+		return "", err
+	}
+
+	return downloadURL, nil
 }
