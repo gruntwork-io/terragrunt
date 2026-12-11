@@ -116,6 +116,11 @@ var cliInventory = cliCommand{
 							deprecatedEnvVars: []string{"TERRAGRUNT_DOWNLOAD", "TERRAGRUNT_DOWNLOAD_DIR"},
 						},
 						{names: []string{"force"}, envVars: []string{"TG_FORCE"}},
+						{
+							names:             []string{"tf-path"},
+							envVars:           []string{"TG_TF_PATH"},
+							deprecatedEnvVars: []string{"TERRAGRUNT_TFPATH"},
+						},
 					}),
 				},
 			},

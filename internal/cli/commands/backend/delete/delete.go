@@ -44,6 +44,11 @@ func runDelete(
 		return err
 	}
 
+	if opts.DeleteBucket {
+		// TODO: Do an extra check before commenting out the code. //return remoteState.DeleteBucket(ctx, opts)
+		return fmt.Errorf("flag -%s is not supported yet", BucketFlagName)
+	}
+
 	if !opts.ForceBackendDelete {
 		enabled, err := remoteState.IsVersionControlEnabled(
 			ctx,
@@ -51,7 +56,13 @@ func runDelete(
 			v,
 			configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, opts),
 		)
-		if err != nil && !errors.As(err, new(backend.BucketDoesNotExistError)) {
+		if missingBucketErr, ok := errors.AsType[*backend.BucketDoesNotExistError](err); ok {
+			l.Warnf("%s, skipping the delete", missingBucketErr)
+
+			return nil
+		}
+
+		if err != nil {
 			return err
 		}
 
@@ -61,11 +72,6 @@ func runDelete(
 					" If you are sure you want to delete the backend state anyways, use the --%s flag",
 				ForceBackendDeleteFlagName)
 		}
-	}
-
-	if opts.DeleteBucket {
-		// TODO: Do an extra check before commenting out the code. //return remoteState.DeleteBucket(ctx, opts)
-		return fmt.Errorf("flag -%s is not supported yet", BucketFlagName)
 	}
 
 	return remoteState.Delete(ctx, l, v, configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, opts))

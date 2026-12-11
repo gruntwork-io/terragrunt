@@ -672,12 +672,9 @@ func validateGCSBucketExistsAndIsLabeled(
 	defer gcsClient.Close()
 
 	// verify the bucket exists
-	assert.True(
-		t,
-		gcsClient.DoesGCSBucketExist(t.Context(), bucketName),
-		"Terragrunt failed to create remote state GCS bucket %s",
-		bucketName,
-	)
+	exists, err := gcsClient.DoesGCSBucketExist(t.Context(), bucketName)
+	require.NoError(t, err)
+	assert.True(t, exists, "Terragrunt failed to create remote state GCS bucket %s", bucketName)
 
 	// verify the bucket location
 	bucket := gcsClient.Bucket(bucketName)

@@ -106,19 +106,38 @@ func TestBootstrapFailIfBucketCreationRequired(t *testing.T) {
 	}
 }
 
+func TestMissingBucketIsReportedAsS3Bucket(t *testing.T) {
+	t.Parallel()
+
+	_, err := s3backend.NewBackend().IsVersionControlEnabled(
+		t.Context(),
+		logger.CreateLogger(),
+		fakeS3Venv(newFakeS3()),
+		bootstrapConfig(nil),
+		&backend.Options{NonInteractive: true},
+	)
+
+	var missing *backend.BucketDoesNotExistError
+
+	require.ErrorAs(t, err, &missing)
+	require.EqualError(t, err, "S3 bucket "+testBucketName+" does not exist")
+}
+
 // bootstrap runs [s3backend.Backend.Bootstrap] against fake. Each call uses a new Backend, which has no record of the
 // buckets an earlier call initialized.
 func bootstrap(t *testing.T, fake *fakeS3, config backend.Config, opts *backend.Options) error {
 	t.Helper()
 
-	v := venv.MemVenv().
+	return s3backend.NewBackend().Bootstrap(t.Context(), logger.CreateLogger(), fakeS3Venv(fake), config, opts)
+}
+
+func fakeS3Venv(fake *fakeS3) *venv.Venv {
+	return venv.MemVenv().
 		WithHTTP(vhttp.NewMemClient(fake.handle)).
 		WithEnv(map[string]string{
 			"AWS_ACCESS_KEY_ID":     "fake-access-key-id",
 			"AWS_SECRET_ACCESS_KEY": "fake-secret-access-key",
 		})
-
-	return s3backend.NewBackend().Bootstrap(t.Context(), logger.CreateLogger(), v, config, opts)
 }
 
 // bootstrapConfig returns a remote_state config for testBucketName that sends every request to [fakeS3], with the
