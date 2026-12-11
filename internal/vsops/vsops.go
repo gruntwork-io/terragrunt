@@ -5,13 +5,11 @@ package vsops
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"reflect"
 
 	"github.com/getsops/sops/v3/cmd/sops/formats"
 	"github.com/getsops/sops/v3/decrypt"
-	"github.com/gruntwork-io/terragrunt/internal/locks"
 )
 
 // ErrEnvRestore is the panic value the OS decrypter raises when it cannot put
@@ -56,8 +54,8 @@ func FormatForPath(path string) string {
 // only stable API, decrypt.File, takes no configuration through which they
 // could be supplied instead. Reaching past the venv is unavoidable here, so it
 // happens here rather than at a call site: DecryptFile publishes env into the
-// process environment for the length of one decrypt and restores what it
-// displaced.
+// process environment for the length of the decrypt and restores what it
+// displaced. Decrypts that need the same environment run concurrently.
 func NewOSDecrypter() Decrypter {
 	return osDecrypter{}
 }
@@ -119,46 +117,19 @@ func requireEnv(env map[string]string) {
 }
 
 // PublishEnv mirrors env into the process environment and returns the function
-// that puts the environment back. It holds [locks.EnvLock] until that function
-// runs, so no two callers hold the environment at once. [NewOSDecrypter] is
-// the caller that needs it.
+// that puts the environment back. [NewOSDecrypter] is the caller that needs it.
+//
+// Callers whose env leaves the process environment in the same state hold it
+// together. Every other caller waits for them to finish, in arrival order.
 //
 // It publishes blanks too. Credentials apply as a set, and an auth provider
 // returning static keys reports an empty AWS_SESSION_TOKEN. Skipping that
 // blank would pair the unit's key with the session token the process started
 // with, an identity that belongs to neither.
 func PublishEnv(env map[string]string) func() {
-	locks.EnvLock.Lock()
+	processEnv.acquire(env)
 
-	type displaced struct {
-		value string
-		set   bool
-	}
-
-	prior := make(map[string]displaced, len(env))
-
-	for k, v := range env {
-		old, ok := os.LookupEnv(k)
-		if ok && old == v {
-			continue
-		}
-
-		if err := os.Setenv(k, v); err != nil {
-			continue
-		}
-
-		prior[k] = displaced{value: old, set: ok}
-	}
-
-	return func() {
-		defer locks.EnvLock.Unlock()
-
-		for k, d := range prior {
-			if err := restore(k, d.value, d.set); err != nil {
-				panic(fmt.Errorf("%w: %q: %w", ErrEnvRestore, k, err))
-			}
-		}
-	}
+	return processEnv.release
 }
 
 // restore puts one variable back to the value it held before the decrypt, or
