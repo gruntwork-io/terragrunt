@@ -365,6 +365,11 @@ func DownloadTerraformSourceIfNecessary(
 		}
 	}
 
+	// Clean the previous unit copy before downloading, so its cleanup can't delete source files at the same paths.
+	if err := util.NewFileManifest(v.FS, terraformSource.WorkingDir, ModuleManifestName).Clean(l); err != nil {
+		return false, err
+	}
+
 	var previousVersion = ""
 	// read previous source version
 	// https://github.com/gruntwork-io/terragrunt/issues/1921
