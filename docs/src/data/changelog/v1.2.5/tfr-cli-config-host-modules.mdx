@@ -1,0 +1,12 @@
+---
+version: "v1.2.5"
+category: "bug-fixes"
+---
+
+#### `tfr://` sources honor CLI config `host` blocks
+
+When the OpenTofu/Terraform CLI config (`~/.tofurc`, `~/.terraformrc`) had a `host` block with a `modules.v1` service for a registry host, a [`tfr://`](/reference/hcl/blocks/terraform#module-sources) source ignored it and still ran service discovery against `https://<host>/.well-known/terraform.json`.
+
+Terragrunt now uses the `modules.v1` URL from a matching `host` block instead of service discovery, as OpenTofu and Terraform do. This applies to both `tfr:///…` (the default registry host) and `tfr://<host>/…`. As with service discovery, a relative `modules.v1` value is resolved against `https://<host>/`, so `/v1/modules/` stays on the registry host and `//private.example.com/v1/modules/` goes to `private.example.com`. A host without such a block still uses service discovery.
+
+The module path is joined onto the path of the `modules.v1` URL, so a query string on that URL no longer swallows it. Registry requests sent to a `host` block's mirror use the credentials for the registry host first (for example `credentials "registry.opentofu.org"`), as OpenTofu does, then the credentials for the mirror host.

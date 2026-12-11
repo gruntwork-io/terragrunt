@@ -148,7 +148,7 @@ func (r *RegistryGetter) Get(ctx context.Context, req *getter.Request) error {
 		return err
 	}
 
-	terraformGet, err := GetTerraformGetHeader(ctx, r.Logger, r.Venv.HTTP, r.auth(), moduleURL)
+	terraformGet, err := GetTerraformGetHeader(ctx, r.Logger, r.Venv.HTTP, r.auth(), registryDomain, moduleURL)
 	if err != nil {
 		return err
 	}

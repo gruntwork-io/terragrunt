@@ -72,6 +72,7 @@ func TestGetTerraformGetHeaderFallsBackToBodyLocation(t *testing.T) {
 		logger.CreateLogger(),
 		server.Client(),
 		testRegistryAuth(),
+		server.Listener.Addr().String(),
 		parseURL(t, server.URL),
 	)
 	require.NoError(t, err)
@@ -95,6 +96,7 @@ func TestGetTerraformGetHeaderMissing(t *testing.T) {
 		logger.CreateLogger(),
 		server.Client(),
 		testRegistryAuth(),
+		server.Listener.Addr().String(),
 		parseURL(t, server.URL),
 	)
 	require.Error(t, err)
