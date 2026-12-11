@@ -1,0 +1,23 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Conditionals in `locals` run only the selected `run_cmd`
+
+A conditional expression in `locals` ran the [`run_cmd`](/reference/hcl/functions/run_cmd) calls in both of its branches, although it only used the result of one. This ran both commands:
+
+```hcl
+# terragrunt.hcl
+
+locals {
+  is_prod = true
+  account = local.is_prod ? run_cmd("./account.sh", "prod") : run_cmd("./account.sh", "dev")
+}
+```
+
+Terragrunt now runs only the commands in the selected branch, so a command that fails in the other branch no longer fails the run.
+
+A configuration that relies on the side effects of a command in the other branch behaves differently. Move that command out of the conditional to keep running it.
+
+Conditionals outside `locals`, in JSON configs, and in stack files with an `autoinclude` block still run the commands in both branches.
