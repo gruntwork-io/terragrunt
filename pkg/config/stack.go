@@ -19,11 +19,13 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/internal/spinner"
 	"github.com/gruntwork-io/terragrunt/internal/strict"
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/view"
@@ -248,6 +250,8 @@ func GenerateStackFile(
 		return err
 	}
 
+	impl := registryImplementation(ctx, l, v, pctx, stackFile)
+
 	genOpts := generateOpts{
 		rootWorkingDir:   pctx.RootWorkingDir,
 		logShowAbsPaths:  pctx.LogShowAbsPaths,
@@ -268,6 +272,7 @@ func GenerateStackFile(
 		quietParserOpts:  pctx.WithDiagnosticsDiscarded().ParserOptions(l, v),
 		diagsMu:          new(sync.Mutex),
 		reportTryDefault: reportTryDefault,
+		tfrGetter:        getter.NewRegistryGetter(l, v).WithTofuImplementation(impl),
 		// One getter per stack, so every component shares its credential resolution.
 		ociGetter: getter.NewOCIGetter(l, v),
 	}
@@ -552,6 +557,7 @@ type generateOpts struct {
 	autoIncludes     map[string]*inthclparse.AutoIncludeResolved
 	casInstance      *cas.CAS
 	ociGetter        *getter.OCIGetter
+	tfrGetter        *getter.RegistryGetter
 	sourceMap        map[string]string
 	diagsMu          *sync.Mutex
 	reportTryDefault func(TryDefault)
@@ -1415,9 +1421,10 @@ var stagedPackageSchemes = map[string]bool{
 	getter.SchemeHg:    true,
 	getter.SchemeSMB:   true,
 	getter.SchemeOCI:   true,
+	getter.SchemeTFR:   true,
 }
 
-// isPackageURL reports whether a detected source is a staged forced getter, an oci reference, or an http archive.
+// isPackageURL reports whether a detected source is a staged forced getter, a registry reference, or an http archive.
 func isPackageURL(detected string) bool {
 	if forced, _ := getter.SplitForcedGetter(detected); forced != "" {
 		return stagedPackageSchemes[strings.ToLower(forced)]
@@ -1429,7 +1436,7 @@ func isPackageURL(detected string) bool {
 	}
 
 	switch strings.ToLower(u.Scheme) {
-	case getter.SchemeOCI:
+	case getter.SchemeOCI, getter.SchemeTFR:
 		return true
 	case getter.SchemeHTTP, getter.SchemeHTTPS:
 		return getter.IsArchiveURL(u)
@@ -1456,6 +1463,7 @@ func stagePackage(
 	source string,
 ) (*stagedPackage, error) {
 	packageURL, subdir := getter.SourceDirSubdir(source)
+	packageURL = withDefaultRegistryHost(v, opts.tfrGetter.TofuImplementation, packageURL)
 
 	tempDir, err := vfs.MkdirTemp(v.FS, "", "terragrunt-cas-stack-package-")
 	if err != nil {
@@ -1480,6 +1488,7 @@ func stagePackage(
 			getter.WithDispatchFS(v.FS),
 			getter.WithDispatchVenv(v),
 			getter.WithOCIConfig(v),
+			getter.WithTFRConfig(opts.tfrGetter.TofuImplementation),
 		),
 	)
 
@@ -1595,7 +1604,7 @@ func copyFiles(
 
 // stackGetterOptions builds the getter options a component fetch needs, adding oci:// when enabled.
 func stackGetterOptions(opts *generateOpts) []getter.Option {
-	var clientOpts []getter.Option
+	clientOpts := []getter.Option{getter.WithTFRegistry(opts.tfrGetter)}
 
 	if opts.ociGetter != nil {
 		clientOpts = append(clientOpts, getter.WithOCI(opts.ociGetter))
@@ -2810,4 +2819,91 @@ func casFailureIsFinal(err error) bool {
 		errors.Is(err, cas.ErrRewriteIncomplete) ||
 		errors.Is(err, getter.ErrSubdirNotResolved) ||
 		errors.As(err, &packageErr)
+}
+
+// withDefaultRegistryHost returns packageURL with the default registry host when it is a hostless registry source.
+func withDefaultRegistryHost(v *venv.Venv, impl tfimpl.Type, packageURL string) string {
+	forced, src := getter.SplitForcedGetter(packageURL)
+
+	u, err := url.Parse(src)
+	if err != nil || u.Host != "" || u.Opaque != "" {
+		return packageURL
+	}
+
+	forcedHTTP := strings.EqualFold(forced, getter.SchemeTFR) &&
+		(u.Scheme == getter.SchemeHTTP || u.Scheme == getter.SchemeHTTPS)
+	if u.Scheme != getter.SchemeTFR && !forcedHTTP {
+		return packageURL
+	}
+
+	u.Host = tfimpl.DefaultRegistryDomain(v.Env, impl)
+
+	if forced == "" {
+		return u.String()
+	}
+
+	return forced + "::" + u.String()
+}
+
+// registryImplementation probes the selected binary when stackFile has a tfr source, and returns OpenTofu otherwise.
+func registryImplementation(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	pctx *ParsingContext,
+	stackFile *StackConfig,
+) tfimpl.Type {
+	if !hasRegistrySource(pctx, stackFile) {
+		return tfimpl.OpenTofu
+	}
+
+	_, probe, err := run.PopulateTFVersion(ctx, l, v, run.PopulateTFVersionInput{
+		TFOpts:       tfRunOptsFromPctx(v, pctx),
+		WorkingDir:   pctx.WorkingDir,
+		VersionFiles: pctx.VersionManagerFileName,
+	})
+	if err != nil {
+		l.Debugf(
+			"Failed to detect the OpenTofu/Terraform implementation of %s: %v",
+			tfimpl.BinaryOrDefault(v.Exec, pctx.TFPath),
+			err,
+		)
+
+		return tfimpl.OpenTofu
+	}
+
+	return probe.Type
+}
+
+// hasRegistrySource reports whether an enabled unit or stack of stackFile fetches a tfr source after the source map.
+func hasRegistrySource(pctx *ParsingContext, stackFile *StackConfig) bool {
+	sources := make([]string, 0, len(stackFile.Units)+len(stackFile.Stacks))
+
+	for _, unit := range stackFile.Units {
+		if unit.IsEnabled() {
+			sources = append(sources, unit.Source)
+		}
+	}
+
+	for _, stack := range stackFile.Stacks {
+		if stack.IsEnabled() {
+			sources = append(sources, stack.Source)
+		}
+	}
+
+	return slices.ContainsFunc(sources, func(source string) bool {
+		mapped, err := adjustSourceWithMap(pctx.SourceMap, source, pctx.TerragruntStackConfigPath)
+		if err != nil {
+			return false
+		}
+
+		base, _ := getter.SourceDirSubdir(mapped)
+		if forced, _ := getter.SplitForcedGetter(base); forced != "" {
+			return strings.EqualFold(forced, getter.SchemeTFR)
+		}
+
+		u, err := url.Parse(base)
+
+		return err == nil && u.Scheme == getter.SchemeTFR
+	})
 }
