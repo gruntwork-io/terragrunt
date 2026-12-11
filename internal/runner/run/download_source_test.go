@@ -1077,6 +1077,48 @@ func TestDownloadTerraformSourceProgressRelativePath(t *testing.T) {
 	assert.NotContains(t, logs.String(), moduleDir, logs)
 }
 
+// TestDownloadTerraformSourceKeepsFileMovedIntoSource checks that a file moved from the unit directory into its local
+// source stays in the cache, instead of being cleaned up as a leftover of the previous unit copy.
+func TestDownloadTerraformSourceKeepsFileMovedIntoSource(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/virtual/moved")
+	unitDir := filepath.Join(root, "dev")
+	sourceDir := filepath.Join(root, "shared")
+
+	v := venv.MemVenv()
+
+	require.NoError(t, v.FS.MkdirAll(unitDir, 0o755))
+	require.NoError(t, v.FS.MkdirAll(sourceDir, 0o755))
+	require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(sourceDir, "versions.tf"), []byte("# versions\n"), 0o644))
+	require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(unitDir, "resources.tf"), []byte("# resources\n"), 0o644))
+
+	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(unitDir, "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	opts.DownloadDir = filepath.Join(unitDir, ".terragrunt-cache")
+
+	download := func() string {
+		updatedOpts, err := run.DownloadTerraformSource(
+			t.Context(),
+			logger.CreateLogger(),
+			v,
+			"../shared",
+			configbridge.NewRunOptions(opts, tfimpl.Unknown),
+			&runcfg.RunConfig{Terraform: runcfg.TerraformConfig{}},
+			report.NewReport(),
+		)
+		require.NoError(t, err)
+
+		return updatedOpts.CacheDir
+	}
+
+	download()
+	require.NoError(t, v.FS.Rename(filepath.Join(unitDir, "resources.tf"), filepath.Join(sourceDir, "resources.tf")))
+
+	assert.True(t, vfs.Exists(v.FS, filepath.Join(download(), "resources.tf")))
+}
+
 // TestDownloadTerraformSourceCancelled checks that a cancelled run stops at the download dir lock without downloading.
 func TestDownloadTerraformSourceCancelled(t *testing.T) {
 	t.Parallel()
