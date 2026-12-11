@@ -56,6 +56,7 @@ var (
 	modulesPaths = []string{"modules"}
 )
 
+// Repo is a catalog repository, cloned or local, that the catalog searches for modules.
 type Repo struct {
 	cloneURL       string
 	sourceURL      string
@@ -73,8 +74,6 @@ type Repo struct {
 	allowCAS         bool
 	casOffline       bool
 	casRefresh       bool
-	casProbeCache    bool
-	slowReporting    bool
 	isLocal          bool
 }
 
@@ -89,8 +88,6 @@ type RepoOpts struct {
 	AllowCAS         bool
 	CASOffline       bool
 	CASRefresh       bool
-	CASProbeCache    bool
-	SlowReporting    bool
 }
 
 // NewRepo constructs a Repo, cloning if needed.
@@ -117,8 +114,6 @@ func NewRepo(ctx context.Context, l log.Logger, v *venv.Venv, opts *RepoOpts) (*
 		casProbeTTL:      opts.CASProbeTTL,
 		casOffline:       opts.CASOffline,
 		casRefresh:       opts.CASRefresh,
-		casProbeCache:    opts.CASProbeCache,
-		slowReporting:    opts.SlowReporting,
 		rootWorkingDir:   opts.RootWorkingDir,
 	}
 
@@ -371,6 +366,7 @@ func (repo *Repo) ResolveLatestTag(ctx context.Context, l log.Logger, v *venv.Ve
 	}
 }
 
+// CloneOptions describes the clone of a catalog repository: the source URL and the directory to clone into.
 type CloneOptions struct {
 	Context    context.Context
 	SourceURL  string
@@ -523,12 +519,13 @@ func removeIncompleteClone(fsys vfs.FS, cloneRoot, clonePath string) error {
 	return fsys.RemoveAll(clonePath)
 }
 
+// extractRepoName returns the last URL segment as the clone directory name, or "temp" when it is missing or all dots.
 func (repo *Repo) extractRepoName() string {
 	repoName := "temp"
 	if match := repoNameFromCloneURLReg.FindStringSubmatch(
 		repo.cloneURL,
 	); len(match) > 0 &&
-		match[1] != "" {
+		strings.Trim(match[1], ".") != "" {
 		repoName = match[1]
 	}
 
@@ -596,15 +593,11 @@ func (repo *Repo) performClone(
 		return err
 	}
 
-	if repo.slowReporting {
-		err = spinner.ShowAfter(ctx, l, spinner.Writer(v), time.Second, spinner.Messages{
-			Working: "Cloning repository " + repo.cloneURL + "...",
-			Done:    "Cloned repository " + repo.cloneURL,
-		}, cloneFunc)
-	} else {
-		err = cloneFunc()
-	}
-
+	err = spinner.ShowAfter(ctx, l, spinner.Messages{
+		Working: "Cloning repository " + repo.cloneURL + "...",
+		Done:    "Cloned repository " + repo.cloneURL,
+		Started: true,
+	}, cloneFunc)
 	if err != nil {
 		return err
 	}
@@ -666,10 +659,6 @@ func (repo *Repo) newCAS(v *venv.Venv) (*cas.CAS, error) {
 	}
 
 	casOpts := []cas.Option{cas.WithCloneDepth(cloneDepth), cas.WithProbeTTL(repo.casProbeTTL)}
-
-	if repo.casProbeCache {
-		casOpts = append(casOpts, cas.WithProbeCache())
-	}
 
 	if repo.casOffline {
 		casOpts = append(casOpts, cas.WithOffline())

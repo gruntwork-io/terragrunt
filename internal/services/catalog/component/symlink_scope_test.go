@@ -31,7 +31,7 @@ func scopeFixture(t *testing.T) (fsys vfs.FS, clone, src, secret string) {
 
 	require.NoError(t, os.MkdirAll(src, 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(clone, "shared"), 0o755))
-	require.NoError(t, os.WriteFile(secret, []byte("aws_secret_access_key = hunter2\n"), 0o600))
+	require.NoError(t, os.WriteFile(secret, []byte("aws_secret_access_key = fake-password\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "terragrunt.hcl"), []byte("# unit\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(clone, "shared", "common.hcl"), []byte("# shared\n"), 0o644))
 
@@ -45,7 +45,12 @@ func TestScaffoldRejectsAbsoluteEscapingSymlink(t *testing.T) {
 	require.NoError(t, os.Symlink(secret, filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -62,7 +67,12 @@ func TestScaffoldRejectsRelativeEscapingSymlink(t *testing.T) {
 		filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -79,7 +89,12 @@ func TestScaffoldRejectsChainedEscapeInsideComponent(t *testing.T) {
 	require.NoError(t, os.Symlink(secret, filepath.Join(src, "mid.txt")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -99,14 +114,19 @@ func TestScaffoldRejectsChainedEscapeOutsideComponent(t *testing.T) {
 		filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
 	require.ErrorAs(t, err, &escErr)
 
 	got, _ := os.ReadFile(filepath.Join(dst, "notes.md"))
-	assert.NotContains(t, string(got), "hunter2")
+	assert.NotContains(t, string(got), "fake-password")
 }
 
 // A link out of root whose target does not exist cannot be resolved, so only
@@ -121,7 +141,12 @@ func TestScaffoldRejectsDanglingEscapingSymlink(t *testing.T) {
 	require.NoError(t, os.Symlink(linkTarget, filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -137,7 +162,12 @@ func TestScaffoldMaterializesLinkElsewhereUnderRoot(t *testing.T) {
 		filepath.Join(src, "common.hcl")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 	require.NoError(t, err)
 
 	copied := filepath.Join(dst, "common.hcl")

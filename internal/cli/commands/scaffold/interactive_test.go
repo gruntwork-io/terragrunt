@@ -42,7 +42,7 @@ func prepare(t *testing.T, source string) *scaffold.Plan {
 	v := venv.OSVenv()
 
 	plan, err := scaffold.Prepare(
-		config.WithCaches(t.Context()), logger.CreateLogger(), v, opts, source, "",
+		config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts, source, "",
 	)
 	require.NoError(t, err)
 
@@ -92,6 +92,46 @@ func TestPlanFormFieldsForUnit(t *testing.T) {
 	assert.False(t, fields[3].Required, "a reference behind try() carries its fallback")
 }
 
+// TestPlanFormFieldsForUnitDeclaringValues covers what the form asks for when
+// the unit declares its values: the declarations, with their types,
+// descriptions, and defaults.
+func TestPlanFormFieldsForUnitDeclaringValues(t *testing.T) {
+	t.Parallel()
+
+	source := writeComponent(t, "units/app", map[string]string{
+		"terragrunt.hcl": declaringUnitConfig,
+	})
+
+	outputDir := helpers.TmpDirWOSymlinks(t)
+
+	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(outputDir, "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	opts.WorkingDir = outputDir
+	opts.NonInteractive = true
+
+	v := venv.OSVenv()
+
+	plan, err := scaffold.Prepare(
+		config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts, source, "",
+	)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { plan.Cleanup(v.FS) })
+
+	fields := plan.FormFields()
+
+	assert.Equal(t, []string{"name", "region"}, fieldNames(fields))
+
+	assert.True(t, fields[0].Required, "a declared value without a default must be filled in")
+	assert.Equal(t, "Name of the app.", fields[0].Description)
+	assert.Equal(t, "string", fields[0].TypeStr)
+	assert.True(t, fields[0].Literal)
+
+	assert.False(t, fields[1].Required, "a declared default makes a value optional, though the unit reads it directly")
+	assert.Equal(t, "us-east-1", fields[1].Initial)
+}
+
 func TestPlanFormFieldsEmptyForAComponentThatAsksForNothing(t *testing.T) {
 	t.Parallel()
 
@@ -120,7 +160,7 @@ func TestRunInteractiveNonInteractiveSkipsTheForm(t *testing.T) {
 	opts.NonInteractive = true
 
 	require.NoError(t, scaffold.RunInteractive(
-		config.WithCaches(t.Context()), logger.CreateLogger(), venv.OSVenv(), opts, source, "",
+		config.WithCaches(t.Context()), logger.CreateLogger(), venv.OSVenv(), new(config.Store), opts, source, "",
 	))
 
 	values := readFile(t, filepath.Join(outputDir, "terragrunt.values.hcl"))
@@ -152,7 +192,18 @@ func TestRunInteractiveWithoutTerminalSkipsTheForm(t *testing.T) {
 		Width:       func() int { return 0 },
 	}
 
-	require.NoError(t, scaffold.RunInteractive(config.WithCaches(t.Context()), logger.CreateLogger(), v, opts, source, ""))
+	require.NoError(
+		t,
+		scaffold.RunInteractive(
+			config.WithCaches(t.Context()),
+			logger.CreateLogger(),
+			v,
+			new(config.Store),
+			opts,
+			source,
+			"",
+		),
+	)
 
 	assert.FileExists(t, filepath.Join(outputDir, "terragrunt.hcl"))
 	assert.Contains(t, readFile(t, filepath.Join(outputDir, "terragrunt.values.hcl")), `"TODO"`)

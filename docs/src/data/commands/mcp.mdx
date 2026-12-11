@@ -10,12 +10,12 @@ experiment:
   control: mcp-command
   name: Experimental
 usage: |
-  The `mcp` command serves Terragrunt operations (read-only by default) to AI agents over the Model Context Protocol, speaking the protocol on standard input and output.
+  The `mcp` command serves Terragrunt operations to AI agents over the Model Context Protocol, speaking the protocol on standard input and output.
 
   It is typically not run by hand. An MCP client launches it, and the tools act on the units under the directory it was launched in.
 examples:
   - description: |
-      Read-only. Terragrunt parses configuration and refuses to start the commands or make the requests it otherwise would.
+      No capabilities granted. Terragrunt parses configuration and refuses to start the commands or make the requests it otherwise would.
     lang: json
     code: |
       // .mcp.json
@@ -23,7 +23,20 @@ examples:
         "mcpServers": {
           "terragrunt": {
             "command": "terragrunt",
-            "args": ["mcp", "--working-dir", "/path/to/estate"],
+            "args": ["mcp", "--working-dir", "/path/to/estate"]
+          }
+        }
+      }
+  - description: |
+      No capabilities but `docs`. The agent can also search the Terragrunt documentation.
+    lang: json
+    code: |
+      // .mcp.json
+      {
+        "mcpServers": {
+          "terragrunt": {
+            "command": "terragrunt",
+            "args": ["mcp", "--working-dir", "/path/to/estate", "--allow=docs"],
             "env": {
               "TG_EXPERIMENT": "mcp-command"
             }
@@ -43,12 +56,10 @@ examples:
               "mcp",
               "--working-dir", "/path/to/estate",
               "--allow=exec",
+              "--allow=fs-rw",
               "--allow=http",
               "--allow=env"
-            ],
-            "env": {
-              "TG_EXPERIMENT": "mcp-command"
-            }
+            ]
           }
         }
       }
@@ -65,13 +76,11 @@ examples:
               "mcp",
               "--working-dir", "/path/to/estate/throwaway",
               "--allow=exec",
+              "--allow=fs-rw",
               "--allow=http",
               "--allow=env",
               "--dangerously-allow-apply"
-            ],
-            "env": {
-              "TG_EXPERIMENT": "mcp-command"
-            }
+            ]
           }
         }
       }
@@ -83,6 +92,7 @@ flags:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
 
 <Aside type="caution" title="This is not a sandbox">
 The flags on this page limit what Terragrunt does when a tool asks it to. They do not contain the programs Terragrunt
@@ -94,7 +104,10 @@ with whatever credentials it can reach.
 
 - An `--allow-cmd` pattern bounds the arguments a command runs with, not what the program does with them.
 
-- Under `--allow=env`, any environment variable the server has can come back in a tool result.
+- Under `--allow=env`, any environment variable the server has can come back in a tool result. To pass only some of
+  them, [filter the environment the server starts with](#env).
+
+- Without `--allow=fs-rw`, a program the tools run still writes to disk. Only Terragrunt's own writes stay in memory.
 
 Give the server credentials scoped to what you are willing to have an agent reach, and point it at the smallest
 directory that holds the units it needs.
@@ -102,22 +115,27 @@ directory that holds the units it needs.
 
 ## Tools
 
-| Name            | What it does                                                                 | Needs                                                  |
-| --------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `discover`      | Lists the units and stacks under a directory                                 | None                                                   |
-| `render_config` | Evaluates one unit's `terragrunt.hcl` and returns the resolved configuration | `exec` to read dependency outputs                      |
-| `validate`      | Reports syntax and evaluation errors in the configurations under a directory | None                                                   |
-| `run_order`     | Reports the order units run in, and what blocks each one                     | None                                                   |
-| `get_outputs`   | Reads the applied outputs of one unit                                        | `exec`, or `http` for `s3`, `gcs`, and `azurerm` state |
-| `plan`          | Runs `run --all plan` across the units and returns the per-unit result       | `exec`                                                 |
+| Name            | What it does                                                                 | Needs                                                                |
+| --------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `discover`      | Lists the units and stacks under a directory                                 | None                                                                 |
+| `render_config` | Evaluates one unit's `terragrunt.hcl` and returns the resolved configuration | `exec` and `fs-rw` to read dependency outputs                        |
+| `validate`      | Reports syntax and evaluation errors in the configurations under a directory | None                                                                 |
+| `run_order`     | Reports the order units run in, and what blocks each one                     | None                                                                 |
+| `get_outputs`   | Reads the applied outputs of one unit                                        | `exec` and `fs-rw`, or `http` for `s3`, `gcs`, and `azurerm` state   |
+| `plan`          | Runs `run --all plan` across the units and returns the per-unit result       | `exec` and `fs-rw`                                                   |
+| `catalog`       | Lists the components in the catalog the configuration names                  | `exec` and `fs-rw` to clone a remote repository                      |
+| `scaffold`      | Writes new configuration from a module, unit, or stack source                | `fs-rw`, plus `http`, or `exec` for git, to fetch a remote source    |
+| `fmt`           | Rewrites `.hcl` files into canonical format, as `hcl fmt` does               | `fs-rw` to rewrite, none to `check`                                  |
+
+`plan` and `scaffold` are served only when the server was started with what they need.
 
 Two more tools are served only under
 [`--dangerously-allow-apply`](/reference/cli/commands/mcp#dangerously-allow-apply). They change real infrastructure.
 
-| Name      | What it does                                                | Needs  |
-| --------- | ----------------------------------------------------------- | ------ |
-| `apply`   | Runs `run --all apply` across the units                     | `exec` |
-| `destroy` | Runs `run --all destroy` across the units, dependents first | `exec` |
+| Name      | What it does                                                | Needs              |
+| --------- | ----------------------------------------------------------- | ------------------ |
+| `apply`   | Runs `run --all apply` across the units                     | `exec` and `fs-rw` |
+| `destroy` | Runs `run --all destroy` across the units, dependents first | `exec` and `fs-rw` |
 
 Neither acts when the agent calls it. Each first returns an elicitation (the protocol's way for a server to ask the
 client's user a question) naming the units it would run, and runs only once the person operating the client accepts.
@@ -130,12 +148,25 @@ symlinks included, and a filter following dependencies or dependents cannot retu
 unit and require it. Where a tool takes `filter`, it accepts [filter queries](/features/filter) and narrows that tool
 the way `--filter` narrows a run.
 
-The root does not limit file access. `file()` reads anything the server's user can read, and resolving a dependency
-downloads its source into a `.terragrunt-cache`.
+The root does not limit what a tool reads. `file()` reads anything the server's user can read. Whether a tool writes
+is up to [`fs-rw`](#fs-rw).
 
 The tools that run OpenTofu/Terraform use the binary the server was started with. Set it with
 [`--tf-path`](/reference/cli/commands/mcp#tf-path), as a program name found in `PATH` or as a filepath. It defaults to
 `tofu`, or to `terraform` when `tofu` is not installed. A unit's `terraform_binary` and `engine` block are ignored.
+
+`scaffold` writes new configuration the way [`scaffold`](/features/catalog/scaffold) does, without prompting. The agent
+passes the values the form would ask for, and anything it leaves out is written as a `TODO` placeholder.
+
+Files go in `output_folder`, which defaults to `working_dir`, must resolve under the server root, and must be empty or
+not exist yet. A local `source` or `template` is read from wherever it is, outside the root included.
+
+A template's shell helpers and hooks never run, even under `--allow=exec`. The tool refuses a template that declares
+dependencies, which boilerplate would download past the server's capabilities, or that uses template syntax in a file or
+directory name, which can render to a path outside `output_folder`. It also refuses a source holding a symlink that
+leads out of it.
+
+Under [`--allow=docs`](#docs), the server also relays the [Terragrunt docs tools](#terragrunt-docs).
 
 ### discover
 
@@ -160,8 +191,9 @@ outputs.
 - `render_metadata` tags each value in a `format=full` result with where it was defined, so you can see which `include`
 a value came from.
 
-Without `--allow=exec`, dependency outputs fall back to `mock_outputs` where the configuration declares them, and the
-call fails where it does not.
+Unless `--allow=exec` and `--allow=fs-rw` are both set, dependency outputs fall back to `mock_outputs` where the
+configuration declares them. A dependency that declares none has its outputs come back empty, and the `degraded` list
+says they were not read.
 
 ### validate
 
@@ -195,9 +227,9 @@ Reads one unit's applied outputs, what a `dependency` block on that unit receive
 Each output comes back with its value and whether it is sensitive. `redacted` lists the names whose values were
 replaced.
 
-Under `--allow=exec`, Terragrunt runs OpenTofu/Terraform to read the outputs. Without it, Terragrunt reads the state
-itself, which needs `--allow=http` and works for the `s3`, `gcs`, and `azurerm` backends. Any other unit reports that
-it fetched nothing, and says why.
+Under `--allow=exec` and `--allow=fs-rw`, Terragrunt runs OpenTofu/Terraform to read the outputs. Otherwise,
+Terragrunt reads the state itself, which needs `--allow=http` and works for the `s3`, `gcs`, and `azurerm` backends.
+Any other unit reports that it fetched nothing, and says why.
 
 ### plan
 
@@ -224,6 +256,27 @@ A unit that printed nothing has no `stdout`, and a unit whose plan failed has no
 The files go in a directory under the system temp directory, readable only by the server's user, and are deleted when
 the server stops.
 
+`fmt` rewrites the `.hcl` files under a directory into canonical format. It skips `.terragrunt-cache`,
+`.terragrunt-stack`, and `.boilerplate` directories, as [`hcl fmt`](/reference/cli/commands/hcl/fmt) does.
+
+- `check` reports the files that need formatting without changing any, as `hcl fmt --check` does.
+- `diff` adds a unified diff for each of those files.
+- `file` formats a single `.hcl` file, relative to `working_dir`. The directory is not walked, and `filter` must be
+  empty.
+- `filter` narrows which files are formatted, with the path filters
+  [`hcl fmt --filter`](/reference/cli/commands/hcl/fmt#filter) takes, e.g. `./stage/**` or `!./modules/**`. A filter
+  that needs unit discovery, such as `type=unit`, is refused.
+
+`changed` lists the files whose formatting differed. Without `check`, `fmt` rewrote them. A file that does not parse is
+left as it is and reported in `parse_errors`. `formatted` is `true` when `changed` and `parse_errors` are both empty,
+and `file_count` is the number of files examined.
+
+`fmt` skips symlinks. A symlinked file is listed in `skipped`, and a symlinked directory is not walked. A `file` whose
+directory resolves outside the server root is refused. The check comes before the read, so a symlink that another
+process swaps in after the check, before the read, is followed.
+
+Without `--allow=fs-rw`, `fmt` rewrites nothing, and refuses a call that does not set `check`.
+
 ### apply and destroy
 
 Run `run --all apply` and `run --all destroy` across the units under a directory, destroy with dependents first. Both
@@ -234,10 +287,21 @@ stdout has the apply summary and the unit's outputs, sensitive values redacted.
 - `parallelism` works as it does for `plan`.
 - The approval prompt shows `filter` and `parallelism` as flags on the command it asks about.
 
+## Terragrunt docs
+
+Under [`--allow=docs`](#docs), the server relays the tools and resources of the
+[Terragrunt docs MCP server](/getting-started/install#terragrunt-docs-mcp-server). An agent connected to
+`terragrunt mcp` can search the Terragrunt documentation without a second server configured.
+
+Each tool keeps its name on the docs server with a `docs_` prefix, e.g. `search_docs` is served as `docs_search_docs`.
+
+If the docs server does not answer at startup, `terragrunt mcp` starts without the `docs_` tools and logs a warning.
+Only a restart tries again.
+
 ## Connecting a client
 
-Clients read a `.mcp.json` like the examples above. Set `TG_EXPERIMENT` in its `env`, since there is no shell to export
-it from. Each client decides where the file lives and how much of this shape it reads, so check its own documentation:
+Clients read a `.mcp.json` like the examples above. Each client decides where the file lives and how much of this shape
+it reads, so check its own documentation:
 
 - [VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers)
 - [Cursor](https://cursor.com/docs/mcp)
@@ -247,15 +311,21 @@ it from. Each client decides where the file lives and how much of this shape it 
 - [OpenCode](https://opencode.ai/docs/mcp-servers/)
 - [Pi](https://pi.dev/packages/pi-mcp-adapter)
 
+<Before version="v1.3.0">
+
+Add `"env": { "TG_EXPERIMENT": "mcp-command" }` to the server's entry, since there is no shell to export it from.
+
+</Before>
+
 ## Capabilities
 
 The server denies every capability at startup, and grants each one separately:
 
-| Flag                                                                                | What it allows                                                   |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| [`--allow`](/reference/cli/commands/mcp#allow)                                      | Any of `exec`, `http`, `sops`, or `env`. Repeat it for each one. |
-| [`--allow-cmd`](/reference/cli/commands/mcp#allow-cmd)                              | A command pattern a configuration may run                        |
-| [`--dangerously-allow-apply`](/reference/cli/commands/mcp#dangerously-allow-apply)  | The `apply` and `destroy` tools                                  |
+| Flag                                                                                | What it allows                                                                    |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [`--allow`](/reference/cli/commands/mcp#allow)                                      | Any of `exec`, `http`, `sops`, `env`, `fs-rw`, or `docs`. Repeat it for each one. |
+| [`--allow-cmd`](/reference/cli/commands/mcp#allow-cmd)                              | A command pattern a configuration may run                                         |
+| [`--dangerously-allow-apply`](/reference/cli/commands/mcp#dangerously-allow-apply)  | The `apply` and `destroy` tools                                                   |
 
 Wherever a denied capability stops a tool, the result includes a `degraded` list naming what it did instead, such as
 substituting `mock_outputs` for a dependency output.
@@ -266,6 +336,9 @@ Lets the tools run the `tofu`, `terraform`, and `git` that Terragrunt starts for
 download, a git-range filter. It does not let a configuration run those programs itself. A program a configuration
 names, through `run_cmd()`, a hook, or `--auth-provider-cmd`, is refused like any other.
 
+Running `tofu` or `terraform`, cloning a remote catalog repository, and resolving a git-range filter also need
+[`fs-rw`](#fs-rw).
+
 A refused program is reported in the call's `degraded` list and the call continues, with `run_cmd()` yielding an empty
 string. `apply` and `destroy` fail the unit instead, so a hook written to block the run still blocks it.
 
@@ -273,9 +346,9 @@ To run a program a configuration names, allow it with an [`--allow-cmd`](/refere
 pattern, or accept it when a tool asks. A pattern naming `git` matches the `git` on the server's `PATH`, not a `./git`
 in the tree.
 
-`discover`, `render_config`, `validate`, and `run_order` ask. When a configuration names a refused program, the call
+`discover`, `render_config`, `validate`, `run_order`, and `catalog` ask. When a configuration names a refused program, the call
 returns an elicitation naming the programs, then runs again with the ones the person operating the client accepts. An
-acceptance covers those programs for that call only. `get_outputs`, `plan`, `apply`, and `destroy` never ask.
+acceptance covers those programs for that call only. `get_outputs`, `plan`, `scaffold`, `apply`, and `destroy` never ask.
 
 ### http
 
@@ -283,8 +356,6 @@ Covers what Terragrunt itself fetches:
 
 - Downloading a unit's `terraform { source }` when it is remote, such as a `tfr://` registry module, an `https`
 archive, or an `oci://` image. Without this, such a unit cannot be planned.
-
-- Fetching a stack's sources during discovery and generation.
 
 - Reading remote state directly for `get_outputs`.
 
@@ -315,6 +386,52 @@ every other Terragrunt command does. That can include cloud credentials.
 Without it, the server also points `HOME` at an empty directory, so nothing reads `~/.aws/credentials`,
 `~/.gitconfig`, or an age key file. A direct state read under `http` and a decrypt under `sops` both need `env` to find
 credentials in the environment or your home directory.
+
+To pass some variables and withhold the rest, grant `env` and have the client start the server with only the ones you
+choose:
+
+```json
+// .mcp.json
+{
+  "mcpServers": {
+    "terragrunt": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec env -i PATH=\"$PATH\" HOME=\"$HOME\" AWS_PROFILE=\"$AWS_PROFILE\" TG_EXPERIMENT=mcp-command terragrunt mcp --allow=env"
+      ]
+    }
+  }
+}
+```
+
+`env -i` runs `terragrunt mcp` with the variables named after it and no others. `env` needs `PATH` to find
+`terragrunt`, and Terragrunt needs it to find `tofu`. Set `TG_EXPERIMENT` in the command, because `env -i` drops the
+variables in the client's `env` block too.
+
+### fs-rw
+
+Without it, a tool call reads the files on disk and keeps what Terragrunt writes in memory until the call returns. No
+file under the server root changes, and no `.terragrunt-cache` is created or updated. A program the tools run, such as
+one a `run_cmd()` names, still writes wherever it likes.
+
+OpenTofu/Terraform reads the disk and cannot see those writes, so Terragrunt runs neither without `fs-rw`, even under
+`--allow=exec`:
+
+- `plan`, `apply`, and `destroy` are not served. Neither is `scaffold`.
+- Dependency outputs fall back to `mock_outputs`, and `get_outputs` reads the state itself.
+- `fmt` accepts only `check`.
+- `catalog` lists a remote repository under `failures`, and a git-range filter is refused.
+
+Granting it lets the tools write wherever the server's user can.
+
+### docs
+
+Lets the server relay the tools of the Terragrunt docs MCP server at `https://mcp.docs.terragrunt.com/mcp`, as
+[Terragrunt docs](#terragrunt-docs) describes. It is a separate capability from `http`, although both grant network
+connectivity.
+
+Every argument an agent passes to a `docs_` tool leaves the machine, including any configuration it pastes in.
 
 ## Logs
 

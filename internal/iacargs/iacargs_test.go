@@ -199,6 +199,63 @@ func TestNew(t *testing.T) {
 	}
 }
 
+func TestNewKeepsSpaceSeparatedValueWithFlag(t *testing.T) {
+	t.Parallel()
+
+	names := []string{
+		"backend-config",
+		"backup",
+		"backup-out",
+		"chdir",
+		"cloud-run",
+		"config",
+		"deprecation",
+		"exclude",
+		"exclude-file",
+		"filter",
+		"format",
+		"from-module",
+		"fs-mirror",
+		"generate-config-out",
+		"id",
+		"json-into",
+		"junit-xml",
+		"lint",
+		"lock-timeout",
+		"lockfile",
+		"module",
+		"module-depth",
+		"net-mirror",
+		"oci-mirror",
+		"out",
+		"parallelism",
+		"plan",
+		"platform",
+		"plugin-dir",
+		"replace",
+		"scope",
+		"state",
+		"state-out",
+		"target",
+		"target-file",
+		"test-directory",
+		"type",
+		"var",
+		"var-file",
+	}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := iacargs.New("plan", "-"+name, "value", "-no-color")
+
+			assert.Equal(t, []string{"-" + name, "value", "-no-color"}, got.Flags)
+			assert.Empty(t, got.Arguments)
+		})
+	}
+}
+
 func TestIacArgsSlice(t *testing.T) {
 	t.Parallel()
 
@@ -292,6 +349,16 @@ func TestIacArgsRoundTrip(t *testing.T) {
 			name:  "providers lock keeps the mirror source next to its flag",
 			input: []string{"providers", "lock", "-fs-mirror", "/tmp/mirror", "hashicorp/aws"},
 			want:  []string{"providers", "lock", "-fs-mirror", "/tmp/mirror", "hashicorp/aws"},
+		},
+		{
+			name:  "plan keeps the generated config path next to its flag",
+			input: []string{"plan", "-generate-config-out", "generated.tf", "-out", "plan.tfplan"},
+			want:  []string{"plan", "-generate-config-out", "generated.tf", "-out", "plan.tfplan"},
+		},
+		{
+			name:  "apply keeps the replaced address before the plan file",
+			input: []string{"apply", "-replace", "aws_instance.a", "-auto-approve", "tfplan"},
+			want:  []string{"apply", "-replace", "aws_instance.a", "-auto-approve", "tfplan"},
 		},
 		{
 			name:  "state mv subcommand preserves order",
@@ -728,6 +795,39 @@ func TestHasDestroyFlag(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, tt.expected, iacargs.HasDestroyFlag(tt.args))
+		})
+	}
+}
+
+func TestHasBoolFlag(t *testing.T) {
+	t.Parallel()
+
+	const name = "-detailed-exitcode"
+
+	tests := []struct {
+		name     string
+		args     []string
+		expected bool
+	}{
+		{name: "no args", args: nil, expected: false},
+		{name: "-detailed-exitcode", args: []string{"-input=false", "-detailed-exitcode"}, expected: true},
+		{name: "--detailed-exitcode", args: []string{"--detailed-exitcode"}, expected: true},
+		{name: "-detailed-exitcode=true", args: []string{"-detailed-exitcode=true"}, expected: true},
+		{name: "--detailed-exitcode=1", args: []string{"--detailed-exitcode=1"}, expected: true},
+		{name: "-detailed-exitcode=false", args: []string{"-detailed-exitcode=false"}, expected: false},
+		{name: "last value is false", args: []string{"-detailed-exitcode", "-detailed-exitcode=0"}, expected: false},
+		{name: "last value is true", args: []string{"-detailed-exitcode=f", "-detailed-exitcode=t"}, expected: true},
+		{name: "value is not a boolean", args: []string{"-detailed-exitcode=yes"}, expected: false},
+		{name: "longer flag name", args: []string{"-detailed-exitcode-x"}, expected: false},
+		{name: "other flag", args: []string{"-destroy"}, expected: false},
+		{name: "three dashes", args: []string{"---detailed-exitcode"}, expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.expected, iacargs.HasBoolFlag(tt.args, name))
 		})
 	}
 }

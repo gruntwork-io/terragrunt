@@ -40,11 +40,14 @@ func (err MissingSnippetError) Error() string {
 	return fmt.Sprintf("diagnostic points into %s but has no source snippet to show", err.Filename)
 }
 
+// HumanRender formats diagnostics for a terminal, wrapped to its width and colored unless disabled.
 type HumanRender struct {
 	width        int
 	disableColor bool
 }
 
+// NewHumanRender returns a [HumanRender] sized to v's terminal, or 78 columns when the width is unknown. Colors are
+// off when disableColor is set or stderr is not a terminal.
 func NewHumanRender(v *venv.Venv, disableColor bool) Render {
 	v.RequireTerminal()
 
@@ -61,6 +64,12 @@ func NewHumanRender(v *venv.Venv, disableColor bool) Render {
 	}
 }
 
+// HumanNoteIndent returns the indent [HumanRender] gives each line of a note on diag after the first. Text printed
+// after the diagnostic with this indent lines up with its notes.
+func HumanNoteIndent(diag *diagnostic.Diagnostic) string {
+	return strings.Repeat(" ", gutterWidth(diag)) + "   "
+}
+
 // styled renders text in the given style, or returns it unchanged when colors
 // are disabled.
 func (render *HumanRender) styled(style *lipgloss.Style, text string) string {
@@ -71,6 +80,7 @@ func (render *HumanRender) styled(style *lipgloss.Style, text string) string {
 	return style.Render(text)
 }
 
+// ShowConfigPath formats filenames one per line.
 func (render *HumanRender) ShowConfigPath(filenames []string) (string, error) {
 	var buf bytes.Buffer
 
@@ -181,10 +191,9 @@ func (render *HumanRender) source(
 	}
 
 	var (
-		buf      strings.Builder
-		snippet  = diag.Snippet
-		lastLine = snippet.StartLine + strings.Count(snippet.Code, "\n")
-		gutter   = len(strconv.Itoa(lastLine))
+		buf     strings.Builder
+		snippet = diag.Snippet
+		gutter  = gutterWidth(diag)
 	)
 
 	margin := strings.Repeat(" ", gutter)
@@ -264,8 +273,8 @@ func (render *HumanRender) fitsBeside(gutter int, pointer sourcePointer, label s
 	return used+lipgloss.Width(label) <= render.width
 }
 
-// notes renders what follows the source: the part of the detail that is not beside the pointer, then the
-// function call and the expression values that led to the diagnostic.
+// notes renders what follows the source: the part of the detail that is not beside the pointer, one note per
+// paragraph, then the function call and the expression values that led to the diagnostic.
 func (render *HumanRender) notes(diag *diagnostic.Diagnostic, source renderedSource) string {
 	var notes []string
 
@@ -274,8 +283,10 @@ func (render *HumanRender) notes(diag *diagnostic.Diagnostic, source renderedSou
 		_, detail, _ = strings.Cut(detail, "\n")
 	}
 
-	if detail != "" {
-		notes = append(notes, detail)
+	for paragraph := range strings.SplitSeq(detail, "\n\n") {
+		if paragraph = strings.Trim(paragraph, "\n"); paragraph != "" {
+			notes = append(notes, paragraph)
+		}
 	}
 
 	notes = append(notes, snippetNotes(diag.Snippet)...)
@@ -286,7 +297,7 @@ func (render *HumanRender) notes(diag *diagnostic.Diagnostic, source renderedSou
 	var (
 		buf    strings.Builder
 		margin = strings.Repeat(" ", source.gutter)
-		indent = margin + "   "
+		indent = HumanNoteIndent(diag)
 	)
 
 	if diag.Snippet != nil {
@@ -419,4 +430,16 @@ func pointerPadding(prefix string) string {
 	}
 
 	return padding.String()
+}
+
+// gutterWidth returns the width of the line number column in the render of diag, which is 1 when diag points at no
+// source.
+func gutterWidth(diag *diagnostic.Diagnostic) int {
+	if diag.Range == nil {
+		return 1
+	}
+
+	lastLine := diag.Snippet.StartLine + strings.Count(diag.Snippet.Code, "\n")
+
+	return len(strconv.Itoa(lastLine))
 }

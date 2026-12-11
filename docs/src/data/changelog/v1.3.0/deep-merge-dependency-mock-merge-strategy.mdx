@@ -1,0 +1,37 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Deep merging a `dependency` block keeps `mock_outputs_merge_strategy_with_state`
+
+When a unit and a file it included with `merge_strategy = "deep"` declared the same [`dependency`](/reference/hcl/blocks/dependency) block, Terragrunt ignored `mock_outputs_merge_strategy_with_state` in the unit's block, and the deprecated `mock_outputs_merge_with_state` with it:
+
+```hcl
+# root.hcl
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id     = "vpc-mock"
+    subnet_ids = ["subnet-mock"]
+  }
+  mock_outputs_allowed_terraform_commands = ["plan"]
+}
+
+# app/terragrunt.hcl
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs_merge_strategy_with_state = "shallow"
+}
+```
+
+With `vpc` applied and only `vpc_id` in its state, `plan` in `app` got no `subnet_ids` from the mocks, as if the strategy were `no_merge`.
+
+Both attributes now merge under the [`deep` strategy](/reference/hcl/blocks/include#merge-strategies) the way `enabled` and `skip_outputs` do: a value in the unit's block replaces the included one, and an included value stays when the unit sets none. The example above plans with the mock `subnet_ids`.

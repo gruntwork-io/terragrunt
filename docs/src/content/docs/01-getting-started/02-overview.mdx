@@ -478,7 +478,7 @@ You want to be mindful not to do too much with this configuration block, as it c
 
 The `terraform` block is used to indicate where to source the OpenTofu/Terraform module from (it's called `terraform` for historical reasons, but it controls behavior pertinent to both OpenTofu and Terraform).
 
-In this example, all it is doing is controlling where Terragrunt should fetch the OpenTofu/Terraform module from. The configuration block [can do a lot more](/reference/hcl/blocks#terraform), but the `source` attribute is the most common attribute you'll set on the `terraform` block.
+In this example, all it is doing is controlling where Terragrunt should fetch the OpenTofu/Terraform module from. The configuration block [can do a lot more](/reference/hcl/blocks/terraform/), but the `source` attribute is the most common attribute you'll set on the `terraform` block.
 
 You'll notice that in the examples above, we were using `find` to locate the `.tf` files being generated and placed within the OpenTofu/Terraform module being downloaded here within the `.terragrunt-cache` directory. This is because Terragrunt aims to operate as an orchestrator, at a level of abstraction higher than OpenTofu/Terraform.
 
@@ -1412,7 +1412,7 @@ Following this pattern, you can create as many units of infrastructure in your p
 
 You can choose another state path or generate one with a Terragrunt HCL function, provided each unit gets a unique one.
 
-Another completely valid approach, for example, is to utilize [get_repo_root](/reference/hcl/functions#get_repo_root), which returns a path relative to the root of the git repository. This, of course, has the drawback that it will not work if you are not using git.
+Another completely valid approach, for example, is to utilize [get_repo_root](/reference/hcl/functions/get_repo_root), which returns a path relative to the root of the git repository. This, of course, has the drawback that it will not work if you are not using git.
 
 Just make sure to test your configuration carefully, and document your approach so that others can understand what you're doing.
 
@@ -2506,7 +2506,11 @@ This repository is generally concerned with the configuration of reliably reprod
 
 What's on the default branch for this repository is generally considered the source of truth for the infrastructure you have provisioned. That default branch is generally the only version that matters when considering the state of your infrastructure.
 
-You can see an example of this in the [terragrunt-infrastructure-live-stacks-example](https://github.com/gruntwork-io/terragrunt-infrastructure-live-stacks-example) repository maintained by Gruntwork.
+Gruntwork maintains example `infrastructure-live` repositories for each cloud:
+
+- [AWS](https://github.com/gruntwork-io/terragrunt-infrastructure-live-stacks-example)
+- [Azure](https://github.com/gruntwork-io/terragrunt-infrastructure-live-azure-example)
+- [GCP](https://github.com/gruntwork-io/terragrunt-infrastructure-live-gcp-example)
 
 #### `infrastructure-modules`
 
@@ -2518,7 +2522,7 @@ You typically integrate this repository with tools like [Terratest](https://terr
 
 [Semantic Versioning](https://semver.org/) is widely used to manage communicating the impact of updates to this repository, and you typically pin the version of a consumed module in the `infrastructure-live` repository to a specific tag.
 
-You can see an example of this in the [terragrunt-infrastructure-catalog-example](https://github.com/gruntwork-io/terragrunt-infrastructure-catalog-example) repository maintained by Gruntwork.
+You can see an example of this in the [terragrunt-infrastructure-catalog-example](https://github.com/gruntwork-io/terragrunt-infrastructure-catalog-example) repository maintained by Gruntwork. It keeps Azure and GCP modules under `modules/azure` and `modules/gcp`, next to the AWS modules.
 
 ### Atomic Deployments
 

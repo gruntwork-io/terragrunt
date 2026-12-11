@@ -29,33 +29,87 @@ type readTerragruntConfigResult struct {
 	files map[string]fileStamp
 }
 
-// fileStamp is what a stat of a file said about it. Two stamps that differ mean the file changed in between.
+// fileStamp is the stamp of a file the parse read, or of its absence when exists is false.
 type fileStamp struct {
-	modTime time.Time
-	size    int64
-	exists  bool
+	entryStamp
+	exists bool
 }
 
-// stampFile stats path. A file that is missing or unreadable gets the zero stamp.
-func stampFile(fsys vfs.FS, path string) fileStamp {
+// stampFile stats path, and digests the file when its stamp is racy as of readAt, a time taken before the file was
+// read. A file that is missing or unreadable gets the zero stamp.
+func stampFile(fsys vfs.FS, path string, readAt time.Time) fileStamp {
 	info, err := fsys.Stat(path)
 	if err != nil {
 		return fileStamp{}
 	}
 
-	return fileStamp{modTime: info.ModTime(), size: info.Size(), exists: true}
+	stamp := statStamp(info)
+	if !stamp.racyAt(readAt) {
+		return fileStamp{entryStamp: stamp, exists: true}
+	}
+
+	digest, err := digestFile(fsys, path)
+	if err != nil {
+		return fileStamp{}
+	}
+
+	stamp.racy = true
+	stamp.digest = digest
+	stamp.digested = true
+
+	return fileStamp{entryStamp: stamp, exists: true}
 }
 
-// current reports whether every file the parse read still has the stamp it had right after the parse.
+// matches reports whether the file at path still has stamp, reading the file back when stamp is racy.
+func (stamp *fileStamp) matches(fsys vfs.FS, path string) bool {
+	info, err := fsys.Stat(path)
+	if err != nil {
+		return !stamp.exists
+	}
+
+	if !stamp.exists || !stamp.sameMetadata(new(statStamp(info))) {
+		return false
+	}
+
+	return !stamp.racy || stamp.matchesContents(fsys, path)
+}
+
+// current reports whether every file the parse read still matches the stamp it had right after the parse.
 func (r *readTerragruntConfigResult) current(fsys vfs.FS) bool {
 	for path, stamp := range r.files {
-		now := stampFile(fsys, path)
-		if now.exists != stamp.exists || now.size != stamp.size || !now.modTime.Equal(stamp.modTime) {
+		if !stamp.matches(fsys, path) {
 			return false
 		}
 	}
 
 	return true
+}
+
+// settled returns r without the digests of the stamps that are no longer racy as of checkedAt, a time taken before
+// [readTerragruntConfigResult.current] confirmed r. It returns nil when no digest is dropped.
+func (r *readTerragruntConfigResult) settled(checkedAt time.Time) *readTerragruntConfigResult {
+	var files map[string]fileStamp
+
+	for path, stamp := range r.files {
+		if !stamp.racy || stamp.racyAt(checkedAt) {
+			continue
+		}
+
+		if files == nil {
+			files = maps.Clone(r.files)
+		}
+
+		stamp.racy = false
+		stamp.digest = 0
+		stamp.digested = false
+		files[path] = stamp
+	}
+
+	if files == nil {
+		return nil
+	}
+
+	return &readTerragruntConfigResult{value: r.value, files: files}
 }
 
 // filesRead returns the paths of the files the parse read, in lexical order.
@@ -73,7 +127,7 @@ type ReadTerragruntConfigKey struct {
 	TerragruntStackConfigPath string
 	ConfigPath                string
 	TerraformCommand          string
-	OriginalTerraformCommand  string
+	OriginalTofuCommand       string
 	Source                    string
 	DownloadDir               string
 	OriginalIAMRoleOptions    iam.RoleOptions
@@ -124,7 +178,7 @@ func NewReadTerragruntConfigKey(v *venv.Venv, pctx *ParsingContext) ReadTerragru
 		OriginalIAMRoleOptions:    pctx.OriginalIAMRoleOptions,
 		ConfigPath:                pctx.TerragruntConfigPath,
 		TerraformCommand:          pctx.TerraformCommand,
-		OriginalTerraformCommand:  pctx.OriginalTerraformCommand,
+		OriginalTofuCommand:       pctx.OriginalTofuCommand,
 		Source:                    pctx.Source,
 		DownloadDir:               pctx.DownloadDir,
 		TerragruntStackConfigPath: pctx.TerragruntStackConfigPath,
@@ -132,7 +186,7 @@ func NewReadTerragruntConfigKey(v *venv.Venv, pctx *ParsingContext) ReadTerragru
 		FeatureFlags:              featureFlags,
 		DecodeList:                pctx.PartialParseDecodeList,
 		HaltOnErrorOnlyInBlocks:   pctx.Parser.HaltOnErrorOnlyInBlocks,
-		EnvHash:                   hashEnv(v.Env),
+		EnvHash:                   HashEnv(v.Env),
 		MaxFoldersToCheck:         pctx.MaxFoldersToCheck,
 		Diagnostics:               pctx.Parser.Diagnostics,
 		DiscardOutput:             v.Writers.Writer == io.Discard,
@@ -155,24 +209,30 @@ func NewReadTerragruntConfigKey(v *venv.Venv, pctx *ParsingContext) ReadTerragru
 // as not shareable, and its value is not shared. That covers reading the reading config's path, a target with
 // dependency blocks, run_cmd with --terragrunt-no-cache, and the functions in perCallFunctionNames.
 //
-// The parse records the files it reads whether or not pctx does, so the result knows which files to check. A file
-// rewritten within the resolution of the filesystem's timestamps, to the same size, is not seen as changed.
+// The parse records the files it reads whether or not pctx does, so the result knows which files to check.
 func readTerragruntConfigCached(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *Store,
 	pctx *ParsingContext,
 ) (cty.Value, error) {
 	if pctx.Parser.DiagnosticsHandler != nil {
-		return parseTerragruntConfigAsCty(ctx, l, v, pctx)
+		return parseTerragruntConfigAsCty(ctx, l, v, s, pctx)
 	}
 
 	key := fmt.Sprintf("%#v", NewReadTerragruntConfigKey(v, pctx))
 	results := cache.ContextCache[*readTerragruntConfigResult](ctx, ReadTerragruntConfigCacheContextKey)
 
+	checkedAt := time.Now()
+
 	if result, found := results.Get(ctx, key); found && result.current(v.FS) {
 		for _, path := range result.filesRead() {
 			pctx.FilesRead.Add(path)
+		}
+
+		if settled := result.settled(checkedAt); settled != nil {
+			results.Put(ctx, key, settled)
 		}
 
 		return result.value, nil
@@ -183,14 +243,15 @@ func readTerragruntConfigCached(
 	parsePctx := pctx.Clone()
 	parsePctx.FilesRead = NewFilesRead()
 
-	value, err := parseTerragruntConfigAsCty(parseCtx, l, v, parsePctx)
+	readAt := time.Now()
+	value, err := parseTerragruntConfigAsCty(parseCtx, l, v, s, parsePctx)
 
-	files := map[string]fileStamp{pctx.TerragruntConfigPath: stampFile(v.FS, pctx.TerragruntConfigPath)}
+	files := map[string]fileStamp{pctx.TerragruntConfigPath: stampFile(v.FS, pctx.TerragruntConfigPath, readAt)}
 
 	for _, path := range parsePctx.FilesRead.Paths() {
 		pctx.FilesRead.Add(path)
 
-		files[path] = stampFile(v.FS, path)
+		files[path] = stampFile(v.FS, path, readAt)
 	}
 
 	if err != nil {
@@ -210,9 +271,10 @@ func parseTerragruntConfigAsCty(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *Store,
 	pctx *ParsingContext,
 ) (cty.Value, error) {
-	config, err := ParseConfigFile(ctx, l, v, pctx, pctx.TerragruntConfigPath, nil)
+	config, err := s.ResolveRunConfig(ctx, l, v, pctx, pctx.TerragruntConfigPath)
 	if err != nil {
 		return cty.NilVal, err
 	}
@@ -221,13 +283,10 @@ func parseTerragruntConfigAsCty(
 		markNotShareable(ctx)
 	}
 
-	// We have to set the rendered outputs here because ParseConfigFile will not do so on the TerragruntConfig. The
-	// outputs are stored in a special map that is used only for rendering and thus is not available when we try to
-	// serialize the config for consumption.
-	// NOTE: this will not call terragrunt output, since all the values are cached from the ParseConfigFile call
-	// NOTE: we don't use range here because range will copy the slice, thereby undoing the set attribute.
+	// The parse leaves the rendered outputs off the config, and the cty value needs them. They come from the output
+	// cache the parse filled, so no output runs again. Indexing, not range, keeps the set on the slice element.
 	for i := range len(config.TerragruntDependencies) {
-		err := config.TerragruntDependencies[i].setRenderedOutputs(ctx, l, v, pctx)
+		err := config.TerragruntDependencies[i].setRenderedOutputs(ctx, l, v, s, pctx)
 		if err != nil {
 			return cty.NilVal, err
 		}
@@ -236,8 +295,8 @@ func parseTerragruntConfigAsCty(
 	return TerragruntConfigAsCty(config)
 }
 
-// hashEnv hashes env independently of its iteration order.
-func hashEnv(env map[string]string) uint64 {
+// HashEnv hashes env independently of its iteration order. The hash only agrees within one process.
+func HashEnv(env map[string]string) uint64 {
 	var sum uint64
 
 	for name, value := range env {

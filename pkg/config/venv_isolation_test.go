@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -33,7 +34,7 @@ func TestRunCommandTraceParentLeavesCallerEnvWithRacing(t *testing.T) {
 	t.Parallel()
 
 	recorder := &isolationExecRecorder{}
-	v := venvtest.New().
+	v := venv.MemVenv().
 		WithEnv(map[string]string{"CALLER": "value"}).
 		WithExec(recorder.exec())
 	want := maps.Clone(v.Env)
@@ -73,7 +74,9 @@ func TestDependencyOutputAuthAndExtraArgsEnvLeaveCallerEnv(t *testing.T) {
 	ctx, pctx, v, configPath := prepareIsolationFixture(t, recorder, 1)
 	want := maps.Clone(v.Env)
 
-	cfg, err := config.ParseConfigFile(ctx, logger.CreateLogger(), v, pctx, configPath, nil)
+	s := new(config.Store)
+
+	cfg, err := s.ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, configPath)
 	require.NoError(t, err)
 	assert.Equal(t, "from-native-output", cfg.Inputs["result0"])
 
@@ -98,7 +101,9 @@ func TestDependencyOutputsWithRunCmdLeaveCallerEnvWithRacing(t *testing.T) {
 	ctx = contextWithTraceParent(ctx)
 	want := maps.Clone(v.Env)
 
-	cfg, err := config.ParseConfigFile(ctx, logger.CreateLogger(), v, pctx, configPath, nil)
+	s := new(config.Store)
+
+	cfg, err := s.ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, configPath)
 	require.NoError(t, err)
 
 	for i := range producers {
@@ -173,7 +178,7 @@ func prepareIsolationFixture(
 
 	consumerPath := venvtest.Root("/repo/consumer/terragrunt.hcl")
 
-	v := venvtest.New().
+	v := venv.MemVenv().
 		WithEnv(map[string]string{"CALLER": "value"}).
 		WithExec(recorder.exec())
 
@@ -229,7 +234,7 @@ terraform {
 	require.NoError(t, vfs.WriteFile(v.FS, consumerPath, []byte(consumer), 0o600))
 
 	ctx, pctx := newTestParsingContext(t, consumerPath)
-	ctx = config.WithCaches(ctx)
+	ctx = externalcmd.ContextWithResponseCache(config.WithCaches(ctx))
 	pctx.OriginalTerragruntConfigPath = consumerPath
 	pctx.AuthProviderCmd = isolationAuthCmd
 

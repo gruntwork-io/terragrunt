@@ -7,12 +7,8 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/runner"
-	"github.com/gruntwork-io/terragrunt/internal/venv"
-
-	"errors"
-
-	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
 	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -27,6 +23,7 @@ func Run(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	srcPath, dstPath string,
 	opts *options.TerragruntOptions,
 ) error {
@@ -46,7 +43,7 @@ func Run(
 
 	l.Debugf("Destination unit path %s", dstPath)
 
-	rnr, err := runner.New(ctx, l, v, opts)
+	rnr, err := runner.New(ctx, l, v, s, opts)
 	if err != nil {
 		return err
 	}
@@ -80,7 +77,7 @@ func Run(
 
 	srcPctx := configbridge.NewParsingContext(srcOpts)
 
-	srcRemoteState, err := config.ParseRemoteState(ctx, l, srcV, srcPctx)
+	srcRemoteState, err := config.ParseRemoteState(ctx, l, srcV, s, srcPctx)
 	if err != nil {
 		return err
 	}
@@ -96,7 +93,7 @@ func Run(
 
 	dstPctx := configbridge.NewParsingContext(dstOpts)
 
-	dstRemoteState, err := config.ParseRemoteState(ctx, l, dstV, dstPctx)
+	dstRemoteState, err := config.ParseRemoteState(ctx, l, dstV, s, dstPctx)
 	if err != nil {
 		return err
 	}
@@ -113,9 +110,9 @@ func Run(
 			ctx,
 			l,
 			srcV,
-			configbridge.RemoteStateOptsFromOpts(v.Env, srcOpts),
+			configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, srcOpts),
 		)
-		if err != nil && !errors.As(err, new(backend.BucketDoesNotExistError)) {
+		if err != nil {
 			return err
 		}
 
@@ -130,8 +127,8 @@ func Run(
 	return srcRemoteState.Migrate(
 		ctx, l,
 		srcV, dstV,
-		configbridge.RemoteStateOptsFromOpts(v.Env, srcOpts),
-		configbridge.RemoteStateOptsFromOpts(v.Env, dstOpts),
+		configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, srcOpts),
+		configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, dstOpts),
 		dstRemoteState,
 	)
 }

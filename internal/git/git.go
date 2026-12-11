@@ -5,8 +5,10 @@ package git
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gruntwork-io/terragrunt/internal/os/signal"
+	"github.com/gruntwork-io/terragrunt/internal/redact"
 	semver "github.com/gruntwork-io/terragrunt/internal/semver"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -25,10 +28,15 @@ import (
 const (
 	minGitPartsLength = 2
 
+	sha1HexLength   = 40
+	sha256HexLength = 64
+
 	// catFileMissingExitCode is the exit code `git cat-file -e` returns when
 	// the requested object is absent. Any other non-zero exit is an
 	// execution failure (e.g. 128 from a fatal error).
 	catFileMissingExitCode = 1
+
+	envCeilingDirectories = "GIT_CEILING_DIRECTORIES"
 )
 
 // GitRunner handles git command execution
@@ -115,7 +123,7 @@ func (g *GitRunner) LsRemote(ctx context.Context, repo, ref string) ([]LsRemoteR
 	if err := cmd.Run(); err != nil {
 		return nil, &WrappedError{
 			Op:      "git_ls_remote",
-			Context: stderr.String(),
+			Context: redactRemotes(stderr.String(), repo),
 			Err:     errors.Join(ErrGitCommand, err),
 		}
 	}
@@ -336,7 +344,7 @@ func (g *GitRunner) Clone(
 	if err := cmd.Run(); err != nil {
 		return &WrappedError{
 			Op:      "git_clone",
-			Context: stderr.String(),
+			Context: redactRemotes(stderr.String(), repo),
 			Err:     errors.Join(ErrGitClone, err),
 		}
 	}
@@ -424,6 +432,10 @@ func (g *GitRunner) IsShallow(ctx context.Context) (bool, error) {
 // caller treat an empty bare repo as already containing the commit.
 // A non-zero exit returns [ErrUnknownRevision] so callers can branch
 // on the typed error without parsing stderr.
+//
+// Returns [ErrParseRevision] when git exits zero without printing a full
+// SHA-1 or SHA-256 hash, so a caller never receives a hash it cannot use as
+// an object name.
 func (g *GitRunner) RevParseCommit(ctx context.Context, ref string) (string, error) {
 	if err := g.RequiresWorkDir(); err != nil {
 		return "", err
@@ -452,7 +464,27 @@ func (g *GitRunner) RevParseCommit(ctx context.Context, ref string) (string, err
 		}
 	}
 
-	return strings.TrimSpace(stdout.String()), nil
+	hash := strings.TrimSpace(stdout.String())
+	if !isFullHash(hash) {
+		return "", &WrappedError{
+			Op:      "git_rev_parse",
+			Context: fmt.Sprintf("%d bytes of output for %q", len(hash), ref),
+			Err:     ErrParseRevision,
+		}
+	}
+
+	return hash, nil
+}
+
+// isFullHash reports whether s is a full SHA-1 or SHA-256 object name in hex.
+func isFullHash(s string) bool {
+	if len(s) != sha1HexLength && len(s) != sha256HexLength {
+		return false
+	}
+
+	_, err := hex.DecodeString(s)
+
+	return err == nil
 }
 
 // HasObject reports whether the given object exists in the configured
@@ -520,6 +552,38 @@ func (g *GitRunner) CreateTempDir(v *venv.Venv) (string, func() error, error) {
 	}
 
 	return tempDir, cleanup, nil
+}
+
+// OutsideRepo returns a copy of g that runs in a new empty directory under the
+// venv's temp dir, with GIT_CEILING_DIRECTORIES set to that directory's parent.
+// Git then finds no repository and reads only global and system config, as a
+// clone does, so the repository Terragrunt runs in cannot rewrite or
+// authenticate the URLs the copy reaches. cleanup removes the directory.
+func (g *GitRunner) OutsideRepo(v *venv.Venv) (*GitRunner, func() error, error) {
+	v.RequireFS()
+	v.RequireTempDir()
+
+	dir, err := vfs.MkdirTemp(v.FS, v.Platform.TempDir(), "terragrunt-git-")
+	if err != nil {
+		return nil, nil, &WrappedError{
+			Op:      "create_temp_dir",
+			Context: err.Error(),
+			Err:     ErrCreateTempDir,
+		}
+	}
+
+	env := maps.Clone(g.env)
+	env[envCeilingDirectories] = filepath.Dir(dir)
+
+	runner := *g
+	runner.WorkDir = dir
+	runner.env = env
+
+	cleanup := func() error {
+		return v.FS.RemoveAll(dir)
+	}
+
+	return &runner, cleanup, nil
 }
 
 // LsTreeRecursive runs git ls-tree -r and returns all blobs recursively
@@ -756,7 +820,7 @@ func (g *GitRunner) Diff(ctx context.Context, fromRef, toRef string) (*Diffs, er
 		return nil, err
 	}
 
-	cmd := g.prepareCommand(ctx, "diff", "--name-status", "--no-renames", fromRef, toRef)
+	cmd := g.prepareCommand(ctx, "diff", "--name-status", "--no-renames", fromRef, toRef, "--")
 
 	var stdout, stderr bytes.Buffer
 
@@ -1271,7 +1335,7 @@ func (g *GitRunner) fetch(ctx context.Context, repo, ref string, args []string) 
 	if err := cmd.Run(); err != nil {
 		return &WrappedError{
 			Op:      "git_fetch",
-			Context: stderr.String(),
+			Context: redactRemotes(stderr.String(), repo),
 			Err:     errors.Join(ErrGitFetch, err),
 		}
 	}
@@ -1295,12 +1359,31 @@ func (g *GitRunner) runInWorkDir(ctx context.Context, op string, args ...string)
 	if err := cmd.Run(); err != nil {
 		return &WrappedError{
 			Op:      op,
-			Context: stderr.String(),
+			Context: redactRemotes(stderr.String(), args...),
 			Err:     errors.Join(ErrGitCommand, err),
 		}
 	}
 
 	return nil
+}
+
+// redactRemotes returns stderr with each remote replaced by its redacted
+// rendering. git prints a remote as it was given, less any userinfo, and a
+// remote can carry a credential in its query, so both spellings are replaced.
+func redactRemotes(stderr string, remotes ...string) string {
+	// Each remote has two spellings, each an old and a new string.
+	const entriesPerRemote = 4
+
+	replacements := make([]string, 0, entriesPerRemote*len(remotes))
+
+	for _, remote := range remotes {
+		u := redact.NewURL(remote)
+		safe := u.String()
+
+		replacements = append(replacements, remote, safe, u.WithoutUserinfo(), safe)
+	}
+
+	return strings.NewReplacer(replacements...).Replace(stderr)
 }
 
 func (g *GitRunner) prepareCommand(ctx context.Context, name string, args ...string) vexec.Cmd {

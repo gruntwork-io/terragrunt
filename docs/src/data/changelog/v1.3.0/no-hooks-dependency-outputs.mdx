@@ -1,0 +1,17 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `--no-hooks` skips a dependency's hooks when its outputs are read
+
+`--no-hooks` (env: `TG_NO_HOOKS`) skipped the hooks of the units a command ran, but Terragrunt still executed the hooks of a unit it reached through a `dependency` block to read that unit's outputs. A failing `before_hook` for `output` in the dependency failed the run of the dependent unit:
+
+```
+$ terragrunt run --no-hooks -- plan
+INFO   [../dep] Executing hook: broken
+ERROR  [../dep] Hook "broken" (command: sh -c exit 1) exited with non-zero exit code 1
+ERROR  [../dep] Errors encountered running before_hooks. Not running 'terraform'.
+```
+
+Terragrunt now applies [`--no-hooks`](/reference/cli/commands/run#no-hooks) to the run that reads a dependency's outputs, so no `before_hook`, `after_hook`, or `error_hook` of the dependency executes.

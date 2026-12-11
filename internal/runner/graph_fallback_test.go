@@ -12,7 +12,6 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/runner"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -63,7 +62,7 @@ dependency "db" {
 	expected := []string{vpcDir, dbDir, appDir}
 
 	// Path 1: experiment ON, use discovery filter
-	optsOn := options.NewTerragruntOptions(vexec.NewOSExec())
+	optsOn := options.NewTerragruntOptions()
 	optsOn.WorkingDir = vpcDir
 	optsOn.RootWorkingDir = tmpDir
 	// Enable the filter-flag experiment
@@ -73,7 +72,7 @@ dependency "db" {
 	require.NoError(t, parseErr)
 
 	optsOn.Filters = parsedFilters
-	runnerOn, err := runner.New(ctx, l, venvtest.NewOSWithEmptyEnv(), optsOn)
+	runnerOn, err := runner.New(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), optsOn)
 	require.NoError(t, err)
 	// Collect unit paths
 	onPaths := make([]string, 0, len(runnerOn.GetStack().Units))
@@ -82,7 +81,7 @@ dependency "db" {
 	}
 
 	// Path 2: experiment OFF, use fallback option
-	optsOff := options.NewTerragruntOptions(vexec.NewOSExec())
+	optsOff := options.NewTerragruntOptions()
 	optsOff.WorkingDir = vpcDir
 	optsOff.RootWorkingDir = tmpDir
 	// No filter queries; rely on fallback graph target option
@@ -90,6 +89,7 @@ dependency "db" {
 		ctx,
 		l,
 		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
 		optsOff,
 		runner.WithGraphTarget(vpcDir),
 	)

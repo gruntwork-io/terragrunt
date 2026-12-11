@@ -10,6 +10,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
@@ -70,6 +71,49 @@ unit "member" {
 
   source = "` + generationParityUnitSource + `"
   path   = "member/${each.key}"
+}
+`,
+			},
+		},
+		{
+			name: "nested stack using declared defaults",
+			files: map[string]string{
+				liveStackFile: `
+stack "team" {
+  source = "` + generationParityStackSource + `"
+  path   = "team"
+
+  values = {
+    prefix = "crew"
+    shard  = "02"
+  }
+}
+`,
+				teamStackFile: `
+values {
+  value "members" {
+    type    = set(string)
+    default = ["x", "y"]
+  }
+
+  value "prefix" {
+    type    = string
+    default = "member"
+  }
+
+  value "shard" {
+    type    = number
+    default = 1
+  }
+}
+
+unit "member" {
+  expansion {
+    for_each = values.members
+  }
+
+  source = "` + generationParityUnitSource + `"
+  path   = "${values.prefix}/${each.key}-${values.shard}"
 }
 `,
 			},
@@ -317,8 +361,9 @@ unit "member" {
 				generationParityLiveDir,
 				&inthclparse.StackDirArgs{
 					FuncsFor: func(stackDir string) (map[string]function.Function, error) {
-						return config.EarlyStackParseFunctions(ctx, l, v, pctx, stackDir)
+						return config.EarlyStackParseFunctions(ctx, l, v, new(config.Store), pctx, stackDir)
 					},
+					VarsFor: noStackVars,
 				},
 			)
 			require.NoError(t, err)
@@ -335,7 +380,7 @@ unit "member" {
 func generateStackTree(t *testing.T, files map[string]string) *venv.Venv {
 	t.Helper()
 
-	v := venvtest.New()
+	v := venv.MemVenv()
 
 	for _, name := range []string{"main.tf", config.DefaultTerragruntConfigPath} {
 		require.NoError(t, vfs.WriteFile(
@@ -392,12 +437,15 @@ func generateStackLevel(t *testing.T, v *venv.Venv, stackPath string) {
 	pctx.TerragruntStackConfigPath = stackPath
 	pctx.NoCAS = true
 
-	pool := worker.NewWorkerPool(1)
+	pool := worker.NewWorkerPool(options.DefaultParallelism)
 	pool.Start()
 
 	defer pool.Stop()
 
-	require.NoError(t, config.GenerateStackFile(ctx, l, v, pctx, pool, stackPath))
+	require.NoError(
+		t,
+		config.GenerateStackFile(ctx, l, v, new(config.Store), pctx, pool, stackPath, func(config.TryDefault) {}),
+	)
 	require.NoError(t, pool.Wait())
 }
 

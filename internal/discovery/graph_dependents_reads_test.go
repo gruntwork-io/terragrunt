@@ -12,7 +12,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -117,7 +116,7 @@ func discoverWithCountingFS(
 	counting := newCountingFS(v.FS)
 	v = v.WithFS(counting)
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = workingDir
 	opts.RootWorkingDir = workingDir
 
@@ -130,7 +129,7 @@ func discoverWithCountingFS(
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: workingDir}).
 		WithGitRoot(corpusRepoRoot).
 		WithFilters(filters).
-		Discover(config.WithCaches(t.Context()), l, v, opts)
+		Discover(config.WithCaches(t.Context()), l, v, new(config.Store), opts)
 	require.NoError(t, err)
 
 	return components.Filter(component.UnitKind).Paths(), counting

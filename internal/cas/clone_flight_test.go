@@ -32,12 +32,11 @@ func newRecordedVenv(gate chan struct{}) (*venv.Venv, *gitExecRecorder) {
 }
 
 // newStoreCAS constructs a CAS over storePath with opts, the way each unit
-// of a `run --all` constructs its own. The persisted probe cache is on, as
-// it is for a run with the offline-cas experiment enabled. It returns the
-// construction error rather than asserting so goroutines can call it too.
+// of a `run --all` constructs its own. It returns the construction error
+// rather than asserting so goroutines can call it too.
 func newStoreCAS(storePath string, opts ...cas.Option) (*cas.CAS, error) {
-	base := make([]cas.Option, 0, len(opts)+2)
-	base = append(base, cas.WithStorePath(storePath), cas.WithProbeCache())
+	base := make([]cas.Option, 0, len(opts)+1)
+	base = append(base, cas.WithStorePath(storePath))
 
 	return cas.New(venvtest.NewWithOSFS(), append(base, opts...)...)
 }
@@ -422,6 +421,7 @@ func TestCASClone_OfflineMissRedactsCredentials(t *testing.T) {
 
 	require.ErrorAs(t, fetchMiss, &miss)
 	assert.Equal(t, repoURL, miss.Source.String())
+	assert.Equal(t, "main", miss.Ref, "the fetch-side miss must name the requested ref")
 
 	assert.Equal(t, 0, rec.count("ls-remote"))
 	assert.Equal(t, 0, rec.count("fetch"))

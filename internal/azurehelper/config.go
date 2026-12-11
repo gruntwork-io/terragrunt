@@ -34,6 +34,8 @@ type AzureSessionConfig struct {
 	// UseOIDC selects OIDC / workload identity authentication. nil means
 	// unset; see UseAzureADAuth for how nil differs from an explicit false.
 	UseOIDC *bool
+	// UseAKSWorkloadIdentity selects the identity that the AKS workload identity webhook injects.
+	UseAKSWorkloadIdentity *bool
 	// SubscriptionID is the Azure subscription hosting the storage account.
 	SubscriptionID string
 	// TenantID is the Azure AD tenant used by token-based auth methods.
@@ -54,15 +56,28 @@ type AzureSessionConfig struct {
 	AccessKey string
 	// OIDCTokenFilePath points at a federated identity token file for UseOIDC.
 	OIDCTokenFilePath string
+	// OIDCToken is a federated identity token for UseOIDC.
+	OIDCToken string
+	// ADOServiceConnectionID selects an Azure DevOps service connection for UseOIDC.
+	ADOServiceConnectionID string
 	// CloudEnvironment selects the cloud: "" / "public", "usgovernment", "china".
 	CloudEnvironment string
 }
 
 // credentialFingerprint hashes the secret material a config authenticates with,
 // so callers can tell two credentials apart without holding either.
-func credentialFingerprint(cfg *AzureSessionConfig) string {
+func credentialFingerprint(cfg *AzureSessionConfig, env map[string]string) string {
+	secrets := []string{
+		cfg.ClientSecret, cfg.SasToken, cfg.AccessKey,
+		cfg.OIDCTokenFilePath, cfg.OIDCToken, cfg.ADOServiceConnectionID,
+	}
+
+	if request := adoTokenRequest(env, cfg.ADOServiceConnectionID); request != nil {
+		secrets = append(secrets, request.url, request.token)
+	}
+
 	sum := sha256.New()
-	for _, secret := range []string{cfg.ClientSecret, cfg.SasToken, cfg.AccessKey, cfg.OIDCTokenFilePath} {
+	for _, secret := range secrets {
 		sum.Write([]byte(secret))
 		sum.Write([]byte{0})
 	}
@@ -104,12 +119,18 @@ func (b *AzureConfigBuilder) WithSessionConfig(cfg *AzureSessionConfig) *AzureCo
 type AuthMethod string
 
 const (
-	AuthMethodSasToken         AuthMethod = "sas-token"
-	AuthMethodAccessKey        AuthMethod = "access-key"
+	// AuthMethodSasToken authenticates with a storage account SAS token.
+	AuthMethodSasToken AuthMethod = "sas-token"
+	// AuthMethodAccessKey authenticates with a storage account access key.
+	AuthMethodAccessKey AuthMethod = "access-key"
+	// AuthMethodServicePrincipal authenticates with a client ID, client secret, and tenant ID.
 	AuthMethodServicePrincipal AuthMethod = "service-principal"
-	AuthMethodOIDC             AuthMethod = "oidc"
-	AuthMethodMSI              AuthMethod = "msi"
-	AuthMethodAzureAD          AuthMethod = "azuread"
+	// AuthMethodOIDC authenticates with a federated OIDC token.
+	AuthMethodOIDC AuthMethod = "oidc"
+	// AuthMethodMSI authenticates with an Azure managed identity.
+	AuthMethodMSI AuthMethod = "msi"
+	// AuthMethodAzureAD authenticates through the Azure CLI and the default Azure credential chain.
+	AuthMethodAzureAD AuthMethod = "azuread"
 )
 
 // AzureConfig holds the resolved credential and session metadata used to
@@ -166,6 +187,7 @@ type AzureConfig struct {
 //  3. Service principal (client_id + client_secret + tenant_id)
 //  4. Managed Service Identity (UseMSI)
 //  5. OIDC / workload identity federation (UseOIDC)
+//     and then AKS workload identity (UseAKSWorkloadIdentity)
 //  6. Azure AD via DefaultAzureCredential (UseAzureADAuth or default fallback)
 //
 // Environment variable fallbacks (ARM_* / AZURE_*) are applied to subscription,
@@ -191,12 +213,14 @@ func (b *AzureConfigBuilder) Build(l log.Logger, v *venv.Venv) (*AzureConfig, er
 		TenantID:              resolved.TenantID,
 		ClientID:              resolved.ClientID,
 		MSIResourceID:         resolved.MSIResourceID,
-		CredentialFingerprint: credentialFingerprint(&resolved),
+		CredentialFingerprint: credentialFingerprint(&resolved, v.Env),
 		AccountName:           resolved.StorageAccountName,
 		ResourceGroup:         resolved.ResourceGroupName,
 		CloudConfig:           cloudCfg,
 		ClientOptions:         clientOpts,
 	}
+
+	podIdentity := aksWorkloadIdentity(v.Env, &resolved)
 
 	switch {
 	case resolved.SasToken != "":
@@ -248,11 +272,7 @@ func (b *AzureConfigBuilder) Build(l log.Logger, v *venv.Venv) (*AzureConfig, er
 		return out, validate(out, &resolved)
 
 	case util.Deref(resolved.UseOIDC):
-		// A request-URL flow (GitHub Actions, Azure DevOps) takes precedence
-		// over the token file, matching the native azurerm backend. Without
-		// this, a CI config that authenticates fine during `tofu init` would
-		// fail during Terragrunt's own lifecycle operations.
-		if getAssertion := oidcAssertionProvider(v); getAssertion != nil {
+		if getAssertion := oidcAssertionSource(l, v, &resolved); getAssertion != nil {
 			cred, err := azidentity.NewClientAssertionCredential(
 				resolved.TenantID, resolved.ClientID, getAssertion,
 				&azidentity.ClientAssertionCredentialOptions{ClientOptions: clientOpts},
@@ -264,27 +284,19 @@ func (b *AzureConfigBuilder) Build(l log.Logger, v *venv.Venv) (*AzureConfig, er
 			out.Method = AuthMethodOIDC
 			out.Credential = cred
 
-			l.Debugf("azurehelper: using OIDC authentication via a federated token request url")
+			l.Debugf("azurehelper: using OIDC authentication via a client assertion")
 
 			return out, validate(out, &resolved)
 		}
 
-		cred, err := azidentity.NewWorkloadIdentityCredential(&azidentity.WorkloadIdentityCredentialOptions{
-			ClientOptions: clientOpts,
-			TenantID:      resolved.TenantID,
-			ClientID:      resolved.ClientID,
-			TokenFilePath: resolved.OIDCTokenFilePath,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("creating OIDC workload identity credential: %w", err)
-		}
+		return buildWorkloadIdentityConfig(out, &resolved, &clientOpts, l, "OIDC / workload identity")
 
-		out.Method = AuthMethodOIDC
-		out.Credential = cred
+	case podIdentity != nil:
+		out.TenantID = podIdentity.TenantID
+		out.ClientID = podIdentity.ClientID
+		out.CredentialFingerprint = credentialFingerprint(podIdentity, v.Env)
 
-		l.Debugf("azurehelper: using OIDC / workload identity authentication")
-
-		return out, validate(out, &resolved)
+		return buildWorkloadIdentityConfig(out, podIdentity, &clientOpts, l, "AKS workload identity")
 
 	case util.Deref(resolved.UseAzureADAuth):
 		return buildAzureADConfig(out, &resolved, &clientOpts, l, "use_azuread_auth")
@@ -292,6 +304,32 @@ func (b *AzureConfigBuilder) Build(l log.Logger, v *venv.Venv) (*AzureConfig, er
 	default:
 		return buildAzureADConfig(out, &resolved, &clientOpts, l, "default credential chain")
 	}
+}
+
+// buildWorkloadIdentityConfig finishes an AzureConfig with the federated token file that cfg names.
+func buildWorkloadIdentityConfig(
+	out *AzureConfig,
+	cfg *AzureSessionConfig,
+	clientOpts *azcore.ClientOptions,
+	l log.Logger,
+	method string,
+) (*AzureConfig, error) {
+	cred, err := azidentity.NewWorkloadIdentityCredential(&azidentity.WorkloadIdentityCredentialOptions{
+		ClientOptions: *clientOpts,
+		TenantID:      cfg.TenantID,
+		ClientID:      cfg.ClientID,
+		TokenFilePath: cfg.OIDCTokenFilePath,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating OIDC workload identity credential: %w", err)
+	}
+
+	out.Method = AuthMethodOIDC
+	out.Credential = cred
+
+	l.Debugf("azurehelper: using %s authentication", method)
+
+	return out, validate(out, cfg)
 }
 
 // buildAzureADConfig finishes an AzureConfig using the Azure AD credential
@@ -413,6 +451,12 @@ func applyEnvFallbacks(env map[string]string, cfg *AzureSessionConfig) {
 		{&cfg.AccessKey, []string{"ARM_ACCESS_KEY", "AZURE_STORAGE_KEY"}},
 		{&cfg.MSIResourceID, []string{"ARM_MSI_RESOURCE_ID", "AZURE_MSI_RESOURCE_ID"}},
 		{&cfg.OIDCTokenFilePath, []string{"ARM_OIDC_TOKEN_FILE_PATH", "AZURE_FEDERATED_TOKEN_FILE"}},
+		{&cfg.OIDCToken, []string{"ARM_OIDC_TOKEN"}},
+		{&cfg.ADOServiceConnectionID, []string{
+			"ARM_ADO_PIPELINE_SERVICE_CONNECTION_ID",
+			"ARM_OIDC_AZURE_SERVICE_CONNECTION_ID",
+			"AZURESUBSCRIPTION_SERVICE_CONNECTION_ID",
+		}},
 		{&cfg.CloudEnvironment, []string{"ARM_ENVIRONMENT", "AZURE_ENVIRONMENT"}},
 	}
 
@@ -443,12 +487,19 @@ func applyEnvFallbacks(env map[string]string, cfg *AzureSessionConfig) {
 		cfg.UseAzureADAuth = new(true)
 	}
 
+	if isUnset(cfg.UseAKSWorkloadIdentity) && parseBool(firstEnv(env, "ARM_USE_AKS_WORKLOAD_IDENTITY")) {
+		cfg.UseAKSWorkloadIdentity = new(true)
+	}
+
+	usesPodIdentity := aksWorkloadIdentity(env, cfg) != nil
+
 	// Presence of a federated token file implies OIDC / workload-identity auth.
 	// The standard AKS workload-identity webhook injects AZURE_FEDERATED_TOKEN_FILE
 	// without ARM_USE_OIDC, so without this the explicit OIDC tier is unreachable.
-	// Defer to an explicit higher-tier choice (MSI / Azure AD) so a stray token
+	// An explicit choice (MSI, Azure AD, the AKS pod identity) wins, and then a stray token
 	// file in the environment does not override what the user asked for.
-	if isUnset(cfg.UseOIDC) && !util.Deref(cfg.UseMSI) && !util.Deref(cfg.UseAzureADAuth) && cfg.OIDCTokenFilePath != "" {
+	if isUnset(cfg.UseOIDC) && !util.Deref(cfg.UseMSI) && !util.Deref(cfg.UseAzureADAuth) &&
+		!usesPodIdentity && cfg.OIDCTokenFilePath != "" {
 		cfg.UseOIDC = new(true)
 	}
 
@@ -456,6 +507,7 @@ func applyEnvFallbacks(env map[string]string, cfg *AzureSessionConfig) {
 	// the same way a token file does. CI injects these without ARM_USE_OIDC, so
 	// without this the request-url flows would be unreachable.
 	if isUnset(cfg.UseOIDC) && !util.Deref(cfg.UseMSI) && !util.Deref(cfg.UseAzureADAuth) &&
+		!usesPodIdentity &&
 		firstEnv(env, "ARM_OIDC_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_URL", "SYSTEM_OIDCREQUESTURI") != "" {
 		cfg.UseOIDC = new(true)
 	}
@@ -519,6 +571,21 @@ func managedIdentityID(cfg *AzureSessionConfig) azidentity.ManagedIDKind {
 	}
 
 	return nil
+}
+
+// aksWorkloadIdentity returns cfg with the identity the AKS webhook injects; nil when it is off or incomplete.
+func aksWorkloadIdentity(env map[string]string, cfg *AzureSessionConfig) *AzureSessionConfig {
+	pod := *cfg
+	pod.TenantID = strings.TrimSpace(firstEnv(env, "AZURE_TENANT_ID"))
+	pod.ClientID = strings.TrimSpace(firstEnv(env, "AZURE_CLIENT_ID"))
+	pod.OIDCTokenFilePath = strings.TrimSpace(firstEnv(env, "AZURE_FEDERATED_TOKEN_FILE"))
+
+	complete := pod.TenantID != "" && pod.ClientID != "" && pod.OIDCTokenFilePath != ""
+	if !util.Deref(cfg.UseAKSWorkloadIdentity) || !complete {
+		return nil
+	}
+
+	return &pod
 }
 
 // validate returns an error if required fields are missing for the chosen method.

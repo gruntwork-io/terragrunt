@@ -11,8 +11,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
@@ -46,7 +49,7 @@ func TestTerragruntReportDisableSummary(t *testing.T) {
 			root := venvtest.Root("/repo")
 			stub := &reportStub{root: root, planExit: tc.planExit}
 
-			v := venvtest.New().
+			v := venv.MemVenv().
 				WithFS(venvtest.NewFS(t, root, map[string]string{
 					filepath.Join("unit", "terragrunt.hcl"): "",
 					filepath.Join("unit", "main.tf"):        "",
@@ -76,6 +79,54 @@ func TestTerragruntReportDisableSummary(t *testing.T) {
 			}
 
 			assert.NotContains(t, stdout, "Run Summary", "--summary-disable must drop the summary")
+		})
+	}
+}
+
+// TestTerragruntReportFileWithUnknownExtensionWritesCSV pins that a --report-file extension other than .csv or
+// .json writes a CSV report.
+func TestTerragruntReportFileWithUnknownExtensionWritesCSV(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name       string
+		reportFile string
+	}{
+		{name: "txt extension", reportFile: "report.txt"},
+		{name: "xml extension", reportFile: "out.xml"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := venvtest.Root("/repo")
+			stub := &reportStub{root: root}
+			fsys := venvtest.NewFS(t, root, map[string]string{
+				filepath.Join("unit", "terragrunt.hcl"): "",
+				filepath.Join("unit", "main.tf"):        "",
+			})
+
+			v := venv.MemVenv().
+				WithFS(fsys).
+				WithExec(vexec.NewMemExec(stub.handler(), vexec.WithLookPath(reportStubLookPath)))
+
+			_, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
+				t,
+				v,
+				"terragrunt run --all plan --non-interactive --working-dir "+root+" --report-file "+tc.reportFile,
+			)
+			require.NoError(t, err)
+			assert.Empty(t, stub.unexpectedCommands(), "the run must only spawn the commands the stub models")
+
+			content, err := vfs.ReadFile(fsys, filepath.Join(root, tc.reportFile))
+			require.NoError(t, err)
+
+			runs, err := report.ParseCSVRuns(content)
+			require.NoError(t, err)
+			require.Len(t, runs, 1)
+			assert.Equal(t, "unit", runs[0].Name)
+			assert.Equal(t, string(report.ResultSucceeded), runs[0].Result)
 		})
 	}
 }

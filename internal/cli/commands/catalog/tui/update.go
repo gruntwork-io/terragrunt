@@ -516,6 +516,12 @@ func formatCopyValuesMessage(r component.Result, interactive bool) string {
 			"Optional defaults are pre-populated; edit or delete lines as needed\n" +
 			"before running terragrunt."
 
+		if r.References.Origin == component.OriginDeclarations {
+			body = "Open the file and replace each \"TODO\" with a real value.\n" +
+				"Optional defaults are commented out; uncomment any you want to\n" +
+				"override before running terragrunt."
+		}
+
 		if interactive {
 			body = "Values you filled in the form are populated.\n" +
 				"Any line still set to \"TODO\" (or any default you want to override)\n" +
@@ -567,11 +573,7 @@ func renderValuesBox(accent, heading, path, summary, body string) string {
 // interactive is true the user came through the form so any unfilled
 // fields landed as `# TODO` lines; otherwise every input is a TODO.
 func formatScaffoldMessage(opts *options.TerragruntOptions, interactive bool, files []string) string {
-	outputDir := opts.ScaffoldOutputFolder
-	if outputDir == "" {
-		outputDir = opts.WorkingDir
-	}
-
+	outputDir := scaffold.OutputDir(opts)
 	if outputDir == "" {
 		return ""
 	}
@@ -701,19 +703,20 @@ func enterFormState(m Model, c *Component, priorState sessionState) (tea.Model, 
 	m.valuesRefs = nil
 	m.selectedComponent = c
 
-	return m, discoverFormCmd(m.ctx, m.logger, m.venv, m.terragruntOptions, c)
+	return m, discoverFormCmd(m.ctx, m.logger, m.venv, m.store, m.terragruntOptions, c)
 }
 
 // discoverFormCmd runs the kind-appropriate variable discovery off the UI
 // thread. For module/template that means downloading the source and
 // parsing variables via scaffold.Prepare; for unit/stack it means reading
-// the source HCL and walking it via component.CollectValuesReferences. ctx is the
-// model's cancellable context so a Ctrl+C during discovery aborts the
-// download instead of running it to completion.
+// the source HCL via component.Values. ctx is the model's cancellable context
+// so a Ctrl+C during discovery aborts the download instead of running it to
+// completion.
 func discoverFormCmd(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	c *Component,
 ) tea.Cmd {
@@ -722,7 +725,7 @@ func discoverFormCmd(
 			return discoverValuesFields(v, c)
 		}
 
-		return discoverModuleFields(ctx, l, v, opts, c)
+		return discoverModuleFields(ctx, l, v, s, opts, c)
 	}
 }
 
@@ -740,12 +743,13 @@ func discoverModuleFields(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	c *Component,
 ) tea.Msg {
 	quiet := l.WithOptions(log.WithOutput(io.Discard))
 
-	plan, err := scaffold.Prepare(ctx, quiet, v, opts, c.TerraformSourcePath(), "")
+	plan, err := scaffold.Prepare(ctx, quiet, v, s, opts, c.TerraformSourcePath(), "")
 	if err != nil {
 		return formDiscoveryErrMsg{err: err}
 	}
@@ -758,21 +762,17 @@ func discoverModuleFields(
 	}
 }
 
-// discoverValuesFields walks the unit/stack's HCL for `values.*` refs and
-// returns a formReadyMsg. CollectValuesReferences operates on the already
-// cloned local copy, so there's no download.
+// discoverValuesFields reads the values the unit/stack takes and returns a
+// formReadyMsg. component.Values operates on the already cloned local copy,
+// so there's no download.
 func discoverValuesFields(v *venv.Venv, c *Component) tea.Msg {
-	configName := c.Kind.ConfigFile()
-	if configName == "" {
+	if c.Kind.ConfigFile() == "" {
 		return formDiscoveryErrMsg{
 			err: fmt.Errorf("component kind %q has no associated HCL file", c.Kind),
 		}
 	}
 
-	refs, err := component.CollectValuesReferences(
-		v.FS,
-		filepath.Join(c.Repo.Path(), c.Dir, configName),
-	)
+	refs, err := component.Values(v.FS, c.Kind, filepath.Join(c.Repo.Path(), c.Dir))
 	if err != nil {
 		return formDiscoveryErrMsg{err: err}
 	}
@@ -848,7 +848,7 @@ func startPlaceholderScaffold(m Model, c *Component) (tea.Model, tea.Cmd) {
 // scaffoldComponentPlaceholderCmd schedules a planless scaffold run, which
 // downloads the source itself and emits TODO placeholders for every input.
 func scaffoldComponentPlaceholderCmd(l log.Logger, m Model, c *Component) tea.Cmd {
-	cmd := newScaffoldCmd(m.ctx, l, m.venv, m.terragruntOptions, c)
+	cmd := newScaffoldCmd(m.ctx, l, m.venv, m.store, m.terragruntOptions, c)
 
 	return tea.Exec(cmd, func(err error) tea.Msg {
 		return ScaffoldFinishedMsg{Err: err, Interactive: false, Files: cmd.Files()}
@@ -876,7 +876,7 @@ func scaffoldComponentWithPlanCmd(
 	plan *scaffold.Plan,
 	values map[string]string,
 ) tea.Cmd {
-	cmd := newScaffoldCmd(m.ctx, l, m.venv, m.terragruntOptions, c).WithPlan(plan, values)
+	cmd := newScaffoldCmd(m.ctx, l, m.venv, m.store, m.terragruntOptions, c).WithPlan(plan, values)
 
 	return tea.Exec(cmd, func(err error) tea.Msg {
 		return ScaffoldFinishedMsg{Err: err, Interactive: true, Files: cmd.Files()}

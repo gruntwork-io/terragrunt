@@ -7,11 +7,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
-	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -134,12 +134,12 @@ func TestHCLConditionalRunCmd(t *testing.T) {
 				return vexec.Result{Stdout: []byte(inv.Name + "\n")}
 			})
 
-			v := venvtest.New().WithExec(exec)
+			v := venv.MemVenv().WithExec(exec)
 			ctx, pctx := newTestParsingContext(t, filepath.Join(t.TempDir(), "terragrunt.hcl"))
 			ctx = config.WithCaches(ctx)
 			text := fmt.Sprintf("locals {\n  condition = true\n  value = %s\n}\n", tt.expr)
 
-			out, err := config.ParseConfigString(ctx, logger.CreateLogger(), v, pctx, "test.hcl", text, nil)
+			out, err := resolveRunConfigString(t, ctx, logger.CreateLogger(), v, new(config.Store), pctx, "test.hcl", text)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, out.Locals["value"])
 			assert.Equal(t, tt.calls, calls)
@@ -166,9 +166,17 @@ func TestEvaluateLocalsConditionalRunCmdConditionOnce(t *testing.T) {
 }`, "test.hcl")
 	require.NoError(t, err)
 
-	v := venvtest.New().WithExec(exec)
+	v := venv.MemVenv().WithExec(exec)
 	ctx, pctx := newTestParsingContext(t, filepath.Join(t.TempDir(), "terragrunt.hcl"))
-	values, err := config.EvaluateLocalsBlock(config.WithCaches(ctx), logger.CreateLogger(), v, pctx, file)
+	values, err := config.EvaluateLocalsBlock(
+		config.WithCaches(ctx),
+		logger.CreateLogger(),
+		v,
+		new(config.Store),
+		pctx,
+		file,
+		noExposedInclude(t),
+	)
 	require.NoError(t, err)
 	assert.Equal(t, "A", values["value"].AsString())
 	assert.Equal(t, []string{"predicate", "A"}, calls)

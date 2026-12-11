@@ -9,10 +9,15 @@ since: "v1.1.5"
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
 
 <Aside type="tip" title="Experimental">
 This flag is gated behind the [`offline-cas`](/reference/experiments/active#offline-cas) experiment. Enable it with `--experiment=offline-cas` or `TG_EXPERIMENT=offline-cas`; otherwise setting `--cas-probe-ttl` returns an error.
 </Aside>
+
+</Before>
 
 Sets how long the CAS serves a recorded probe of a source that can change upstream in place of a fresh one. That covers a Git branch or `HEAD`, a Git tag that is not a semantic version, an HTTP endpoint, a GCS object, an OCI tag, and a Mercurial branch name. The value is a duration such as `30s`, `10m`, or `1h`. Negative values are rejected.
 

@@ -96,7 +96,7 @@ func TestGraphPhase_ConcurrentDependentsSharedParseWithRacing(t *testing.T) {
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: workingDir}).
 		WithGitRoot(gitRoot).
 		WithFilters(filters).
-		Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), opts)
+		Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 
 	require.ElementsMatch(t, expected, components.Filter(component.UnitKind).Paths())

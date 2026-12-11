@@ -1,0 +1,19 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `-json=true` is treated like `-json`
+
+OpenTofu and Terraform accept `-json=true` as the same flag as `-json`, but Terragrunt recognized only the bare spelling. With `-json=true`, Terragrunt logged each line of the JSON, so stdout could not be piped to a tool like `jq`, and `run --all` printed the run summary after it:
+
+```
+$ terragrunt run --all -- show -json=true 2>/dev/null
+21:35:06.921 STDOUT [app] tofu: {"format_version":"1.0","terraform_version":"1.13.9","values":{"outputs":{"greeting":{"sensitive":false,"value":"hello","type":"string"}},"root_module":{}}}
+
+❯❯ Run Summary  1 units  20ms
+   ────────────────────────────
+   Succeeded    1
+```
+
+Terragrunt now reads `-json` the way it reads `-detailed-exitcode`: with one dash or two, and with a value parsed the way OpenTofu and Terraform parse boolean flags (`1`, `t`, `T`, `TRUE`, `true` and `True`). For every true spelling it [forwards stdout unchanged](/reference/logging#exceptions-to-enrichment), and `run --all` skips the [run summary](/features/stacks/run-report#run-summary).

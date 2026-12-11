@@ -12,7 +12,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
@@ -83,7 +82,7 @@ func benchmarkLiveLayout(b *testing.B, root string, shape liveLayoutQuery) {
 
 	l := newDiscardLogger()
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = root
 	opts.RootWorkingDir = root
 
@@ -105,7 +104,7 @@ func benchmarkLiveLayout(b *testing.B, root string, shape liveLayoutQuery) {
 			d = d.WithRelationships()
 		}
 
-		_, err := d.Discover(config.WithCaches(b.Context()), l, v, opts)
+		_, err := d.Discover(config.WithCaches(b.Context()), l, v, new(config.Store), opts)
 		require.NoError(b, err)
 	}
 }

@@ -10,8 +10,8 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/iam"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
-	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
 
 // keyedParsingContextFields changes each exported [config.ParsingContext] field that is part of
@@ -29,7 +29,7 @@ var keyedParsingContextFields = map[string]func(*config.ParsingContext){
 	"DownloadDir":               func(pctx *config.ParsingContext) { pctx.DownloadDir = "other" },
 	"Source":                    func(pctx *config.ParsingContext) { pctx.Source = "other" },
 	"TerraformCommand":          func(pctx *config.ParsingContext) { pctx.TerraformCommand = "plan" },
-	"OriginalTerraformCommand":  func(pctx *config.ParsingContext) { pctx.OriginalTerraformCommand = "plan" },
+	"OriginalTofuCommand":       func(pctx *config.ParsingContext) { pctx.OriginalTofuCommand = "plan" },
 	"TerragruntStackConfigPath": func(pctx *config.ParsingContext) { pctx.TerragruntStackConfigPath = "other" },
 	"IAMRoleOptions": func(pctx *config.ParsingContext) {
 		pctx.IAMRoleOptions = iam.RoleOptions{RoleARN: "arn:aws:iam::111111111111:role/other"}
@@ -69,30 +69,36 @@ const (
 	logTextOnly        = "it only changes how paths appear in logs and errors"
 	sameForCommand     = "it's the same for every unit in a command, and the cache lasts one command"
 	stacksAndDepsOnly  = "only stack generation and dependency runs read it"
+	resetByStore       = "the Store resets it when it resolves the read"
 	dependencyRunsOnly = "only dependency output fetches read it, and files with dependency blocks aren't shared"
 )
 
 // parsingContextFieldsOutsideKey gives, for each [config.ParsingContext] field left out of
 // [config.ReadTerragruntConfigKey], why a change to it can't change the value a read_terragrunt_config read returns.
 var parsingContextFieldsOutsideKey = map[string]string{
-	"TrackInclude":                 "ParseConfig clears it before decoding the file",
+	"includes":                     "the parse clears it before decoding the file",
+	"DependencyBlocks":             clearedByRead,
 	"DecodedDependencies":          clearedByRead,
 	"SkipOutputsResolution":        clearedByRead,
 	"Locals":                       clearedByRead,
 	"Features":                     clearedByRead,
 	"FilesRead":                    "the read records the files its parse reads whether or not the reading config does",
-	"Values":                       "ParseConfig replaces it with the file's own values before evaluating anything",
+	"Values":                       "the parse replaces it with the file's own values before evaluating anything",
+	"Path":                         "the parse replaces it with the file's own path value before evaluating anything",
 	"WorkingDir":                   "the read sets it from the file's path, which is in the key",
-	"OriginalTerragruntConfigPath": "every function that reads it stops the result being shared",
-	"SourceMap": "only get_working_dir, the remote state source URL, dependencies, and stack files read it, and " +
-		"none of those results are shared",
-	"readConfigChain":                  "it only detects cycles, which fail the read, and failed reads aren't cached",
+	"OriginalTerragruntConfigPath": "every function and `path` attribute that reads it stops the result being shared",
+	"SourceMap": "only get_working_dir, `path.download`, the remote state source URL, dependencies, and stack " +
+		"files read it, and none of those results are shared",
+	"readConfigChain": "it detects cycles, which fail the read, and marks the target that `path.read` names, which is in the key",
+	"stackFile":       "only the `path` attributes that stop the result being shared read it",
+	"unitWorkingDir":  "only `path.download` reads it, and that stops the result being shared",
+	"catalogStubDir": "only the generated catalog child reads it, and nothing else lives in that in-memory " +
+		"directory to be a read target",
 	"ParseDepth":                       "it only limits nesting, and going past the limit fails the read",
 	"RootWorkingDir":                   logTextOnly,
 	"LogShowAbsPaths":                  logTextOnly,
 	"Experiments":                      sameForCommand,
 	"StrictControls":                   sameForCommand,
-	"UsePartialParseConfigCache":       "it chooses whether partial parses are cached, not what they return",
 	"ScaffoldRootFileName":             "only catalog scaffolding reads it",
 	"ProviderCacheOptions":             "parsing doesn't read it",
 	"NoStackValidate":                  "only stack files read it, and they aren't cached",
@@ -106,7 +112,7 @@ var parsingContextFieldsOutsideKey = map[string]string{
 	"Telemetry":                        dependencyRunsOnly,
 	"AuthProviderCmd":                  dependencyRunsOnly,
 	"TFPath":                           dependencyRunsOnly,
-	"TofuImplementation":               dependencyRunsOnly,
+	"VersionManagerFileName":           dependencyRunsOnly,
 	"ForwardTFStdout":                  dependencyRunsOnly,
 	"JSONLogFormat":                    dependencyRunsOnly,
 	"Debug":                            dependencyRunsOnly,
@@ -114,10 +120,17 @@ var parsingContextFieldsOutsideKey = map[string]string{
 	"Headless":                         dependencyRunsOnly,
 	"BackendBootstrap":                 dependencyRunsOnly,
 	"CheckDependentUnits":              dependencyRunsOnly,
+	"NoHooks":                          dependencyRunsOnly,
 	"LogDisableErrorSummary":           dependencyRunsOnly,
 	"NoDependencyFetchOutputFromState": dependencyRunsOnly,
 	"dependencyOutputEnvKeys":          dependencyRunsOnly,
 	"Parser.DiagnosticsHandler":        "a read with a diagnostics handler skips the cache",
+	"include":                          resetByStore,
+	"inheritsDependencies":             resetByStore,
+	"merging":                          resetByStore,
+	"key":                              resetByStore,
+	"keyed":                            resetByStore,
+	"memoized":                         resetByStore,
 }
 
 // TestReadTerragruntConfigKeyCoversParsingContext pins that every ParsingContext field is either part of the
@@ -163,7 +176,7 @@ func TestReadTerragruntConfigKeyChangesWithEachKeyedField(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			v := venvtest.New()
+			v := venv.MemVenv()
 			cfgPath := filepath.Join(t.TempDir(), config.DefaultTerragruntConfigPath)
 
 			_, base := newTestParsingContext(t, cfgPath)
@@ -179,19 +192,23 @@ func TestReadTerragruntConfigKeyChangesWithEachKeyedField(t *testing.T) {
 	}
 }
 
-// parsingContextFieldNames returns the names of the fields of [config.ParsingContext], with the fields of its Parser
-// settings in place of Parser.
+// parsingContextFieldNames returns the names of the fields of [config.ParsingContext], with the fields of its run
+// settings in place of RunSettings and the fields of its Parser settings in place of Parser.
 func parsingContextFieldNames() []string {
 	var names []string
 
 	for field := range reflect.TypeFor[config.ParsingContext]().Fields() {
-		if field.Name != "Parser" {
+		switch field.Name {
+		case "RunSettings":
+			for settingsField := range reflect.TypeFor[config.RunSettings]().Fields() {
+				names = append(names, settingsField.Name)
+			}
+		case "Parser":
+			for parserField := range field.Type.Fields() {
+				names = append(names, "Parser."+parserField.Name)
+			}
+		default:
 			names = append(names, field.Name)
-			continue
-		}
-
-		for parserField := range field.Type.Fields() {
-			names = append(names, "Parser."+parserField.Name)
 		}
 	}
 

@@ -1,0 +1,33 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+import { Aside } from '@astrojs/starlight/components'
+
+#### Declare the outputs of a unit with the `outputs` block
+
+The [`outputs`](/reference/hcl/blocks/outputs) block declares the outputs of a unit and the mock values its dependents read before it is applied. Every `dependency` block that reads the unit gets those mock values, so dependents need no `mock_outputs` of their own.
+
+```hcl
+# vpc/terragrunt.hcl
+outputs {
+  mock_strategy {
+    allowed_commands = ["validate", "plan"]
+  }
+
+  output "vpc_id" {
+    mock_value = "vpc-mock-id"
+  }
+}
+```
+
+An `output` block can set its own `mock_strategy`, and a `dependency` block on a stack reads the `outputs` blocks of the units the stack generates. `terragrunt hcl validate --outputs` checks the declared outputs against the module and against what dependents read, and `terragrunt hcl validate --outputs-mocked` reports each dependency output a unit reads without a mock value.
+
+When a `dependency` block reads a unit that has no `outputs` block, Terragrunt now shows the `outputs-block` tip, once per run. Suppress it with `--no-tip outputs-block`.
+
+<Aside type="caution">
+  An `outputs` block without `allowed_commands` gives its mock values to every command, `apply` included. Set `allowed_commands = ["validate", "plan"]` so that an `apply` of a dependent fails until the unit has outputs in state.
+</Aside>
+
+Previously gated behind the `outputs-block` experiment, the `outputs` block no longer requires `--experiment outputs-block`.
