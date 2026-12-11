@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 
 	"errors"
@@ -183,7 +184,8 @@ func dependencyBoundary(
 }
 
 // worktreeDependentRoot returns the directory of the Git worktree of c that the search for its dependents covers:
-// the dependent boundary of graphExpr there, or the whole worktree without one. It is empty when the boundary is
+// the dependent boundary of graphExpr there, or the whole worktree without one. A removed component is searched for
+// in the "to" worktree. It is empty when the boundary is
 // not a directory at the ref of c.
 func worktreeDependentRoot(
 	l log.Logger,
@@ -197,12 +199,56 @@ func worktreeDependentRoot(
 		root = c.DiscoveryContext().WorkingDir
 	}
 
+	root, _ = atToRef(fsys, c.DiscoveryContext(), root)
+
 	if _, ok, err := WorktreeWalkRoot(fsys, root, ""); err != nil || !ok {
 		l.Debugf("Boundary %s is not a directory at %s; no dependents of %s there", root, c.DiscoveryContext().Ref, c.Path())
 		return "", err
 	}
 
 	return root, nil
+}
+
+// atToRef returns path, which is below the "from" worktree of a component the Git diff removed, moved to the same
+// place in the "to" worktree. It reports false, and returns path, for any other component or path.
+//
+// Only a removed component runs at the "from" reference. The components related to it are found at the "to"
+// reference: at the "from" reference they have the configuration the diff replaced, which can still depend on it.
+func atToRef(fsys vfs.FS, dctx *component.DiscoveryContext, path string) (string, bool) {
+	// A command that runs nothing, such as find, marks no removed component with -destroy, so ToWorkingDir, which only
+	// a removed component has, is what identifies one.
+	if dctx == nil || dctx.ToWorkingDir == "" {
+		return path, false
+	}
+
+	rel, err := filepath.Rel(vfs.ResolveForCompare(fsys, dctx.WorkingDir), vfs.ResolveForCompare(fsys, path))
+	if err != nil || !filepath.IsLocal(rel) {
+		return path, false
+	}
+
+	return filepath.Join(dctx.ToWorkingDir, rel), true
+}
+
+// dependencyAtToRef returns depPath, a dependency of the component that owns dctx, at the "to" reference as [atToRef]
+// describes when a configuration named in filenames is there, and depPath otherwise, as for a dependency the diff
+// removed too.
+func dependencyAtToRef(fsys vfs.FS, filenames []string, dctx *component.DiscoveryContext, depPath string) string {
+	moved, ok := atToRef(fsys, dctx, depPath)
+	if !ok {
+		return depPath
+	}
+
+	if len(filenames) == 0 {
+		filenames = DefaultConfigFilenames
+	}
+
+	for _, filename := range filenames {
+		if _, err := fsys.Stat(filepath.Join(moved, filename)); err == nil {
+			return moved
+		}
+	}
+
+	return depPath
 }
 
 // resolveDependency resolves a dependency path to a component.
@@ -247,9 +293,16 @@ func assignGraphDiscoveryContext(
 		return
 	}
 
-	dep.SetDiscoveryContext(graphDiscoveryContext(parentCtx))
+	depCtx := graphDiscoveryContext(parentCtx)
 
-	if isExternal(fsys, parentCtx.WorkingDir, depPath) {
+	// A dependency of a removed component that the diff removed too stays in the "from" worktree.
+	if parentCtx.ToWorkingDir != "" && !isExternal(fsys, parentCtx.WorkingDir, depPath) {
+		depCtx.WorkingDir = parentCtx.WorkingDir
+	}
+
+	dep.SetDiscoveryContext(depCtx)
+
+	if isExternal(fsys, depCtx.WorkingDir, depPath) {
 		if ext, ok := dep.(*component.Unit); ok {
 			ext.SetExternal()
 		}
@@ -257,7 +310,8 @@ func assignGraphDiscoveryContext(
 }
 
 // graphDiscoveryContext returns the discovery context for a unit that graph discovery
-// reaches from the unit that owns ctx. The copy has no Git reference.
+// reaches from the unit that owns ctx. The copy has no Git reference, and a unit reached
+// from a removed one is found at the "to" reference, as [atToRef] describes.
 func graphDiscoveryContext(ctx *component.DiscoveryContext) *component.DiscoveryContext {
 	copiedCtx := ctx.CopyWithNewOrigin(component.OriginGraphDiscovery)
 
@@ -265,7 +319,12 @@ func graphDiscoveryContext(ctx *component.DiscoveryContext) *component.Discovery
 		copiedCtx.Args = slices.DeleteFunc(copiedCtx.Args, iacargs.IsDestroyFlag)
 	}
 
+	if ctx.ToWorkingDir != "" {
+		copiedCtx.WorkingDir = ctx.ToWorkingDir
+	}
+
 	copiedCtx.Ref = ""
+	copiedCtx.ToWorkingDir = ""
 
 	return copiedCtx
 }

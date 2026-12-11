@@ -182,7 +182,8 @@ func (p *graphTraversal) linkDependentsToBoundaries(
 }
 
 // dependentWalkOf returns the walk that finds the dependents of c for graphExpr, which has no boundary when there is
-// nowhere to search. A component found in a Git worktree is searched for in that worktree only.
+// nowhere to search. A component found in a Git worktree is searched for in that worktree only, or in the "to"
+// worktree when the range removed it.
 func dependentWalkOf(
 	l log.Logger,
 	fsys vfs.FS,
@@ -225,7 +226,7 @@ func (p *graphTraversal) linkUnitsOf(
 
 	p.relations.readUnread(ctx, l, v, parsed, nil)
 
-	relocation := newWorktreeRelocation(state.discovery, targets, units, p.relations.declared)
+	relocation := newWorktreeRelocation(v.FS, state.discovery, targets, units, p.relations.declared)
 	discoveryCtx := targets[0].DiscoveryContext()
 
 	var errs []error
@@ -260,6 +261,8 @@ type worktreeRelocation struct {
 	moved map[string]string
 	// worktreeRoot is the root of the Git worktree the targets were found in, resolved.
 	worktreeRoot string
+	// walkRoot is the root of the Git worktree searched for dependents, resolved.
+	walkRoot string
 	// gitRoot is the Git root the worktree checks out, resolved.
 	gitRoot string
 }
@@ -267,6 +270,7 @@ type worktreeRelocation struct {
 // newWorktreeRelocation returns the relocation of the dependency paths of units, which a walk from targets found.
 // It moves no path when none of targets was found in a Git worktree.
 func newWorktreeRelocation(
+	fsys vfs.FS,
 	d *Discovery,
 	targets []component.Component,
 	units []boundaryUnit,
@@ -279,7 +283,10 @@ func newWorktreeRelocation(
 		return r
 	}
 
-	r.worktreeRoot = d.paths.Resolve(targets[i].DiscoveryContext().WorkingDir)
+	targetRoot := targets[i].DiscoveryContext().WorkingDir
+	r.worktreeRoot = d.paths.Resolve(targetRoot)
+	walkRoot, _ := atToRef(fsys, targets[i].DiscoveryContext(), targetRoot)
+	r.walkRoot = d.paths.Resolve(walkRoot)
 	r.gitRoot = d.paths.Resolve(d.worktreeGitRoot)
 
 	dependentsOf := map[string][]*component.Unit{}
@@ -296,6 +303,15 @@ func newWorktreeRelocation(
 
 	reach := func(c component.Component) {
 		rel, ok := r.relIn(r.worktreeRoot, c.Path())
+		if !ok {
+			rel, ok = r.relIn(r.walkRoot, c.Path())
+		}
+
+		// A removed target can share a walk of the "to" worktree with targets found there.
+		if dctx := c.DiscoveryContext(); !ok && dctx != nil && dctx.WorkingDir != "" {
+			rel, ok = r.relIn(d.paths.Resolve(dctx.WorkingDir), c.Path())
+		}
+
 		if !ok {
 			return
 		}
@@ -348,10 +364,14 @@ func (r worktreeRelocation) move(depPaths []string) []string {
 	return moved
 }
 
-// relOf returns the place depPath names relative to the worktree root: the path below the worktree root when it is
-// there, and otherwise the path below the Git root. It reports false for a path below neither.
+// relOf returns the place depPath names relative to the worktree root: the path below the worktree or walk root when
+// it is there, and otherwise the path below the Git root. It reports false for a path below none of them.
 func (r worktreeRelocation) relOf(depPath string) (string, bool) {
 	if rel, ok := r.relIn(r.worktreeRoot, depPath); ok {
+		return rel, true
+	}
+
+	if rel, ok := r.relIn(r.walkRoot, depPath); ok {
 		return rel, true
 	}
 

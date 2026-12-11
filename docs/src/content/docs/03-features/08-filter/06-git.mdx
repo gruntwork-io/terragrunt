@@ -8,6 +8,7 @@ sidebar:
 
 import { Aside } from '@astrojs/starlight/components';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
+import Since from '@components/Since.astro';
 
 Match units and stacks based on changes between Git references. This is useful for targeting infrastructure that has been modified, added, or removed between commits, branches, or tags.
 
@@ -161,6 +162,12 @@ git commit -m "Remove cache"
       - terragrunt.hcl
 
 </FileTree>
+
+<Since version="v1.3.0">
+
+A [dependent](/features/filter/graph) expression such as `...[HEAD^...HEAD]` also runs the units that depend on `live/cache`. Terragrunt finds them in the temporary worktree generated for `HEAD`, so a dependent the commit edits runs once, with its configuration at `HEAD`. Remove the `dependency` blocks that point at a deleted unit in the same commit: a unit that still has one fails the run, as it does without a Git-based filter, and [`hcl validate`](/reference/cli/commands/hcl/validate) lists every such block.
+
+</Since>
 
 ### Deleted stacks
 

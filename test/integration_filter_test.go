@@ -1327,27 +1327,51 @@ func TestFilterFlagWithRunAllGitFilterDeletedDependency(t *testing.T) {
 
 	helpers.CleanupTerraformFolder(t, tmpDir)
 
-	filterArgs := " --no-color --working-dir " + tmpDir + " --filter '...[HEAD~1...HEAD]... | ./**'"
+	// The consumer is found in the working tree with "| ./**", and as a dependent of dep at the "to" reference
+	// without it.
+	filters := []string{"...[HEAD~1...HEAD]... | ./**", "...[HEAD~1...HEAD]"}
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(
-		t,
-		"terragrunt run --all --non-interactive --filter-allow-destroy"+filterArgs+" -- plan",
-	)
-	require.Error(t, err)
-	assert.Contains(
-		t,
-		err.Error(),
-		"a dependency points at dep, which exists at HEAD~1 but was deleted or moved",
-	)
-	assert.Contains(t, stderr, "TIP (missing-dependency-config)")
-	assert.Contains(
-		t,
-		stderr,
-		"points at dep, which exists at HEAD~1 but was deleted or moved in the Git diff",
-	)
+	for _, filter := range filters {
+		filterArgs := " --no-color --working-dir " + tmpDir + " --filter '" + filter + "'"
+
+		_, stderr, err := helpers.RunTerragruntCommandWithOutput(
+			t,
+			"terragrunt run --all --non-interactive --filter-allow-destroy"+filterArgs+" -- plan",
+		)
+		require.Error(t, err, filter)
+		assert.Contains(
+			t,
+			err.Error(),
+			"a dependency points at dep, which exists at HEAD~1 but was deleted or moved",
+			filter,
+		)
+		assert.Contains(t, stderr, "TIP (missing-dependency-config)", filter)
+		assert.Contains(
+			t,
+			stderr,
+			"points at dep, which exists at HEAD~1 but was deleted or moved in the Git diff",
+			filter,
+		)
+
+		for _, cmd := range []string{"find", "list"} {
+			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
+				t,
+				"terragrunt "+cmd+filterArgs,
+			)
+			require.NoError(
+				t,
+				err,
+				"%s %s must keep tolerating the dangling reference\nstderr: %s",
+				cmd,
+				filter,
+				stderr,
+			)
+			assert.ElementsMatch(t, []string{"consumer", "dep"}, strings.Fields(stdout), cmd, filter)
+		}
+	}
 
 	// Without a Git-based filter there is no diff to blame, so the tip stays quiet.
-	_, stderr, err = helpers.RunTerragruntCommandWithOutput(
+	_, stderr, err := helpers.RunTerragruntCommandWithOutput(
 		t,
 		"terragrunt run --all --non-interactive --no-color --working-dir "+tmpDir+" -- plan",
 	)
@@ -1359,21 +1383,6 @@ func TestFilterFlagWithRunAllGitFilterDeletedDependency(t *testing.T) {
 		"tips must reach stderr for the next check to mean anything",
 	)
 	assert.NotContains(t, stderr, "TIP (missing-dependency-config)")
-
-	for _, cmd := range []string{"find", "list"} {
-		stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
-			t,
-			"terragrunt "+cmd+filterArgs,
-		)
-		require.NoError(
-			t,
-			err,
-			"%s must keep tolerating the dangling reference\nstderr: %s",
-			cmd,
-			stderr,
-		)
-		assert.ElementsMatch(t, []string{"consumer", "dep"}, strings.Fields(stdout), cmd)
-	}
 
 	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
 		t,

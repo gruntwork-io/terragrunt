@@ -89,6 +89,9 @@ func ReachedByTraversal(c Component) bool {
 type DiscoveryContext struct {
 	WorkingDir string
 	Ref        string
+	// ToWorkingDir is the "to" worktree of the Git diff that removed the component, which was found in the "from"
+	// worktree of that diff. It is empty for any other component.
+	ToWorkingDir string
 
 	origin Origin
 

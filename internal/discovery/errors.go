@@ -206,7 +206,7 @@ func NewEmptyQueueConstructAsError(value string) error {
 type DeletedDependencyError struct {
 	// Err is the original missing configuration error.
 	Err error
-	// Path is the component's path relative to the repository root.
+	// Path is the component's path relative to the repository root, "." for a component at the root.
 	Path string
 	// Ref is the Git reference the component still exists at.
 	Ref string
@@ -215,10 +215,19 @@ type DeletedDependencyError struct {
 func (e DeletedDependencyError) Error() string {
 	return fmt.Sprintf(
 		"a dependency points at %s, which exists at %s but was deleted or moved in the Git diff: %s",
-		e.Path,
+		e.DisplayPath(),
 		e.Ref,
 		e.Err,
 	)
+}
+
+// DisplayPath returns Path as it reads in a message, naming the repository root rather than ".".
+func (e DeletedDependencyError) DisplayPath() string {
+	if e.Path == "." {
+		return "the configuration at the repository root"
+	}
+
+	return e.Path
 }
 
 func (e DeletedDependencyError) Unwrap() error {
