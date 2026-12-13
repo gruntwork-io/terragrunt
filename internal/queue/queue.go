@@ -28,6 +28,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/topo"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 )
 
 // Entry represents a node in the execution queue/DAG. Each Entry corresponds to a single Terragrunt configuration
@@ -175,16 +176,21 @@ func NewQueue(discovered component.Components) (*Queue, error) {
 		})
 	}
 
+	// Units can be queued under a symlinked path while their dependencies are
+	// recorded under the physical one, so entries are matched on resolved paths.
+	resolve := pathResolver()
+
 	byPath := make(map[string]*Entry, len(entries))
 
 	for _, entry := range entries {
-		if _, ok := byPath[entry.Component.Path()]; !ok {
-			byPath[entry.Component.Path()] = entry
+		key := resolve(entry.Component.Path())
+		if _, ok := byPath[key]; !ok {
+			byPath[key] = entry
 		}
 	}
 
 	for _, entry := range entries {
-		entry.dependencies = queuedDependencies(entry, byPath)
+		entry.dependencies = queuedDependencies(entry, byPath, resolve)
 	}
 
 	graph := entryGraph(entries)
@@ -224,25 +230,44 @@ func NewQueue(discovered component.Components) (*Queue, error) {
 	return q, errors.New("cycle detected during queue construction")
 }
 
+// pathResolver returns a function that resolves symlinks in a path, so that two spellings of the same location
+// compare equal. Results are cached, as the same dependency is looked up once per dependent.
+func pathResolver() func(string) string {
+	fsys := vfs.NewOSFS()
+	cache := map[string]string{}
+
+	return func(path string) string {
+		if resolved, ok := cache[path]; ok {
+			return resolved
+		}
+
+		resolved := vfs.ResolveForCompare(fsys, path)
+		cache[path] = resolved
+
+		return resolved
+	}
+}
+
 // queuedDependencies returns the entries in byPath that entry's component depends on, directly or through
 // components that are not in byPath, nearest first. It does not follow a dependency past an entry in byPath, and
 // never returns entry itself.
-func queuedDependencies(entry *Entry, byPath map[string]*Entry) Entries {
+func queuedDependencies(entry *Entry, byPath map[string]*Entry, resolve func(string) string) Entries {
 	var deps Entries
 
-	seen := map[string]struct{}{entry.Component.Path(): {}}
+	seen := map[string]struct{}{resolve(entry.Component.Path()): {}}
 	reached := slices.Clone(entry.Component.Dependencies())
 
 	for i := 0; i < len(reached); i++ {
 		c := reached[i]
+		key := resolve(c.Path())
 
-		if _, ok := seen[c.Path()]; ok {
+		if _, ok := seen[key]; ok {
 			continue
 		}
 
-		seen[c.Path()] = struct{}{}
+		seen[key] = struct{}{}
 
-		if depEntry, ok := byPath[c.Path()]; ok {
+		if depEntry, ok := byPath[key]; ok {
 			deps = append(deps, depEntry)
 			continue
 		}

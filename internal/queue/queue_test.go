@@ -2,6 +2,8 @@ package queue_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -1688,4 +1690,30 @@ func excludedMiddleChain(cmd string) (*component.Unit, *component.Unit) {
 	a.AddDependency(b)
 
 	return a, c
+}
+
+func TestQueueMatchesDependenciesAcrossSymlinkedPaths(t *testing.T) {
+	t.Parallel()
+
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	realDir := filepath.Join(tmp, "real")
+	require.NoError(t, os.MkdirAll(filepath.Join(realDir, "base"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(realDir, "app"), 0o755))
+
+	linkDir := filepath.Join(tmp, "link")
+	require.NoError(t, os.Symlink(realDir, linkDir))
+
+	// The units are queued under the symlinked path, while the dependency
+	// is recorded under the physical path, as discovery does.
+	base := component.NewUnit(filepath.Join(linkDir, "base"))
+	app := component.NewUnit(filepath.Join(linkDir, "app"))
+	app.AddDependency(component.NewUnit(filepath.Join(realDir, "base")))
+
+	q, err := queue.NewQueue(component.Components{app, base})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{base.Path(), app.Path()}, entryPaths(q.Entries))
+	assert.Equal(t, []string{base.Path()}, entryPaths(q.GetReadyWithDependencies()), "app must wait for base")
 }
