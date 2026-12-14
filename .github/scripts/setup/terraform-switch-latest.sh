@@ -2,5 +2,5 @@
 
 set -euo pipefail
 
-# Install Terraform 1.17.2
-.github/scripts/setup/terraform-switch.sh 1.17.2
+# Install Terraform 1.17.3
+.github/scripts/setup/terraform-switch.sh 1.17.3
