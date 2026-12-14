@@ -285,6 +285,7 @@ terraform {
 - `tfr:///` with three slashes uses the default registry: `registry.opentofu.org` for OpenTofu, and `registry.terraform.io` for Terraform. When Terragrunt can't tell which one it runs, it uses `registry.opentofu.org`. Set `TG_TF_DEFAULT_REGISTRY_HOST` to use another host.
 - `//` selects a submodule, e.g. `tfr:///terraform-aws-modules/iam/aws//modules/iam-policy?version=4.3.0`.
 - For a private registry, set `TG_TF_REGISTRY_TOKEN` to an API token for it.
+- A `host` block with a `modules.v1` service in the OpenTofu/Terraform CLI config (`~/.tofurc`, `~/.terraformrc`) sends that host's module registry requests to the configured URL instead of running service discovery, as OpenTofu and Terraform do.
 
 An `oci://` source pulls a module from an OCI registry, in the form `oci://REGISTRY_HOST/REPOSITORY[//SUBDIR][?tag=TAG|?digest=DIGEST]`, e.g. `oci://ghcr.io/acme/terraform-modules/vpc?tag=1.0.0`. Without a `tag` or `digest`, Terragrunt uses the `latest` tag. See [OCI registries](/features/units/oci).
 
