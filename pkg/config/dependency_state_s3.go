@@ -64,13 +64,8 @@ func getTerragruntOutputJSONFromRemoteStateS3(
 			return nil, fmt.Errorf("parsing s3 backend config for %s: %w", location, err)
 		}
 
-		sessionConfig, err := s3ConfigExtended.GetAwsSessionConfig()
-		if err != nil {
-			return nil, fmt.Errorf("parsing s3 backend config for %s: %w", location, err)
-		}
-
 		s3Client, err := awshelper.NewAWSConfigBuilder().
-			WithSessionConfig(sessionConfig).
+			WithSessionConfig(s3ConfigExtended.GetAwsSessionConfig()).
 			WithIAMRoleOptions(pctx.IAMRoleOptions).
 			BuildS3Client(ctx, l, v)
 		if err != nil {

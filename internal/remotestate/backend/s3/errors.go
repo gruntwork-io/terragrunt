@@ -21,24 +21,6 @@ func (target MultipleTagsDeclarations) Error() string {
 	)
 }
 
-// InvalidAssumeRoleDuration is the error for an assume_role duration that does not parse as a duration.
-type InvalidAssumeRoleDuration struct {
-	Err      error
-	Duration string
-}
-
-func (err InvalidAssumeRoleDuration) Error() string {
-	return fmt.Sprintf(
-		"Invalid duration %q in the assume_role block of the s3 remote_state config: %v. Use a number with a unit, such as duration = \"1h\" or duration = \"90m\".",
-		err.Duration,
-		err.Err,
-	)
-}
-
-func (err InvalidAssumeRoleDuration) Unwrap() error {
-	return err.Err
-}
-
 // MaxRetriesWaitingForS3BucketExceeded is the error for a bucket that did not appear after creation, or
 // disappear after deletion, within the retry limit. Its value is the bucket name.
 type MaxRetriesWaitingForS3BucketExceeded string

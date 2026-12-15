@@ -7,10 +7,4 @@ category: "bug-fixes"
 
 Terragrunt's backend bootstrap and dependency output reads assumed the role of the `s3` backend `assume_role` block with only `role_arn`, `session_name` and `external_id`. They dropped `duration`, `policy`, `policy_arns`, `source_identity`, `tags` and `transitive_tag_keys`, so the session always lasted one hour. If the role trust policy required session tags, STS denied the request, while OpenTofu accepted the same configuration.
 
-Terragrunt now sends every `assume_role` setting to STS. A `duration` without a unit, such as `"3600"`, now fails with:
-
-```text
-Invalid duration "3600" in the assume_role block of the s3 remote_state config: time: missing unit in duration "3600". Use a number with a unit, such as duration = "1h" or duration = "90m".
-```
-
-If the `s3` backend sets no `role_arn`, Terragrunt no longer sends its `external_id` when it assumes the [`--iam-assume-role`](/reference/cli/commands/run#iam-assume-role) role.
+Terragrunt now sends every `assume_role` setting to STS. If the `s3` backend sets no `role_arn`, Terragrunt no longer sends its `external_id` when it assumes the [`--iam-assume-role`](/reference/cli/commands/run#iam-assume-role) role.

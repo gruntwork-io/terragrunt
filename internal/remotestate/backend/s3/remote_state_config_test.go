@@ -175,8 +175,7 @@ func TestConfig_ForcePathStyleClientSession(t *testing.T) {
 			extS3Cfg, err := tc.config.Normalize(log.Default()).ParseExtendedS3Config()
 			require.NoError(t, err, "Unexpected error parsing config for test: %v", err)
 
-			awsSessionConfig, err := extS3Cfg.GetAwsSessionConfig()
-			require.NoError(t, err)
+			awsSessionConfig := extS3Cfg.GetAwsSessionConfig()
 
 			actual := awsSessionConfig.S3ForcePathStyle
 			assert.Equal(t, tc.expected, actual)
@@ -223,9 +222,7 @@ func TestConfig_CustomStateEndpoints(t *testing.T) {
 			extS3Cfg, err := tc.config.Normalize(log.Default()).ParseExtendedS3Config()
 			require.NoError(t, err, "Unexpected error parsing config for test: %v", err)
 
-			actual, err := extS3Cfg.GetAwsSessionConfig()
-			require.NoError(t, err)
-
+			actual := extS3Cfg.GetAwsSessionConfig()
 			assert.Equal(t, tc.expected, actual)
 		})
 	}
@@ -286,9 +283,7 @@ func TestConfig_GetAwsSessionConfig(t *testing.T) {
 				DisableComputeChecksums: extS3Cfg.DisableAWSClientChecksums,
 			}
 
-			actual, err := extS3Cfg.GetAwsSessionConfig()
-			require.NoError(t, err)
-
+			actual := extS3Cfg.GetAwsSessionConfig()
 			assert.Equal(t, expected, actual)
 		})
 	}
@@ -332,9 +327,7 @@ func TestConfig_GetAwsSessionConfigWithAssumeRole(t *testing.T) {
 				Tags:        extS3Cfg.RemoteStateConfigS3.AssumeRole.Tags,
 			}
 
-			actual, err := extS3Cfg.GetAwsSessionConfig()
-			require.NoError(t, err)
-
+			actual := extS3Cfg.GetAwsSessionConfig()
 			assert.Equal(t, expected, actual)
 		})
 	}
@@ -366,8 +359,7 @@ func TestConfig_GetAwsSessionConfigWithEveryAssumeRoleKey(t *testing.T) {
 	extS3Cfg, err := config.Normalize(log.Default()).ParseExtendedS3Config()
 	require.NoError(t, err)
 
-	actual, err := extS3Cfg.GetAwsSessionConfig()
-	require.NoError(t, err)
+	actual := extS3Cfg.GetAwsSessionConfig()
 
 	expected := &awshelper.AwsSessionConfig{
 		RoleArn:           roleARN,
@@ -383,17 +375,18 @@ func TestConfig_GetAwsSessionConfigWithEveryAssumeRoleKey(t *testing.T) {
 	assert.Equal(t, expected, actual)
 }
 
-func TestConfig_GetAwsSessionConfigRejectsInvalidDuration(t *testing.T) {
+func TestConfig_GetAwsSessionConfigIgnoresUnparsableDuration(t *testing.T) {
 	t.Parallel()
+
+	const roleARN = "arn:aws:iam::222222222222:role/state"
 
 	testCases := []struct {
 		duration any
 		name     string
-		want     string
 	}{
-		{name: "number-without-unit", duration: 3600, want: "3600"},
-		{name: "words", duration: "2 hours", want: "2 hours"},
-		{name: "unknown-unit", duration: "1d", want: "1d"},
+		{name: "number-without-unit", duration: 3600},
+		{name: "words", duration: "2 hours"},
+		{name: "unknown-unit", duration: "1d"},
 	}
 
 	for _, tc := range testCases {
@@ -402,7 +395,7 @@ func TestConfig_GetAwsSessionConfigRejectsInvalidDuration(t *testing.T) {
 
 			config := s3backend.Config{
 				"assume_role": map[string]any{
-					"role_arn": "arn:aws:iam::222222222222:role/state",
+					"role_arn": roleARN,
 					"duration": tc.duration,
 				},
 			}
@@ -410,12 +403,10 @@ func TestConfig_GetAwsSessionConfigRejectsInvalidDuration(t *testing.T) {
 			extS3Cfg, err := config.Normalize(log.Default()).ParseExtendedS3Config()
 			require.NoError(t, err)
 
-			actual, err := extS3Cfg.GetAwsSessionConfig()
-
-			var durationErr s3backend.InvalidAssumeRoleDuration
-			require.ErrorAs(t, err, &durationErr)
-			assert.Equal(t, tc.want, durationErr.Duration)
-			assert.Nil(t, actual)
+			actual := extS3Cfg.GetAwsSessionConfig()
+			require.NotNil(t, actual)
+			assert.Equal(t, roleARN, actual.RoleArn)
+			assert.Zero(t, actual.Duration)
 		})
 	}
 }
@@ -447,8 +438,7 @@ func TestConfig_GetAwsSessionConfigKeepsUserDuration(t *testing.T) {
 			extS3Cfg, err := config.Normalize(log.Default()).ParseExtendedS3Config()
 			require.NoError(t, err)
 
-			actual, err := extS3Cfg.GetAwsSessionConfig()
-			require.NoError(t, err)
+			actual := extS3Cfg.GetAwsSessionConfig()
 			assert.Equal(t, tc.want, actual.Duration)
 		})
 	}

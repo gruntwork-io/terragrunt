@@ -124,10 +124,7 @@ func NewClient(
 	config *ExtendedRemoteStateConfigS3,
 	opts *backend.Options,
 ) (*Client, error) {
-	awsConfig, err := config.GetAwsSessionConfig()
-	if err != nil {
-		return nil, err
-	}
+	awsConfig := config.GetAwsSessionConfig()
 
 	builder := awshelper.NewAWSConfigBuilder().
 		WithSessionConfig(awsConfig).
