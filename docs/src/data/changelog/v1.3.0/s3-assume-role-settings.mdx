@@ -3,8 +3,8 @@ version: "v1.3.0"
 category: "bug-fixes"
 ---
 
-#### `assume_role` settings apply to Terragrunt's own S3 requests
+#### Terragrunt sends all `assume_role` settings to STS
 
-Terragrunt's backend bootstrap and dependency output reads assumed the role of the `s3` backend `assume_role` block with only `role_arn`, `session_name` and `external_id`. They dropped `duration`, `policy`, `policy_arns`, `source_identity`, `tags` and `transitive_tag_keys`, so the session always lasted one hour. If the role trust policy required session tags, STS denied the request, while OpenTofu accepted the same configuration.
+Terragrunt assumes the role in the `s3` backend `assume_role` block for its own S3 requests: backend bootstrap, the `backend` commands and dependency output reads from state. It sent STS only `role_arn`, `session_name` and `external_id`, and ignored `duration`, `policy`, `policy_arns`, `source_identity`, `tags` and `transitive_tag_keys`. A role whose trust policy requires session tags denied the request.
 
-Terragrunt now sends every `assume_role` setting to STS. If the `s3` backend sets no `role_arn`, Terragrunt no longer sends its `external_id` when it assumes the [`--iam-assume-role`](/reference/cli/commands/run#iam-assume-role) role.
+Terragrunt now sends all of these settings. If the `s3` backend sets no `role_arn`, Terragrunt sends none of them, `external_id` included, when it assumes the [`--iam-assume-role`](/reference/cli/commands/run#iam-assume-role) role.
