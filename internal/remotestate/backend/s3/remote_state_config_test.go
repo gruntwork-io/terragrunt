@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -174,7 +175,8 @@ func TestConfig_ForcePathStyleClientSession(t *testing.T) {
 			extS3Cfg, err := tc.config.Normalize(log.Default()).ParseExtendedS3Config()
 			require.NoError(t, err, "Unexpected error parsing config for test: %v", err)
 
-			awsSessionConfig := extS3Cfg.GetAwsSessionConfig()
+			awsSessionConfig, err := extS3Cfg.GetAwsSessionConfig()
+			require.NoError(t, err)
 
 			actual := awsSessionConfig.S3ForcePathStyle
 			assert.Equal(t, tc.expected, actual)
@@ -221,7 +223,9 @@ func TestConfig_CustomStateEndpoints(t *testing.T) {
 			extS3Cfg, err := tc.config.Normalize(log.Default()).ParseExtendedS3Config()
 			require.NoError(t, err, "Unexpected error parsing config for test: %v", err)
 
-			actual := extS3Cfg.GetAwsSessionConfig()
+			actual, err := extS3Cfg.GetAwsSessionConfig()
+			require.NoError(t, err)
+
 			assert.Equal(t, tc.expected, actual)
 		})
 	}
@@ -282,7 +286,9 @@ func TestConfig_GetAwsSessionConfig(t *testing.T) {
 				DisableComputeChecksums: extS3Cfg.DisableAWSClientChecksums,
 			}
 
-			actual := extS3Cfg.GetAwsSessionConfig()
+			actual, err := extS3Cfg.GetAwsSessionConfig()
+			require.NoError(t, err)
+
 			assert.Equal(t, expected, actual)
 		})
 	}
@@ -326,8 +332,124 @@ func TestConfig_GetAwsSessionConfigWithAssumeRole(t *testing.T) {
 				Tags:        extS3Cfg.RemoteStateConfigS3.AssumeRole.Tags,
 			}
 
-			actual := extS3Cfg.GetAwsSessionConfig()
+			actual, err := extS3Cfg.GetAwsSessionConfig()
+			require.NoError(t, err)
+
 			assert.Equal(t, expected, actual)
+		})
+	}
+}
+
+func TestConfig_GetAwsSessionConfigWithEveryAssumeRoleKey(t *testing.T) {
+	t.Parallel()
+
+	const (
+		roleARN     = "arn:aws:iam::222222222222:role/state-reader"
+		policy      = `{"Version":"2012-10-17","Statement":[]}`
+		readOnlyARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+	)
+
+	config := s3backend.Config{
+		"assume_role": map[string]any{
+			"role_arn":            roleARN,
+			"duration":            "1h30m",
+			"external_id":         "ext1",
+			"session_name":        "mysess",
+			"source_identity":     "srcid",
+			"policy":              policy,
+			"policy_arns":         []any{readOnlyARN},
+			"tags":                map[string]any{"team": "core"},
+			"transitive_tag_keys": []any{"team"},
+		},
+	}
+
+	extS3Cfg, err := config.Normalize(log.Default()).ParseExtendedS3Config()
+	require.NoError(t, err)
+
+	actual, err := extS3Cfg.GetAwsSessionConfig()
+	require.NoError(t, err)
+
+	expected := &awshelper.AwsSessionConfig{
+		RoleArn:           roleARN,
+		Duration:          90 * time.Minute,
+		ExternalID:        "ext1",
+		SessionName:       "mysess",
+		SourceIdentity:    "srcid",
+		Policy:            policy,
+		PolicyARNs:        []string{readOnlyARN},
+		Tags:              map[string]string{"team": "core"},
+		TransitiveTagKeys: []string{"team"},
+	}
+	assert.Equal(t, expected, actual)
+}
+
+func TestConfig_GetAwsSessionConfigRejectsInvalidDuration(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		duration any
+		name     string
+		want     string
+	}{
+		{name: "number-without-unit", duration: 3600, want: "3600"},
+		{name: "words", duration: "2 hours", want: "2 hours"},
+		{name: "unknown-unit", duration: "1d", want: "1d"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			config := s3backend.Config{
+				"assume_role": map[string]any{
+					"role_arn": "arn:aws:iam::222222222222:role/state",
+					"duration": tc.duration,
+				},
+			}
+
+			extS3Cfg, err := config.Normalize(log.Default()).ParseExtendedS3Config()
+			require.NoError(t, err)
+
+			actual, err := extS3Cfg.GetAwsSessionConfig()
+
+			var durationErr s3backend.InvalidAssumeRoleDuration
+			require.ErrorAs(t, err, &durationErr)
+			assert.Equal(t, tc.want, durationErr.Duration)
+			assert.Nil(t, actual)
+		})
+	}
+}
+
+func TestConfig_GetAwsSessionConfigKeepsUserDuration(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		duration string
+		name     string
+		want     time.Duration
+	}{
+		{name: "minutes", duration: "10m", want: 10 * time.Minute},
+		{name: "seconds", duration: "900s", want: 15 * time.Minute},
+		{name: "hours", duration: "13h", want: 13 * time.Hour},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			config := s3backend.Config{
+				"assume_role": map[string]any{
+					"role_arn": "arn:aws:iam::222222222222:role/state",
+					"duration": tc.duration,
+				},
+			}
+
+			extS3Cfg, err := config.Normalize(log.Default()).ParseExtendedS3Config()
+			require.NoError(t, err)
+
+			actual, err := extS3Cfg.GetAwsSessionConfig()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, actual.Duration)
 		})
 	}
 }

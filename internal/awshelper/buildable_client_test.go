@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -312,6 +313,164 @@ func TestAssumeIamRoleRejectsResponseWithoutCredentials(t *testing.T) {
 	assert.Nil(t, creds)
 }
 
+func TestAWSConfigAssumeRoleRequestCarriesSessionConfig(t *testing.T) {
+	t.Parallel()
+
+	const (
+		roleARN     = "arn:aws:iam::222222222222:role/state"
+		sessionName = "terragrunt-state-session"
+		policy      = `{"Version":"2012-10-17","Statement":[]}`
+		readOnlyARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+		s3ReadARN   = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"
+	)
+
+	roleOnly := url.Values{
+		"Action":          {"AssumeRole"},
+		"Version":         {"2011-06-15"},
+		"RoleArn":         {roleARN},
+		"RoleSessionName": {sessionName},
+		"DurationSeconds": {"3600"},
+	}
+
+	testCases := []struct {
+		sessionConfig *awshelper.AwsSessionConfig
+		want          url.Values
+		name          string
+	}{
+		{
+			name:          "role-only",
+			sessionConfig: &awshelper.AwsSessionConfig{RoleArn: roleARN, SessionName: sessionName},
+			want:          roleOnly,
+		},
+		{
+			name: "empty-lists-and-tags",
+			sessionConfig: &awshelper.AwsSessionConfig{
+				RoleArn:           roleARN,
+				SessionName:       sessionName,
+				Tags:              map[string]string{},
+				PolicyARNs:        []string{},
+				TransitiveTagKeys: []string{},
+			},
+			want: roleOnly,
+		},
+		{
+			name: "every-assume-role-key",
+			sessionConfig: &awshelper.AwsSessionConfig{
+				RoleArn:           roleARN,
+				SessionName:       sessionName,
+				ExternalID:        "ext1",
+				Duration:          2 * time.Hour,
+				Policy:            policy,
+				PolicyARNs:        []string{readOnlyARN, s3ReadARN},
+				SourceIdentity:    "srcid",
+				Tags:              map[string]string{"team": "core", "env": "prod"},
+				TransitiveTagKeys: []string{"team"},
+			},
+			want: url.Values{
+				"Action":                     {"AssumeRole"},
+				"Version":                    {"2011-06-15"},
+				"RoleArn":                    {roleARN},
+				"RoleSessionName":            {sessionName},
+				"DurationSeconds":            {"7200"},
+				"ExternalId":                 {"ext1"},
+				"Policy":                     {policy},
+				"PolicyArns.member.1.arn":    {readOnlyARN},
+				"PolicyArns.member.2.arn":    {s3ReadARN},
+				"SourceIdentity":             {"srcid"},
+				"Tags.member.1.Key":          {"env"},
+				"Tags.member.1.Value":        {"prod"},
+				"Tags.member.2.Key":          {"team"},
+				"Tags.member.2.Value":        {"core"},
+				"TransitiveTagKeys.member.1": {"team"},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got atomic.Pointer[url.Values]
+
+			v := venv.MemVenv().
+				WithHTTP(newAssumeRoleFormClient(&got)).
+				WithEnv(map[string]string{
+					"AWS_REGION":            "us-east-1",
+					"AWS_ACCESS_KEY_ID":     "fake-env-access-key-id",
+					"AWS_SECRET_ACCESS_KEY": "env-secret-key",
+				})
+
+			cfg, err := awshelper.NewAWSConfigBuilder().
+				WithSessionConfig(tc.sessionConfig).
+				Build(t.Context(), logger.CreateLogger(), v)
+			require.NoError(t, err)
+
+			creds, err := cfg.Credentials.Retrieve(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, testAssumedAccessKeyID, creds.AccessKeyID)
+
+			form := got.Load()
+			require.NotNil(t, form, "Retrieve must send an AssumeRole request")
+			assert.Equal(t, tc.want, *form)
+		})
+	}
+}
+
+func TestAWSConfigIAMRoleRequestOmitsSessionConfigWithoutRoleArn(t *testing.T) {
+	t.Parallel()
+
+	const (
+		iamRoleARN  = "arn:aws:iam::111111111111:role/unit-role"
+		sessionName = "unit-session"
+		profile     = "terragrunt-test"
+	)
+
+	// The SDK reads the shared config file from the OS disk.
+	configFile := filepath.Join(t.TempDir(), "config")
+	profileConfig := "[profile " + profile + "]\n" +
+		"aws_access_key_id = fake-profile-access-key-id\n" +
+		"aws_secret_access_key = profile-secret-key\n"
+	require.NoError(t, vfs.WriteFile(vfs.NewOSFS(), configFile, []byte(profileConfig), 0o600))
+
+	var got atomic.Pointer[url.Values]
+
+	v := venv.MemVenv().
+		WithHTTP(newAssumeRoleFormClient(&got)).
+		WithEnv(map[string]string{"AWS_REGION": "us-east-1"})
+
+	cfg, err := awshelper.NewAWSConfigBuilder().
+		WithSessionConfig(&awshelper.AwsSessionConfig{
+			Profile:           profile,
+			CredsFilename:     configFile,
+			ExternalID:        "ext1",
+			Duration:          2 * time.Hour,
+			Policy:            `{"Version":"2012-10-17","Statement":[]}`,
+			PolicyARNs:        []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"},
+			SourceIdentity:    "srcid",
+			Tags:              map[string]string{"team": "core"},
+			TransitiveTagKeys: []string{"team"},
+		}).
+		WithIAMRoleOptions(iam.RoleOptions{RoleARN: iamRoleARN, AssumeRoleSessionName: sessionName}).
+		Build(t.Context(), logger.CreateLogger(), v)
+	require.NoError(t, err)
+
+	creds, err := cfg.Credentials.Retrieve(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, testAssumedAccessKeyID, creds.AccessKeyID)
+
+	form := got.Load()
+	require.NotNil(t, form, "Retrieve must send an AssumeRole request")
+
+	want := url.Values{
+		"Action":          {"AssumeRole"},
+		"Version":         {"2011-06-15"},
+		"RoleArn":         {iamRoleARN},
+		"RoleSessionName": {sessionName},
+		"DurationSeconds": {"3600"},
+	}
+	assert.Equal(t, want, *form)
+}
+
 // TestAWSBuildableClientOSTransportIsBuildable explicitly tests the
 // function's return type with a production OS client.
 func TestAWSBuildableClientOSTransportIsBuildable(t *testing.T) {
@@ -330,6 +489,19 @@ const (
 	testIMDSAccessKeyID    = "fake-imds-access-key-id"
 	testAssumedRoleARN     = "arn:aws:iam::123456789012:role/test-assumed-role"
 	testAssumedAccessKeyID = "fake-assumed-access-key-id"
+
+	assumeRoleResponseXML = `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">` +
+		`<AssumeRoleResult><Credentials>` +
+		`<AccessKeyId>` + testAssumedAccessKeyID + `</AccessKeyId>` +
+		`<SecretAccessKey>assumed-secret</SecretAccessKey>` +
+		`<SessionToken>assumed-token</SessionToken>` +
+		`<Expiration>2030-12-31T23:59:59Z</Expiration>` +
+		`</Credentials>` +
+		`<AssumedRoleUser>` +
+		`<AssumedRoleId>AROATEST:session</AssumedRoleId>` +
+		`<Arn>` + testAssumedRoleARN + `</Arn>` +
+		`</AssumedRoleUser>` +
+		`</AssumeRoleResult></AssumeRoleResponse>`
 )
 
 // hangingTokenIMDSServer is a local IMDS whose IMDSv2 token endpoint never
@@ -420,4 +592,23 @@ func newAssumeRoleSTSServer(t *testing.T) *assumeRoleSTSServer {
 	t.Cleanup(srv.Close)
 
 	return srv
+}
+
+// newAssumeRoleFormClient returns an in-memory client that answers AssumeRole and stores the last request form in got.
+func newAssumeRoleFormClient(got *atomic.Pointer[url.Values]) vhttp.Client {
+	return vhttp.NewMemClient(func(_ context.Context, req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+
+		form, err := url.ParseQuery(string(body))
+		if err != nil {
+			return nil, err
+		}
+
+		got.Store(&form)
+
+		return vhttp.Respond(http.StatusOK, []byte(assumeRoleResponseXML), nil), nil
+	})
 }
