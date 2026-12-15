@@ -9,6 +9,7 @@ import (
 
 	"errors"
 
+	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	pkghclparse "github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 	"github.com/hashicorp/hcl/v2"
@@ -547,6 +548,8 @@ func readAutoIncludeBody(fsys vfs.FS, path string) (*hclsyntax.Body, error) {
 	if diags.HasErrors() {
 		return nil, FileParseError{FilePath: path, Err: diags}
 	}
+
+	hclhelper.DeferConditionalBranches(file)
 
 	body, ok := file.Body.(*hclsyntax.Body)
 	if !ok {

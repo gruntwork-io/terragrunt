@@ -1,0 +1,21 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `run_cmd` runs only in the selected branch of a conditional
+
+Terragrunt ran the functions in both branches of a conditional expression, so this local ran `./get-public-ip.sh` even when `PUBLIC_IP` was set:
+
+```hcl
+locals {
+  public_ip = get_env("PUBLIC_IP", "") != "" ? get_env("PUBLIC_IP") : run_cmd("./get-public-ip.sh")
+}
+```
+
+Terragrunt now runs a function call in a branch only when the condition selects that branch. This applies to every function, e.g. [`run_cmd`](/reference/hcl/functions/run_cmd#conditional-expressions) and `sops_decrypt_file`, in units, included files and stack files.
+
+Terragrunt still runs the functions in both branches in these cases:
+
+- The conditional is in a `.hcl.json` file.
+- The conditional is in an `autoinclude` block of a stack file, and Terragrunt cannot evaluate its condition during `terragrunt stack generate`, e.g. because the condition references `dependency` outputs.

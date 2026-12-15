@@ -112,6 +112,8 @@ func partialEvalByType(expr hclsyntax.Expression, args *EvalArgs) ([]byte, error
 		return partialEvalTuple(e, args)
 	case *hclsyntax.ConditionalExpr:
 		return partialEvalConditional(e, args)
+	case *hclhelper.LazyConditionalExpr:
+		return partialEvalConditional(e.ConditionalExpr, args)
 	case *hclsyntax.ParenthesesExpr:
 		return partialEvalParens(e, args)
 	case *hclsyntax.BinaryOpExpr:
@@ -362,7 +364,7 @@ func templateDirectiveSource(part hclsyntax.Expression, src []byte) ([]byte, boo
 	case *hclsyntax.TemplateJoinExpr:
 		return srcBytes, true
 	// A %{ if } directive desugars to a ConditionalExpr that, unlike a genuine ${cond ? a : b} interpolation, spans its own directive markers and so does not re-parse as a standalone expression.
-	case *hclsyntax.ConditionalExpr:
+	case *hclsyntax.ConditionalExpr, *hclhelper.LazyConditionalExpr:
 		return srcBytes, !isExpressionSource(srcBytes)
 	default:
 		return nil, false
