@@ -1655,7 +1655,7 @@ func (client *Client) DeleteS3BucketV2Objects(
 			break
 		}
 
-		v2Input.ContinuationToken = res.ContinuationToken
+		v2Input.ContinuationToken = res.NextContinuationToken
 	}
 
 	return nil

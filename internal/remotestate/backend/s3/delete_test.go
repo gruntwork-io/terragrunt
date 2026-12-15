@@ -113,6 +113,20 @@ func TestDeleteBucketEmptiesEveryPageOfObjectsAndVersions(t *testing.T) {
 		slices.Concat(changesBefore, liveKeyDeletes, versionDeletes, []string{"DeleteBucket " + testBucketName}),
 		fake.changes(),
 	)
+
+	var (
+		next  = map[string]listMarkers{}
+		pages = map[string]int{}
+	)
+
+	for i, page := range fake.listPages() {
+		assert.Equal(t, next[page.operation], page.sent, "list request %d sends the next markers of its previous page", i)
+
+		next[page.operation] = page.next
+		pages[page.operation]++
+	}
+
+	assert.Equal(t, map[string]int{"ListObjectsV2": 3, "ListObjectVersions": 7}, pages)
 }
 
 func TestDeleteIsNoOpWhenBucketIsMissing(t *testing.T) {

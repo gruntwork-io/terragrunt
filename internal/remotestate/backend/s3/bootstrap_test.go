@@ -194,11 +194,26 @@ type objectVersion struct {
 	deleteMarker bool
 }
 
+// listMarkers are the pagination markers that a list request sends, or that a list response returns as next.
+type listMarkers struct {
+	continuationToken string
+	keyMarker         string
+	versionIDMarker   string
+}
+
+// listPage is one list request to [fakeS3], with the markers it sent and the next markers of its response.
+type listPage struct {
+	operation string
+	sent      listMarkers
+	next      listMarkers
+}
+
 // fakeS3 is an in-memory S3 that keeps buckets, their settings and object versions, and records each change request.
 type fakeS3 struct {
 	buckets       map[string]map[string][]byte
 	versions      map[string][]objectVersion
 	log           []string
+	pages         []listPage
 	mu            sync.Mutex
 	lastVersionID int
 }
@@ -285,9 +300,19 @@ func (f *fakeS3) handle(_ context.Context, req *http.Request) (*http.Response, e
 
 		return s3Error(http.StatusNotFound, bucketSettings[setting].notFoundCode), nil
 	case req.Method == http.MethodGet && query.Has("list-type"):
-		return listObjects(f.versions[bucket], query.Get("continuation-token"))
+		sent := listMarkers{continuationToken: query.Get("continuation-token")}
+		result := listObjects(f.versions[bucket], sent.continuationToken)
+		next := listMarkers{continuationToken: result.NextContinuationToken}
+		f.pages = append(f.pages, listPage{operation: "ListObjectsV2", sent: sent, next: next})
+
+		return xmlResponse(result)
 	case req.Method == http.MethodGet && query.Has("versions"):
-		return listObjectVersions(f.versions[bucket], query.Get("key-marker"), query.Get("version-id-marker"))
+		sent := listMarkers{keyMarker: query.Get("key-marker"), versionIDMarker: query.Get("version-id-marker")}
+		result := listObjectVersions(f.versions[bucket], sent.keyMarker, sent.versionIDMarker)
+		next := listMarkers{keyMarker: result.NextKeyMarker, versionIDMarker: result.NextVersionIDMarker}
+		f.pages = append(f.pages, listPage{operation: "ListObjectVersions", sent: sent, next: next})
+
+		return xmlResponse(result)
 	case req.Method == http.MethodDelete && setting == "":
 		if len(f.versions[bucket]) != 0 {
 			return s3Error(http.StatusConflict, "BucketNotEmpty"), nil
@@ -310,6 +335,14 @@ func (f *fakeS3) seed(bucket string, versions ...objectVersion) {
 	for _, v := range versions {
 		f.appendVersion(bucket, v)
 	}
+}
+
+// listPages returns the list requests in the order they arrived.
+func (f *fakeS3) listPages() []listPage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.pages)
 }
 
 // liveKeys returns the sorted keys in bucket whose newest version is an object.
@@ -374,8 +407,8 @@ type listedVersion struct {
 	VersionID string `xml:"VersionId"`
 }
 
-// listObjects answers ListObjectsV2 with the page of live keys after continuationToken, the last key of a page.
-func listObjects(versions []objectVersion, continuationToken string) (*http.Response, error) {
+// listObjects returns the ListObjectsV2 page of live keys after continuationToken, the last key of a page.
+func listObjects(versions []objectVersion, continuationToken string) listBucketResult {
 	keys := slices.DeleteFunc(liveKeysIn(versions), func(key string) bool {
 		return key <= continuationToken
 	})
@@ -391,11 +424,11 @@ func listObjects(versions []objectVersion, continuationToken string) (*http.Resp
 		result.NextContinuationToken = keys[len(keys)-1]
 	}
 
-	return xmlResponse(result)
+	return result
 }
 
-// listObjectVersions answers ListObjectVersions with the page of entries after keyMarker and versionIDMarker.
-func listObjectVersions(versions []objectVersion, keyMarker, versionIDMarker string) (*http.Response, error) {
+// listObjectVersions returns the ListObjectVersions page of entries after keyMarker and versionIDMarker.
+func listObjectVersions(versions []objectVersion, keyMarker, versionIDMarker string) listVersionsResult {
 	entries := slices.SortedFunc(slices.Values(versions), func(a, b objectVersion) int {
 		return cmp.Or(strings.Compare(a.key, b.key), strings.Compare(b.id, a.id))
 	})
@@ -423,7 +456,7 @@ func listObjectVersions(versions []objectVersion, keyMarker, versionIDMarker str
 		result.NextKeyMarker, result.NextVersionIDMarker = last.key, last.id
 	}
 
-	return xmlResponse(result)
+	return result
 }
 
 func xmlResponse(result any) (*http.Response, error) {
