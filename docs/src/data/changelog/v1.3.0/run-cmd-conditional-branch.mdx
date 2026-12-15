@@ -3,7 +3,7 @@ version: "v1.3.0"
 category: "bug-fixes"
 ---
 
-#### `run_cmd` runs only in the selected branch of a conditional
+#### Functions run only in the selected branch of a conditional
 
 Terragrunt ran the functions in both branches of a conditional expression, so this local ran `./get-public-ip.sh` even when `PUBLIC_IP` was set:
 
