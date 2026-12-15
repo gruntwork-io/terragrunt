@@ -7,6 +7,7 @@ sidebar:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Since from '@components/Since.astro';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
 
 Match units and stacks based on changes between Git references. This is useful for targeting infrastructure that has been modified, added, or removed between commits, branches, or tags.
@@ -272,7 +273,11 @@ The stack in `HEAD^` generates `app/us-west-2` and the stack in `HEAD` does not,
 
 </FileTree>
 
+<Since version="v1.3.0">
+
 The stacks in the temporary worktrees resolve their unit sources the same way as the stack in your working directory, so `--source-map` (or `TG_SOURCE_MAP`) applies to them when you use `find` or `list`.
+
+</Since>
 
 ### Changed files read by a stack
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/shell/split"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,7 @@ func setupGitFilterSourceMapRepo(t *testing.T) (repoDir, catalogDir string) {
 
 	root := helpers.TmpDirWOSymlinks(t)
 	catalogDir = filepath.Join(root, "catalog")
-	repoDir = filepath.Join(root, "repo")
+	repoDir = filepath.Join(root, "working repo")
 
 	require.NoError(t, os.MkdirAll(filepath.Join(catalogDir, "unit"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(catalogDir, "unit", "terragrunt.hcl"), []byte("inputs = {}\n"), 0o644))
@@ -77,12 +78,12 @@ func TestGitFilterAppliesSourceMapToWorktreeStacks(t *testing.T) {
 			if tc.env {
 				t.Setenv("TG_SOURCE_MAP", mapping)
 			} else {
-				args = " --source-map '" + mapping + "'"
+				args = " --source-map " + split.Quote(mapping)
 			}
 
 			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
 				t,
-				"terragrunt "+tc.command+" --no-color --working-dir "+repoDir+" --filter '[HEAD~1...HEAD]'"+args,
+				"terragrunt "+tc.command+" --no-color --working-dir "+split.Quote(repoDir)+" --filter '[HEAD~1...HEAD]'"+args,
 			)
 			require.NoError(t, err, "stderr: %s", stderr)
 
