@@ -1,6 +1,7 @@
 package hclhelper
 
 import (
+	"bytes"
 	"slices"
 
 	"github.com/hashicorp/hcl/v2"
@@ -13,6 +14,11 @@ import (
 
 // DeferConditionalBranches makes each conditional in file with a function call in a branch a [LazyConditionalExpr].
 func DeferConditionalBranches(file *hcl.File) {
+	// A conditional needs a "?" token or a "%{" template directive.
+	if bytes.IndexByte(file.Bytes, '?') < 0 && !bytes.Contains(file.Bytes, []byte("%{")) {
+		return
+	}
+
 	var (
 		fields []*hclsyntax.Expression
 		calls  []*hclsyntax.FunctionCallExpr
