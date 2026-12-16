@@ -184,6 +184,10 @@ func (d *Discovery) Discover(
 
 	components = d.dropOutsideBoundary(l, v.FS, components)
 
+	if err := d.dependsOnRemoved(v.FS, components); err != nil && !d.suppressParseErrors {
+		return components, err
+	}
+
 	cycleCheckErr := telemetry.TelemeterFromContext(ctx).
 		Collect(ctx, l, "discovery_cycle_check", map[string]any{},
 			func(childCtx context.Context, l log.Logger) error {
