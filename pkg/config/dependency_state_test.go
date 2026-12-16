@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
@@ -208,6 +209,89 @@ func TestDependencyStateS3AssumeRoleUsedForDirectRead(t *testing.T) {
 	defer rolesMu.Unlock()
 
 	require.Equal(t, []string{backendRoleARN}, requestedRoles)
+}
+
+func TestDependencyStateS3DirectReadSendsEveryAssumeRoleKey(t *testing.T) {
+	t.Parallel()
+
+	const (
+		backendRoleARN = "arn:aws:iam::999999999999:role/backend-state-reader"
+		readOnlyARN    = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+	)
+
+	var assumeRoleForm atomic.Pointer[url.Values]
+
+	recorder := newDependencyStateRecorder(t, 0, nil)
+	recorder.respond = func(req *http.Request) *http.Response {
+		if !strings.Contains(req.URL.Host, "sts") {
+			return vhttp.Respond(http.StatusOK, terraformState("from-tagged-session"), nil)
+		}
+
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return vhttp.Respond(http.StatusInternalServerError, nil, nil)
+		}
+
+		form, err := url.ParseQuery(string(body))
+		if err != nil {
+			return vhttp.Respond(http.StatusBadRequest, nil, nil)
+		}
+
+		assumeRoleForm.Store(&form)
+
+		return vhttp.Respond(http.StatusOK, stsAssumeRoleResponse(backendRoleARN), nil)
+	}
+
+	cfg, err := parseDependencyStateFixture(
+		t,
+		recorder,
+		"s3",
+		fmt.Sprintf(`
+        bucket              = "state-bucket"
+        key                 = "service.tfstate"
+        region              = "us-east-1"
+        endpoint            = "https://s3.example.com"
+        force_path_style    = true
+        skip_credentials_validation = true
+        assume_role = {
+          role_arn            = %q
+          duration            = "2h"
+          external_id         = "ext1"
+          session_name        = "state-reader"
+          source_identity     = "srcid"
+          policy              = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+          policy_arns         = [%q]
+          tags                = { team = "core" }
+          transitive_tag_keys = ["team"]
+        }`, backendRoleARN, readOnlyARN),
+		map[string]string{
+			"AWS_ACCESS_KEY_ID":     "base-access-key",
+			"AWS_SECRET_ACCESS_KEY": "base-secret-key",
+		},
+		"",
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "from-tagged-session", cfg.Inputs["result"])
+	assert.Empty(t, recorder.invocations(), "a direct state read must not invoke OpenTofu")
+
+	form := assumeRoleForm.Load()
+	require.NotNil(t, form, "an STS AssumeRole request must be made for the backend role")
+
+	want := url.Values{
+		"Action":                     {"AssumeRole"},
+		"Version":                    {"2011-06-15"},
+		"RoleArn":                    {backendRoleARN},
+		"RoleSessionName":            {"state-reader"},
+		"DurationSeconds":            {"7200"},
+		"ExternalId":                 {"ext1"},
+		"Policy":                     {`{"Version":"2012-10-17","Statement":[]}`},
+		"PolicyArns.member.1.arn":    {readOnlyARN},
+		"SourceIdentity":             {"srcid"},
+		"Tags.member.1.Key":          {"team"},
+		"Tags.member.1.Value":        {"core"},
+		"TransitiveTagKeys.member.1": {"team"},
+	}
+	assert.Equal(t, want, *form)
 }
 
 // responder builds the response a dependencyStateRecorder returns for one request.
