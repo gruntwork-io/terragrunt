@@ -459,3 +459,16 @@ func TestSlashFnsIsCompleted(t *testing.T) {
 	require.Equal(t, experiment.StatusCompleted, got.Status, "slash-fns must be completed")
 	require.True(t, got.Evaluate(), "slash-fns must be enabled by default")
 }
+
+func TestLogFormatOptionsIsOngoing(t *testing.T) {
+	t.Parallel()
+
+	exps := experiment.NewExperiments()
+	got := exps.Find(experiment.LogFormatOptions)
+	require.NotNil(t, got, "log-format-options experiment must be registered in NewExperiments()")
+	assert.Equal(t, experiment.StatusOngoing, got.Status, "log-format-options must be ongoing")
+	assert.False(t, got.Evaluate(), "log-format-options must be disabled by default")
+
+	require.NoError(t, exps.EnableExperiment(experiment.LogFormatOptions))
+	assert.True(t, got.Evaluate(), "log-format-options must be enabled once explicitly requested")
+}
