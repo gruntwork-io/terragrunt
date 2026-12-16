@@ -11,6 +11,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/queue"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	dagview "github.com/gruntwork-io/terragrunt/internal/view/dag"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/venv"
@@ -172,7 +173,7 @@ func runRunOrder(
 
 	components, degraded := discoverDegraded(ctx, l, cv, opts, disc, "run_order")
 
-	entries, qErr := runOrderQueueEntries(components)
+	entries, qErr := runOrderQueueEntries(cv.FS, components)
 	if qErr != nil {
 		// Discovery runs with cycle-breaking, so this is defensive; the
 		// returned entries still describe what blocks what.
@@ -246,8 +247,8 @@ func runOrderRenderGraph(units []runOrderUnit, format string) (string, error) {
 // runOrderQueueEntries builds the run queue for the discovered components.
 // A construction error (cycle) is returned alongside whatever entries were
 // assembled so the caller can degrade instead of failing.
-func runOrderQueueEntries(components component.Components) (queue.Entries, error) {
-	q, err := queue.NewQueue(components)
+func runOrderQueueEntries(fsys vfs.FS, components component.Components) (queue.Entries, error) {
+	q, err := queue.NewQueue(fsys, components)
 	if q == nil {
 		return nil, err
 	}

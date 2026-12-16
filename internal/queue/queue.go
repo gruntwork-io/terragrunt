@@ -158,9 +158,12 @@ func (q *Queue) entryByPathUnsafe(path string) *Entry {
 // An "up" entry waits on its "up" dependencies, and a "down" entry waits on its "down" dependents. Entries of the
 // other direction never gate one another. A dependency is any entry in [Entry.Dependencies].
 //
+// fsys resolves symlinks when entries are matched to their dependencies, so callers pass the filesystem of
+// their venv.
+//
 // Returns an error when the entries wait on one another in a cycle. The returned queue then holds the entries that
 // could be ordered, as [StatusReady], followed by the rest, as [StatusBlocked], in discovery order.
-func NewQueue(discovered component.Components) (*Queue, error) {
+func NewQueue(fsys vfs.FS, discovered component.Components) (*Queue, error) {
 	if len(discovered) == 0 {
 		return &Queue{
 			Entries: Entries{},
@@ -178,7 +181,7 @@ func NewQueue(discovered component.Components) (*Queue, error) {
 
 	// Units can be queued under a symlinked path while their dependencies are
 	// recorded under the physical one, so entries are matched on resolved paths.
-	resolve := pathResolver()
+	resolve := vfs.NewPathResolver(fsys).Resolve
 
 	byPath := make(map[string]*Entry, len(entries))
 
@@ -228,24 +231,6 @@ func NewQueue(discovered component.Components) (*Queue, error) {
 	}
 
 	return q, errors.New("cycle detected during queue construction")
-}
-
-// pathResolver returns a function that resolves symlinks in a path, so that two spellings of the same location
-// compare equal. Results are cached, as the same dependency is looked up once per dependent.
-func pathResolver() func(string) string {
-	fsys := vfs.NewOSFS()
-	cache := map[string]string{}
-
-	return func(path string) string {
-		if resolved, ok := cache[path]; ok {
-			return resolved
-		}
-
-		resolved := vfs.ResolveForCompare(fsys, path)
-		cache[path] = resolved
-
-		return resolved
-	}
 }
 
 // queuedDependencies returns the entries in byPath that entry's component depends on, directly or through

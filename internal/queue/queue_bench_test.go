@@ -7,6 +7,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/queue"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,7 +45,7 @@ func BenchmarkNewQueue(b *testing.B) {
 					}
 
 					for b.Loop() {
-						q, err := queue.NewQueue(units)
+						q, err := queue.NewQueue(vfs.NewMemMapFS(), units)
 						require.NoError(b, err)
 						require.Len(b, q.Entries, n)
 					}
