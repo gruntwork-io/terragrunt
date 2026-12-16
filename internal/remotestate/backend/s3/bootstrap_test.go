@@ -1,7 +1,9 @@
 package s3_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"maps"
@@ -182,19 +184,45 @@ var bucketSettings = map[string]bucketSetting{
 	"tagging": {putOperation: "PutBucketTagging", notFoundCode: "NoSuchTagSet"},
 }
 
-// fakeS3 is an in-memory S3 that keeps the buckets created through it and the setting documents put on them, and
-// records each request that creates or changes a bucket.
+// fakeS3PageSize is the most entries one list response from [fakeS3] holds.
+const fakeS3PageSize = 2
+
+// objectVersion is one version of an object in [fakeS3], or a delete marker.
+type objectVersion struct {
+	key          string
+	id           string
+	deleteMarker bool
+}
+
+// listMarkers are the pagination markers that a list request sends, or that a list response returns as next.
+type listMarkers struct {
+	continuationToken string
+	keyMarker         string
+	versionIDMarker   string
+}
+
+// listPage is one list request to [fakeS3], with the markers it sent and the next markers of its response.
+type listPage struct {
+	operation string
+	sent      listMarkers
+	next      listMarkers
+}
+
+// fakeS3 is an in-memory S3 that keeps buckets, their settings and object versions, and records each change request.
 type fakeS3 struct {
-	buckets map[string]map[string][]byte
-	log     []string
-	mu      sync.Mutex
+	buckets       map[string]map[string][]byte
+	versions      map[string][]objectVersion
+	log           []string
+	pages         []listPage
+	mu            sync.Mutex
+	lastVersionID int
 }
 
 func newFakeS3() *fakeS3 {
-	return &fakeS3{buckets: map[string]map[string][]byte{}}
+	return &fakeS3{buckets: map[string]map[string][]byte{}, versions: map[string][]objectVersion{}}
 }
 
-// changes returns the requests that created or changed a bucket, in the order they arrived, as "Operation bucket".
+// changes returns the create, update and delete requests, in the order they arrived, as "Operation bucket".
 func (f *fakeS3) changes() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -208,7 +236,8 @@ func (f *fakeS3) handle(_ context.Context, req *http.Request) (*http.Response, e
 		return vhttp.Respond(http.StatusOK, []byte(testCallerIdentityXML), nil), nil
 	}
 
-	bucket := strings.Trim(req.URL.Path, "/")
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), "/")
+	query := req.URL.Query()
 	setting := bucketSettingIn(req)
 
 	f.mu.Lock()
@@ -217,7 +246,7 @@ func (f *fakeS3) handle(_ context.Context, req *http.Request) (*http.Response, e
 	settings, exists := f.buckets[bucket]
 
 	switch {
-	case req.Method == http.MethodPut && setting == "" && !exists:
+	case key == "" && req.Method == http.MethodPut && setting == "" && !exists:
 		f.buckets[bucket] = map[string][]byte{}
 		f.log = append(f.log, "CreateBucket "+bucket)
 
@@ -227,6 +256,27 @@ func (f *fakeS3) handle(_ context.Context, req *http.Request) (*http.Response, e
 		return vhttp.Respond(http.StatusNotFound, nil, nil), nil
 	case !exists:
 		return s3Error(http.StatusNotFound, "NoSuchBucket"), nil
+	case key != "" && req.Method == http.MethodHead:
+		if slices.Contains(liveKeysIn(f.versions[bucket]), key) {
+			return vhttp.Respond(http.StatusOK, nil, nil), nil
+		}
+
+		return vhttp.Respond(http.StatusNotFound, nil, nil), nil
+	case key != "" && req.Method == http.MethodDelete && query.Has("versionId"):
+		f.versions[bucket] = slices.DeleteFunc(f.versions[bucket], func(v objectVersion) bool {
+			return v.key == key && v.id == query.Get("versionId")
+		})
+		f.log = append(f.log, "DeleteObject "+bucket)
+
+		return vhttp.Respond(http.StatusNoContent, nil, nil), nil
+	case key != "" && req.Method == http.MethodDelete:
+		// In a versioned bucket, a delete without a version ID adds a delete marker.
+		f.appendVersion(bucket, objectVersion{key: key, deleteMarker: true})
+		f.log = append(f.log, "DeleteObject "+bucket)
+
+		return vhttp.Respond(http.StatusNoContent, nil, nil), nil
+	case key != "":
+		return s3Error(http.StatusNotImplemented, "NotImplemented"), nil
 	case req.Method == http.MethodHead && setting == "":
 		return vhttp.Respond(http.StatusOK, nil, nil), nil
 	case req.Method == http.MethodPut && setting != "":
@@ -249,9 +299,66 @@ func (f *fakeS3) handle(_ context.Context, req *http.Request) (*http.Response, e
 		}
 
 		return s3Error(http.StatusNotFound, bucketSettings[setting].notFoundCode), nil
+	case req.Method == http.MethodGet && query.Has("list-type"):
+		sent := listMarkers{continuationToken: query.Get("continuation-token")}
+		result := listObjects(f.versions[bucket], sent.continuationToken)
+		next := listMarkers{continuationToken: result.NextContinuationToken}
+		f.pages = append(f.pages, listPage{operation: "ListObjectsV2", sent: sent, next: next})
+
+		return xmlResponse(result)
+	case req.Method == http.MethodGet && query.Has("versions"):
+		sent := listMarkers{keyMarker: query.Get("key-marker"), versionIDMarker: query.Get("version-id-marker")}
+		result := listObjectVersions(f.versions[bucket], sent.keyMarker, sent.versionIDMarker)
+		next := listMarkers{keyMarker: result.NextKeyMarker, versionIDMarker: result.NextVersionIDMarker}
+		f.pages = append(f.pages, listPage{operation: "ListObjectVersions", sent: sent, next: next})
+
+		return xmlResponse(result)
+	case req.Method == http.MethodDelete && setting == "":
+		if len(f.versions[bucket]) != 0 {
+			return s3Error(http.StatusConflict, "BucketNotEmpty"), nil
+		}
+
+		delete(f.buckets, bucket)
+		f.log = append(f.log, "DeleteBucket "+bucket)
+
+		return vhttp.Respond(http.StatusNoContent, nil, nil), nil
 	}
 
 	return s3Error(http.StatusNotImplemented, "NotImplemented"), nil
+}
+
+// seed adds versions to bucket, oldest first, without a record in [fakeS3.changes].
+func (f *fakeS3) seed(bucket string, versions ...objectVersion) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for _, v := range versions {
+		f.appendVersion(bucket, v)
+	}
+}
+
+// listPages returns the list requests in the order they arrived.
+func (f *fakeS3) listPages() []listPage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.pages)
+}
+
+// liveKeys returns the sorted keys in bucket whose newest version is an object.
+func (f *fakeS3) liveKeys(bucket string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return liveKeysIn(f.versions[bucket])
+}
+
+// appendVersion gives v the next version ID and adds it to bucket as the newest version.
+func (f *fakeS3) appendVersion(bucket string, v objectVersion) {
+	f.lastVersionID++
+	// Version IDs sort in the order they were written.
+	v.id = fmt.Sprintf("%08d", f.lastVersionID)
+	f.versions[bucket] = append(f.versions[bucket], v)
 }
 
 // bucketSettingIn returns the bucket setting req addresses, or "" when it addresses the bucket itself.
@@ -271,4 +378,113 @@ func s3Error(status int, code string) *http.Response {
 	body := fmt.Sprintf("<Error><Code>%s</Code><Message>%s</Message></Error>", code, code)
 
 	return vhttp.Respond(status, []byte(body), nil)
+}
+
+// listBucketResult is the body of a ListObjectsV2 response.
+type listBucketResult struct {
+	XMLName               xml.Name `xml:"ListBucketResult"`
+	NextContinuationToken string   `xml:",omitempty"`
+	Contents              []listedObject
+	IsTruncated           bool
+}
+
+type listedObject struct {
+	Key string
+}
+
+// listVersionsResult is the body of a ListObjectVersions response.
+type listVersionsResult struct {
+	XMLName             xml.Name        `xml:"ListVersionsResult"`
+	NextKeyMarker       string          `xml:",omitempty"`
+	NextVersionIDMarker string          `xml:"NextVersionIdMarker,omitempty"`
+	Versions            []listedVersion `xml:"Version"`
+	DeleteMarkers       []listedVersion `xml:"DeleteMarker"`
+	IsTruncated         bool
+}
+
+type listedVersion struct {
+	Key       string
+	VersionID string `xml:"VersionId"`
+}
+
+// listObjects returns the ListObjectsV2 page of live keys after continuationToken, the last key of a page.
+func listObjects(versions []objectVersion, continuationToken string) listBucketResult {
+	keys := slices.DeleteFunc(liveKeysIn(versions), func(key string) bool {
+		return key <= continuationToken
+	})
+
+	result := listBucketResult{IsTruncated: len(keys) > fakeS3PageSize}
+	keys = keys[:min(len(keys), fakeS3PageSize)]
+
+	for _, key := range keys {
+		result.Contents = append(result.Contents, listedObject{Key: key})
+	}
+
+	if result.IsTruncated {
+		result.NextContinuationToken = keys[len(keys)-1]
+	}
+
+	return result
+}
+
+// listObjectVersions returns the ListObjectVersions page of entries after keyMarker and versionIDMarker.
+func listObjectVersions(versions []objectVersion, keyMarker, versionIDMarker string) listVersionsResult {
+	entries := slices.SortedFunc(slices.Values(versions), func(a, b objectVersion) int {
+		return cmp.Or(strings.Compare(a.key, b.key), strings.Compare(b.id, a.id))
+	})
+
+	entries = slices.DeleteFunc(entries, func(v objectVersion) bool {
+		return v.key < keyMarker || (v.key == keyMarker && v.id >= versionIDMarker)
+	})
+
+	result := listVersionsResult{IsTruncated: len(entries) > fakeS3PageSize}
+	entries = entries[:min(len(entries), fakeS3PageSize)]
+
+	for _, v := range entries {
+		listed := listedVersion{Key: v.key, VersionID: v.id}
+
+		if v.deleteMarker {
+			result.DeleteMarkers = append(result.DeleteMarkers, listed)
+			continue
+		}
+
+		result.Versions = append(result.Versions, listed)
+	}
+
+	if result.IsTruncated {
+		last := entries[len(entries)-1]
+		result.NextKeyMarker, result.NextVersionIDMarker = last.key, last.id
+	}
+
+	return result
+}
+
+func xmlResponse(result any) (*http.Response, error) {
+	body, err := xml.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+
+	return vhttp.Respond(http.StatusOK, body, nil), nil
+}
+
+// liveKeysIn returns the sorted keys whose newest version in versions, oldest first, is an object.
+func liveKeysIn(versions []objectVersion) []string {
+	deleted := map[string]bool{}
+
+	for _, v := range versions {
+		deleted[v.key] = v.deleteMarker
+	}
+
+	var keys []string
+
+	for key, isDeleted := range deleted {
+		if !isDeleted {
+			keys = append(keys, key)
+		}
+	}
+
+	slices.Sort(keys)
+
+	return keys
 }
