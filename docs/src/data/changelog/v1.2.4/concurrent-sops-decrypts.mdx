@@ -1,0 +1,12 @@
+---
+version: "v1.2.4"
+category: "performance-improvements"
+---
+
+#### Concurrent `sops_decrypt_file` calls
+
+Calls to [`sops_decrypt_file`](/reference/hcl/functions/sops_decrypt_file) used to decrypt one file at a time across the whole run. Calls that decrypt with the same environment now run concurrently, which shortens `find`, `run --all` and single-unit runs that read many encrypted files.
+
+Calls whose environments differ, such as units that `--auth-provider-cmd` gives different credentials, still wait for each other.
+
+Terragrunt also reads the configurations of a unit's direct dependencies concurrently when it checks them for cycles, up to eight at a time. Functions in those configurations, such as `run_cmd`, can run in a different order than before.
