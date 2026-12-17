@@ -4,40 +4,30 @@ package signal
 import (
 	"context"
 	"os"
-	"os/signal"
 )
 
-// NotifyFunc is a callback function for Notifier.
+// NotifyFunc is a callback function for a [NotifierFunc].
 type NotifyFunc func(sig os.Signal)
 
-// Notifier registers a handler for receiving signals from the OS.
-// When signal is receiving, it calls the given callback func `notifyFn`.
-func Notifier(notifyFn NotifyFunc, trackSignals ...os.Signal) {
-	NotifierWithContext(context.Background(), notifyFn, trackSignals...)
-}
+// NotifierFunc delivers each of trackSignals to notifyFn until ctx is done.
+type NotifierFunc func(ctx context.Context, notifyFn NotifyFunc, trackSignals ...os.Signal)
 
-// NotifierWithContext does the same as `Notifier`, but if the given `ctx` becomes `Done`, the notification is stopped.
-func NotifierWithContext(ctx context.Context, notifyFn NotifyFunc, trackSignals ...os.Signal) {
-	sigCh := make(chan os.Signal, 1)
+// NewNotifier builds a [NotifierFunc] that closes its channel after unsubscribe, which must stop all sends first.
+func NewNotifier(subscribe func(chan<- os.Signal, ...os.Signal), unsubscribe func(chan<- os.Signal)) NotifierFunc {
+	return func(ctx context.Context, notifyFn NotifyFunc, trackSignals ...os.Signal) {
+		sigCh := make(chan os.Signal, 1)
 
-	signal.Notify(sigCh, trackSignals...)
+		subscribe(sigCh, trackSignals...)
 
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				signal.Stop(sigCh)
-				close(sigCh)
+		context.AfterFunc(ctx, func() {
+			unsubscribe(sigCh)
+			close(sigCh)
+		})
 
-				return
-
-			case sig, ok := <-sigCh:
-				if !ok {
-					return
-				}
-
+		go func() {
+			for sig := range sigCh {
 				notifyFn(sig)
 			}
-		}
-	}()
+		}()
+	}
 }

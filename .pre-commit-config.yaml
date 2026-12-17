@@ -1,6 +1,16 @@
 repos:
   - repo: https://github.com/gruntwork-io/pre-commit
-    rev:  v0.1.23
+    rev: v0.1.29
     hooks:
-      - id: terraform-fmt
+      - id: tofu-fmt
+        exclude: test/fixtures/hclvalidate/valid/.*
       - id: goimports
+        exclude: ^internal/vendored/(compress|opentofu/upstream)/
+  - repo: local
+    hooks:
+      - id: golangci-lint-fmt
+        name: golangci-lint fmt
+        entry: mise x golangci-lint -- golangci-lint fmt
+        language: system
+        types: [go]
+        exclude: ^internal/vendored/(compress|opentofu/upstream)/

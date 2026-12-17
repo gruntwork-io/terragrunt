@@ -1,4 +1,3 @@
-// common integration test functions
 package test_test
 
 import (
@@ -21,42 +20,21 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/gruntwork-io/terragrunt/cli/commands/run"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/log/format"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
+	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 
-	"github.com/gruntwork-io/terragrunt/util"
+	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/vexec"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/NYTimes/gziphandler"
 )
-
-func getPathRelativeTo(t *testing.T, path string, basePath string) string {
-	t.Helper()
-
-	relPath, err := util.GetPathRelativeTo(path, basePath)
-	require.NoError(t, err)
-	return relPath
-}
-
-func getPathsRelativeTo(t *testing.T, basePath string, paths []string) []string {
-	t.Helper()
-
-	relPaths := make([]string, len(paths))
-
-	for i, path := range paths {
-		relPath, err := util.GetPathRelativeTo(path, basePath)
-		require.NoError(t, err)
-		relPaths[i] = relPath
-	}
-
-	return relPaths
-}
 
 func createLogger() log.Logger {
 	formatter := format.NewFormatter(format.NewKeyValueFormatPlaceholders())
@@ -65,20 +43,32 @@ func createLogger() log.Logger {
 	return log.New(log.WithLevel(log.DebugLevel), log.WithFormatter(formatter))
 }
 
-func testRunAllPlan(t *testing.T, args string) (string, string, string, error) {
+func testRunAllPlan(t *testing.T, tgArgs string, tfArgs string) (string, string, string, error) {
 	t.Helper()
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutDir)
 	helpers.CleanupTerraformFolder(t, tmpEnvPath)
-	testPath := util.JoinPath(tmpEnvPath, testFixtureOutDir)
+	testPath := filepath.Join(tmpEnvPath, testFixtureOutDir)
 
 	// run plan with output directory
-	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, fmt.Sprintf("terraform run-all plan --terragrunt-non-interactive --terragrunt-log-level trace --terragrunt-working-dir %s %s", testPath, args))
+	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		fmt.Sprintf(
+			"terraform run --all --non-interactive --working-dir %s %s -- plan %s",
+			testPath,
+			tgArgs,
+			tfArgs,
+		),
+	)
 
 	return tmpEnvPath, stdout, stderr, err
 }
 
-func runNetworkMirrorServer(t *testing.T, ctx context.Context, urlPrefix, providerDir, token string) *url.URL {
+func runNetworkMirrorServer(
+	t *testing.T,
+	ctx context.Context,
+	urlPrefix, providerDir, token string,
+) *url.URL {
 	t.Helper()
 
 	serverTLSConf, clientTLSConf := certSetup(t)
@@ -91,7 +81,7 @@ func runNetworkMirrorServer(t *testing.T, ctx context.Context, urlPrefix, provid
 
 	fs := http.FileServer(http.Dir(providerDir))
 
-	withGz := gziphandler.GzipHandler(http.StripPrefix(urlPrefix, fs))
+	withGz := helpers.GzipHandler(logger.CreateLogger(), http.StripPrefix(urlPrefix, fs))
 
 	mux.HandleFunc(urlPrefix, func(resp http.ResponseWriter, req *http.Request) {
 		if token != "" {
@@ -102,7 +92,7 @@ func runNetworkMirrorServer(t *testing.T, ctx context.Context, urlPrefix, provid
 		withGz.ServeHTTP(resp, req)
 	})
 
-	ln, err := tls.Listen("tcp", "localhost:8888", serverTLSConf)
+	ln, err := tls.Listen("tcp", "127.0.0.1:8888", serverTLSConf)
 	require.NoError(t, err)
 
 	server := &http.Server{
@@ -125,6 +115,69 @@ func runNetworkMirrorServer(t *testing.T, ctx context.Context, urlPrefix, provid
 	}
 }
 
+// runMockRegistryWithAbsoluteModuleURL runs a mock Terraform registry server that returns
+// an absolute URL for modules.v1 in its .well-known/terraform.json discovery response.
+// This is used to test the fix for https://github.com/gruntwork-io/terragrunt/issues/5156
+func runMockRegistryWithAbsoluteModuleURL(
+	t *testing.T,
+	ctx context.Context,
+	providerDir, absoluteModulesURL string,
+) *url.URL {
+	t.Helper()
+
+	serverTLSConf, clientTLSConf := certSetup(t)
+
+	http.DefaultTransport = &http.Transport{
+		TLSClientConfig: clientTLSConf,
+	}
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"/.well-known/terraform.json",
+		func(resp http.ResponseWriter, req *http.Request) {
+			discovery := map[string]string{
+				"modules.v1":   absoluteModulesURL,
+				"providers.v1": "/v1/providers/",
+			}
+
+			resp.Header().Set("Content-Type", "application/json")
+
+			if err := json.NewEncoder(resp).Encode(discovery); err != nil {
+				t.Logf("Error encoding discovery response: %v", err)
+				http.Error(resp, err.Error(), http.StatusInternalServerError)
+			}
+		},
+	)
+
+	fs := http.FileServer(http.Dir(providerDir))
+	mux.Handle("/v1/providers/", http.StripPrefix("/v1/providers/", fs))
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", serverTLSConf)
+	require.NoError(t, err)
+
+	server := &http.Server{
+		Addr:    ln.Addr().String(),
+		Handler: mux,
+	}
+
+	go func() {
+		if err := server.Serve(ln); err != nil && err != http.ErrServerClosed {
+			t.Logf("Server error: %v", err)
+		}
+	}()
+
+	go func() {
+		<-ctx.Done()
+		server.Shutdown(ctx)
+	}()
+
+	return &url.URL{
+		Scheme: "https",
+		Host:   ln.Addr().String(),
+	}
+}
+
 type FakeProvider struct {
 	RegistryName string
 	Namespace    string
@@ -135,7 +188,13 @@ type FakeProvider struct {
 }
 
 func (provider *FakeProvider) archiveName() string {
-	return fmt.Sprintf("terraform-provider-%s_%s_%s_%s.zip", provider.Name, provider.Version, provider.PlatformOS, provider.PlatformArch)
+	return fmt.Sprintf(
+		"terraform-provider-%s_%s_%s_%s.zip",
+		provider.Name,
+		provider.Version,
+		provider.PlatformOS,
+		provider.PlatformArch,
+	)
 }
 
 func (provider *FakeProvider) filename() string {
@@ -159,9 +218,10 @@ func (provider *FakeProvider) createVersionJSON(t *testing.T, providerDir string
 	t.Helper()
 
 	type VersionProvider struct {
-		Hashes []string `json:"hashes"`
 		URL    string   `json:"url"`
+		Hashes []string `json:"hashes"`
 	}
+
 	type Version struct {
 		Archives map[string]VersionProvider `json:"archives"`
 	}
@@ -195,6 +255,7 @@ func (provider *FakeProvider) createZipArchive(t *testing.T, providerDir string)
 
 	file, err := os.Create(filepath.Join(providerDir, provider.filename()))
 	require.NoError(t, err)
+
 	defer func() {
 		file.Close()
 		require.NoError(t, os.Remove(filepath.Join(providerDir, provider.filename())))
@@ -208,6 +269,7 @@ func (provider *FakeProvider) createZipArchive(t *testing.T, providerDir string)
 
 	zipFile, err := os.Create(filepath.Join(providerDir, provider.archiveName()))
 	require.NoError(t, err)
+
 	defer zipFile.Close()
 
 	zipWriter := zip.NewWriter(zipFile)
@@ -232,7 +294,7 @@ func (provider *FakeProvider) createZipArchive(t *testing.T, providerDir string)
 func unmarshalFile(t *testing.T, filename string, dest any) {
 	t.Helper()
 
-	if !util.FileExists(filename) {
+	if !vfs.Exists(vfs.NewOSFS(), filename) {
 		return
 	}
 
@@ -268,10 +330,13 @@ func certSetup(t *testing.T) (*tls.Config, *tls.Config) {
 			StreetAddress: []string{"Golden Gate Bridge"},
 			PostalCode:    []string{"94016"},
 		},
-		NotBefore:             time.Now(),
-		NotAfter:              time.Now().AddDate(10, 0, 0),
-		IsCA:                  true,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+		NotBefore: time.Now(),
+		NotAfter:  time.Now().AddDate(10, 0, 0),
+		IsCA:      true,
+		ExtKeyUsage: []x509.ExtKeyUsage{
+			x509.ExtKeyUsageClientAuth,
+			x509.ExtKeyUsageServerAuth,
+		},
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
 	}
@@ -319,7 +384,13 @@ func certSetup(t *testing.T) (*tls.Config, *tls.Config) {
 	certPrivKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	require.NoError(t, err)
 
-	certBytes, err := x509.CreateCertificate(rand.Reader, cert, ca, &certPrivKey.PublicKey, caPrivKey)
+	certBytes, err := x509.CreateCertificate(
+		rand.Reader,
+		cert,
+		ca,
+		&certPrivKey.PublicKey,
+		caPrivKey,
+	)
 	require.NoError(t, err)
 
 	certPEM := new(bytes.Buffer)
@@ -351,48 +422,61 @@ func certSetup(t *testing.T) (*tls.Config, *tls.Config) {
 	return serverTLSConf, clientTLSConf
 }
 
-func validateOutput(t *testing.T, outputs map[string]helpers.TerraformOutput, key string, value interface{}) {
+func validateOutput(
+	t *testing.T,
+	outputs map[string]helpers.TerraformOutput,
+	key string,
+	value any,
+) {
 	t.Helper()
+
 	output, hasPlatform := outputs[key]
 	assert.Truef(t, hasPlatform, "Expected output %s to be defined", key)
 	assert.Equalf(t, output.Value, value, "Expected output %s to be %t", key, value)
 }
 
-// wrappedBinary - return which binary will be wrapped by Terragrunt, useful in CICD to run same tests against tofu and terraform
-func wrappedBinary() string {
-	value, found := os.LookupEnv("TG_TF_PATH")
-	if !found {
-		// if env variable is not defined, try to check through executing command
-		if util.IsCommandExecutable(helpers.TofuBinary, "-version") {
-			return helpers.TofuBinary
+// wrappedBinaryOnce memoizes the detected wrapped binary for the test process.
+var (
+	wrappedBinaryOnce   sync.Once
+	wrappedBinaryCached string
+)
+
+// wrappedBinary returns which binary will be wrapped by Terragrunt. Detection
+// runs at most once per test process; ctx is used only on the first call.
+func wrappedBinary(ctx context.Context) string {
+	wrappedBinaryOnce.Do(func() {
+		if value, found := os.LookupEnv("TG_TF_PATH"); found {
+			wrappedBinaryCached = filepath.Base(value)
+			return
 		}
-		return helpers.TerraformBinary
-	}
-	return filepath.Base(value)
+
+		if util.IsCommandExecutable(vexec.NewOSExec(), ctx, helpers.TofuBinary, "-version") {
+			wrappedBinaryCached = helpers.TofuBinary
+			return
+		}
+
+		wrappedBinaryCached = helpers.TerraformBinary
+	})
+
+	return wrappedBinaryCached
 }
 
-// expectedWrongCommandErr - return expected error message for wrong command
-func expectedWrongCommandErr(command string) error {
-	if wrappedBinary() == helpers.TofuBinary {
-		return run.WrongTofuCommand(command)
-	}
-
-	return run.WrongTerraformCommand(command)
-}
-
-func isTerraform() bool {
-	return wrappedBinary() == helpers.TerraformBinary
+func isTerraform(ctx context.Context) bool {
+	return wrappedBinary(ctx) == helpers.TerraformBinary
 }
 
 func findFilesWithExtension(dir string, ext string) ([]string, error) {
 	var files []string
+
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
+
 		if !info.IsDir() && filepath.Ext(path) == ext {
 			files = append(files, path)
 		}
+
 		return nil
 	})
 

@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gruntwork-io/terragrunt/telemetry"
+	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 )
 
 // Cache - generic cache implementation
 type Cache[V any] struct {
-	Name  string
 	Cache map[string]V
 	Mutex *sync.RWMutex
+	Name  string
 }
 
 // NewCache - create new cache with generic type V
@@ -38,12 +38,12 @@ func (c *Cache[V]) Get(ctx context.Context, key string) (V, bool) {
 	cacheKey := hex.EncodeToString(keyHash[:])
 	value, found := c.Cache[cacheKey]
 
-	telemetry.Count(ctx, c.Name+"_cache_get", 1)
+	telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_get", 1)
 
 	if found {
-		telemetry.Count(ctx, c.Name+"_cache_hit", 1)
+		telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_hit", 1)
 	} else {
-		telemetry.Count(ctx, c.Name+"_cache_miss", 1)
+		telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_miss", 1)
 	}
 
 	return value, found
@@ -53,7 +53,8 @@ func (c *Cache[V]) Get(ctx context.Context, key string) (V, bool) {
 func (c *Cache[V]) Put(ctx context.Context, key string, value V) {
 	c.Mutex.Lock()
 	defer c.Mutex.Unlock()
-	telemetry.Count(ctx, c.Name+"_cache_put", 1)
+
+	telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_put", 1)
 
 	keyHash := sha256.Sum256([]byte(key))
 	cacheKey := hex.EncodeToString(keyHash[:])
@@ -68,9 +69,9 @@ type ExpiringItem[V any] struct {
 
 // ExpiringCache - cache with items with expiration time
 type ExpiringCache[V any] struct {
-	Name  string
 	Cache map[string]ExpiringItem[V]
 	Mutex *sync.RWMutex
+	Name  string
 }
 
 // NewExpiringCache - create new cache with generic type V
@@ -86,22 +87,23 @@ func NewExpiringCache[V any](name string) *ExpiringCache[V] {
 func (c *ExpiringCache[V]) Get(ctx context.Context, key string) (V, bool) {
 	c.Mutex.Lock()
 	defer c.Mutex.Unlock()
+
 	item, found := c.Cache[key]
-	telemetry.Count(ctx, c.Name+"_cache_get", 1)
+	telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_get", 1)
 
 	if !found {
-		telemetry.Count(ctx, c.Name+"_cache_miss", 1)
+		telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_miss", 1)
 		return item.Value, false
 	}
 
 	if time.Now().After(item.Expiration) {
-		telemetry.Count(ctx, c.Name+"_cache_expiry", 1)
+		telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_expiry", 1)
 		delete(c.Cache, key)
 
 		return item.Value, false
 	}
 
-	telemetry.Count(ctx, c.Name+"_cache_hit", 1)
+	telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_hit", 1)
 
 	return item.Value, true
 }
@@ -111,16 +113,90 @@ func (c *ExpiringCache[V]) Put(ctx context.Context, key string, value V, expirat
 	c.Mutex.Lock()
 	defer c.Mutex.Unlock()
 
-	telemetry.Count(ctx, c.Name+"_cache_put", 1)
+	telemetry.TelemeterFromContext(ctx).Count(ctx, c.Name+"_cache_put", 1)
 	c.Cache[key] = ExpiringItem[V]{Value: value, Expiration: expiration}
 }
 
-// ContextCache returns cache from the context. If the cache is nil, it creates a new instance.
+// ContextCache returns the cache installed on ctx under key. It panics when no cache is
+// installed there.
 func ContextCache[T any](ctx context.Context, key any) *Cache[T] {
 	cacheInstance, ok := ctx.Value(key).(*Cache[T])
 	if !ok || cacheInstance == nil {
-		cacheInstance = NewCache[T](fmt.Sprintf("%v", key))
+		panic(fmt.Sprintf("cache %T(%v) is not installed on the context", key, key))
 	}
 
 	return cacheInstance
+}
+
+// RepoRootCache memoizes git repository roots by directory.
+type RepoRootCache struct {
+	roots map[string]string
+	name  string
+	mu    sync.RWMutex
+}
+
+// NewRepoRootCache constructs an empty RepoRootCache. The name is used as a
+// prefix for telemetry counters.
+func NewRepoRootCache(name string) *RepoRootCache {
+	return &RepoRootCache{name: name, roots: make(map[string]string)}
+}
+
+// Lookup returns the repository root recorded for dir.
+func (c *RepoRootCache) Lookup(ctx context.Context, dir string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	telemetry.TelemeterFromContext(ctx).Count(ctx, c.name+"_cache_get", 1)
+
+	root, ok := c.roots[dir]
+	if !ok {
+		telemetry.TelemeterFromContext(ctx).Count(ctx, c.name+"_cache_miss", 1)
+
+		return "", false
+	}
+
+	telemetry.TelemeterFromContext(ctx).Count(ctx, c.name+"_cache_hit", 1)
+
+	return root, true
+}
+
+// Add records root as the repository root of every directory in dirs. The
+// caller passes only directories it has established share that root. An empty
+// root records nothing.
+func (c *RepoRootCache) Add(ctx context.Context, root string, dirs ...string) {
+	if root == "" {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+
+		telemetry.TelemeterFromContext(ctx).Count(ctx, c.name+"_cache_put", 1)
+
+		c.roots[dir] = root
+	}
+}
+
+// Len returns the number of memoized directories.
+func (c *RepoRootCache) Len() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return len(c.roots)
+}
+
+// ContextRepoRootCache returns the RepoRootCache stored on the context, or a
+// fresh detached instance if none is present so callers do not need to
+// nil-check.
+func ContextRepoRootCache(ctx context.Context, key any) *RepoRootCache {
+	if c, ok := ctx.Value(key).(*RepoRootCache); ok && c != nil {
+		return c
+	}
+
+	return NewRepoRootCache(fmt.Sprintf("%v", key))
 }

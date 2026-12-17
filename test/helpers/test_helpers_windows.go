@@ -1,5 +1,4 @@
 //go:build windows
-// +build windows
 
 package helpers
 
@@ -8,6 +7,7 @@ import (
 	"os"
 )
 
+// RootFolder is the root of the drive holding the working directory.
 var RootFolder = retrieveRootFolder()
 
 func retrieveRootFolder() string {

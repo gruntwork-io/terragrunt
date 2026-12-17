@@ -1,0 +1,133 @@
+---
+title: Overview
+description: Learn how to configure Terragrunt
+slug: reference/hcl
+sidebar:
+  order: 1
+---
+
+import AnchorRedirects from '@components/AnchorRedirects.astro';
+import FileTree from '@components/vendored/starlight/FileTree.astro';
+
+<AnchorRedirects redirects={{
+  'stacks': '/reference/hcl/stacks/',
+  'what-is-a-terragruntstackhcl-file': '/reference/hcl/stacks/',
+  'the-two-types-of-blocks': '/reference/hcl/stacks/#unit-and-stack-blocks',
+  'unit-blocks---define-individual-infrastructure-components': '/reference/hcl/stacks/#unit-and-stack-blocks',
+  'stack-blocks---define-reusable-infrastructure-patterns': '/reference/hcl/stacks/#unit-and-stack-blocks',
+  'comparison-unit-vs-stack-blocks': '/reference/hcl/stacks/#unit-and-stack-blocks',
+  'the-complete-workflow': '/reference/hcl/stacks/#generating-units',
+  'example-simple-stack-with-units': '/reference/hcl/stacks/#passing-values-to-units',
+  'example-nested-stack-with-reusable-patterns': '/reference/hcl/stacks/#reusing-a-stack',
+}} />
+
+Terragrunt configuration is defined in [HCL](https://github.com/hashicorp/hcl) files. This uses the same HCL syntax as OpenTofu/Terraform itself.
+
+A [unit](/reference/hcl/units/) is configured in a `terragrunt.hcl` file, and a [stack](/reference/hcl/stacks/) in a `terragrunt.stack.hcl` file.
+
+Refer to the following pages for a complete reference of supported features in the terragrunt configuration file:
+
+- [Blocks](/reference/hcl/blocks)
+- [Attributes](/reference/hcl/attributes)
+- [Functions](/reference/hcl/functions)
+
+- [Variables](/reference/hcl/variables)
+
+## Configuration parsing order
+
+It is important to be aware of the terragrunt configuration parsing order when using features like [locals](/reference/hcl/blocks/locals) and [dependency outputs](/features/stacks/stack-operations#passing-outputs-between-units), where you can reference attributes of other blocks in the config in your `inputs`. For example, because `locals` are evaluated before `dependency` blocks, you cannot bind outputs from `dependency` into `locals`. On the other hand, for the same reason, you can use `locals` in the `dependency` blocks.
+
+Currently terragrunt parses the config in the following order:
+
+1. `include` block
+
+2. `locals` block
+
+3. Evaluation of values for `iam_role`, `iam_assume_role_duration`, `iam_assume_role_session_name`, and `iam_web_identity_token` attributes, if defined
+
+4. `dependencies` block
+
+5. `dependency` blocks, including calling `terragrunt output` on the dependent units to retrieve the outputs
+
+6. Everything else
+
+7. The config referenced by `include`
+
+8. A merge operation between the config referenced by `include` and the current config.
+
+Blocks that are parsed earlier in the process will be made available for use in the parsing of later blocks. Similarly, you cannot use blocks that are parsed later earlier in the process (e.g you can't reference `dependency` in `locals`, `include`, or `dependencies` blocks).
+
+Note that the parsing order is slightly different when using the `--all` flag of the [`run`](/reference/cli/commands/run) command. When using the `--all` flag, Terragrunt parses the configuration twice. In the first pass, it follows the following parsing order:
+
+1. `include` block of all configurations in the tree
+
+2. `locals` block of all configurations in the tree
+
+3. `dependency` blocks of all configurations in the tree, but does NOT retrieve the outputs
+
+4. `terraform` block of all configurations in the tree
+
+5. `dependencies` block of all configurations in the tree
+
+The results of this pass are then used to build the dependency graph of the units in the stack. Once the graph is constructed, Terragrunt will loop through the units and run the specified command. It will then revert to the single configuration parsing order specified above for each unit as it runs the command.
+
+This allows Terragrunt to avoid resolving `dependency` on units that haven't been applied yet when doing a clean deployment from scratch with `run --all apply`.
+
+## Included Configurations
+
+When configurations are _included_ via the [include](/reference/hcl/blocks/include) configuration block, Terragrunt expects configurations to be valid unit configurations.
+
+Generally speaking, any HCL file found in a Terragrunt project that isn't named `terragrunt.hcl`, `terragrunt.stack.hcl` or `.terraform.lock.hcl` is expected to be partial unit configurations that will be included by a Terragrunt unit.
+
+## Formatting HCL files
+
+You can rewrite the HCL files to a canonical format using the [`hcl fmt`](/reference/cli/commands/hcl/fmt) command built into `terragrunt`. Similar to `tofu fmt`, this command applies a subset of [the OpenTofu/Terraform language style conventions](https://www.terraform.io/docs/configuration/style.html), along with other minor adjustments for readability.
+
+By default, this command will recursively search for hcl files and format all of them for a given stack. Consider the following file structure:
+
+<FileTree>
+
+- root
+  - root.hcl
+  - prod
+    - terragrunt.hcl
+  - dev
+    - terragrunt.hcl
+  - qa
+    - terragrunt.hcl
+    - services
+      - services.hcl
+      - service01
+        - terragrunt.hcl
+
+</FileTree>
+
+If you run `terragrunt hcl fmt` at the `root`, this will update:
+
+- `root/root.hcl`
+
+- `root/prod/terragrunt.hcl`
+
+- `root/dev/terragrunt.hcl`
+
+- `root/qa/terragrunt.hcl`
+
+- `root/qa/services/services.hcl`
+
+- `root/qa/services/service01/terragrunt.hcl`
+
+To print the changes as a unified diff, pass `--diff`.
+
+To check formatting without rewriting any file, pass `--check`. Terragrunt exits with status 1 if any file is unformatted, and 0 otherwise.
+
+To format only some files, pass [`--filter`](/reference/cli/commands/hcl/fmt#filter) with a path expression. A `!` prefix excludes the paths it matches, e.g. to skip `qa/services`:
+
+```bash
+terragrunt hcl fmt --filter '!./qa/services/**'
+```
+
+To format a single file, filter on its path:
+
+```bash
+terragrunt hcl fmt --filter './qa/services/services.hcl'
+```

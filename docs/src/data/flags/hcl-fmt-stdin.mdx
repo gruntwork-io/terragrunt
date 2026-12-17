@@ -1,0 +1,17 @@
+---
+name: stdin
+description: Format HCL from stdin and print result to stdout.
+type: bool
+env:
+  - TG_STDIN
+---
+
+When enabled, Terragrunt will read HCL content from standard input, format it, and write the result to standard output. This is useful for integrating with text editors or other tools.
+
+Example:
+
+```bash
+echo 'locals { foo="bar" }' | terragrunt hcl fmt --stdin
+```
+
+With [`--check`](/reference/cli/commands/hcl/fmt#check) or [`--diff`](/reference/cli/commands/hcl/fmt#diff), Terragrunt does not print the formatted content. `--check` exits with status code 1 when the input needs formatting, and `--diff` prints a unified diff labeled `old/stdin` and `new/stdin`.

@@ -1,0 +1,22 @@
+---
+version: "v1.2.4"
+category: "bug-fixes"
+---
+
+#### A second filter no longer removes a Git expression's boundary
+
+A Git expression with a boundary stopped respecting it once the command had another positive filter, such as a path or a `reading=` filter:
+
+```bash
+terragrunt find --filter '(./live)...[main...HEAD]' --filter './live/app'
+```
+
+Terragrunt then generated every stack in the Git worktrees, including catalog stacks outside `./live`, and failed on one that reads `values`:
+
+```text
+failed to generate stacks in worktrees: ... Unknown variable; There is no variable named "values".
+```
+
+Only filters that contain a Git expression now decide how far discovery reaches in the Git worktrees. This covers a boundary set with `--discovery-boundary` and filters read from a [filters file](/features/filter/filters-file).
+
+A filter with no Git expression still selects from the working directory as before. In a Git worktree it selects only inside the boundary.

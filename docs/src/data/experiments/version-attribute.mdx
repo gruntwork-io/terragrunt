@@ -1,0 +1,37 @@
+---
+name: version-attribute
+since: "v1.1.1"
+completedSince: "v1.2.0"
+---
+
+Support for a `version` attribute on the `terraform` block that resolves a registry module from a version constraint.
+
+### `version-attribute` - What it does
+
+This experiment flag is no longer needed, as the `terraform` block accepts the `version` attribute by default. The attribute holds a version constraint for a `tfr://` registry module, such as `~> 3.3` or `>= 1.0.0, < 2.0.0`:
+
+```hcl
+terraform {
+  source  = "tfr://registry.opentofu.org/terraform-aws-modules/vpc/aws"
+  version = "~> 3.3"
+}
+```
+
+On every run, Terragrunt resolves the constraint against the registry's list-versions endpoint before the download begins, then fetches the highest published version that satisfies it. The syntax matches the `version` argument on OpenTofu and Terraform `module` blocks, so the source URL can leave out an exact version.
+
+The constraint lives only in the `version` attribute. Terragrunt downloads and caches the exact version it resolved, and the `--source` override accepts an exact pin only.
+
+See the [`terraform` block reference](/reference/hcl/blocks/terraform/) for how the attribute combines with `?version=` and `--source`.
+
+### `version-attribute` - How to provide feedback
+
+Now that the `version-attribute` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
+
+### `version-attribute` - Criteria for stabilization
+
+Criteria for moving `version-attribute` to a stable release:
+
+- [x] Terragrunt resolves the constraint on every run, so a newly published version that satisfies it is downloaded on the next run without `--source-update`. The `terraform` block reference documents this.
+- [x] A prerelease is eligible only when the constraint names one (e.g. `>= 1.0.0-rc1`), matching OpenTofu and Terraform.
+- [x] `--source` and `TG_SOURCE` accept exact pins only, and a constraint there is an error.
+- [x] Community feedback on real-world usage.

@@ -1,0 +1,29 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+import { Aside } from '@astrojs/starlight/components'
+
+#### Write inputs to a variables file with the `variables` block
+
+The [`variables`](/reference/hcl/blocks/variables) block sets OpenTofu/Terraform variables like the `inputs` attribute. Its `kind` attribute chooses how Terragrunt passes them: `TF_VAR_` environment variables (`env`, the default), a `terragrunt.auto.tfvars` file (`tfvar`), or a `terragrunt.auto.tfvars.json` file (`json`). Writing inputs to a file keeps a unit with many or large inputs under the operating system's limit on the size of a process environment, which otherwise stops OpenTofu/Terraform with `argument list too long`.
+
+```hcl
+variables {
+  kind     = "tfvar"
+  validate = true
+
+  inputs = {
+    vpc_id = dependency.vpc.outputs.vpc_id
+  }
+}
+```
+
+Terragrunt now shows the `variables-block` tip to every user whose inputs are large enough to risk that error. It points at each input over the limit and shows the `variables` block to move it to. Suppress it with `--no-tip variables-block`.
+
+<Aside type="caution">
+  `terragrunt.auto.tfvars` and `terragrunt.auto.tfvars.json` are now reserved names in `.terragrunt-cache` for every unit, with or without a `variables` block. When a unit has no inputs of a kind, Terragrunt removes the file for that kind from the cache, even one copied from the unit or module or written by a `generate` block, and OpenTofu/Terraform no longer loads its values. Rename any such file before you upgrade.
+</Aside>
+
+Previously gated behind the `variables-block` experiment, the `variables` block no longer requires `--experiment variables-block`.

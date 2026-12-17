@@ -3,20 +3,23 @@ package view
 import (
 	"encoding/json"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
 	"github.com/gruntwork-io/terragrunt/internal/view/diagnostic"
 )
 
+// JSONRender formats output as one line of JSON.
 type JSONRender struct{}
 
+// NewJSONRender returns a [JSONRender].
 func NewJSONRender() Render {
 	return &JSONRender{}
 }
 
+// Diagnostics formats diags as a JSON array.
 func (render *JSONRender) Diagnostics(diags diagnostic.Diagnostics) (string, error) {
 	return render.toJSON(diags)
 }
 
+// ShowConfigPath formats filenames as a JSON array of strings.
 func (render *JSONRender) ShowConfigPath(filenames []string) (string, error) {
 	return render.toJSON(filenames)
 }
@@ -24,7 +27,7 @@ func (render *JSONRender) ShowConfigPath(filenames []string) (string, error) {
 func (render *JSONRender) toJSON(val any) (string, error) {
 	jsonBytes, err := json.Marshal(val)
 	if err != nil {
-		return "", errors.New(err)
+		return "", err
 	}
 
 	if len(jsonBytes) == 0 {

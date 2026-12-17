@@ -1,0 +1,19 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Run a unit without `.terragrunt-cache`
+
+Setting [`no_dot_terragrunt_cache`](/reference/hcl/blocks/terraform#no_dot_terragrunt_cache) to `true` in the `terraform` block of a unit without a `source` runs OpenTofu/Terraform in the unit directory instead of a copy in `.terragrunt-cache`. Local module paths resolve as written, and editors see the files Terragrunt runs.
+
+```hcl
+# terragrunt.hcl
+terraform {
+  no_dot_terragrunt_cache = true
+}
+```
+
+Set it in a root configuration to apply it to every unit that includes it. Files a run creates, such as the output of `generate` blocks, `.terraform`, `.terraform.lock.hcl`, and local state, stay in the unit directory, so add the ones you do not commit to `.gitignore`.
+
+Previously gated behind the `no-dot-terragrunt-cache` experiment, `no_dot_terragrunt_cache` no longer requires `--experiment no-dot-terragrunt-cache`.

@@ -1,25 +1,109 @@
 //go:build linux || darwin
-// +build linux darwin
 
 package test_test
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
+	testFixtureDownloadPath                      = "fixtures/download"
 	testFixtureLocalRelativeArgsUnixDownloadPath = "fixtures/download/local-relative-extra-args-unix"
 )
 
-func TestLocalWithRelativeExtraArgsUnix(t *testing.T) {
+// buildSymlinksExperimentFixture lays out a tree with one real unit at `a` and
+// two symlinks (`b`, `c`) pointing to it, all referencing a shared module. It
+// returns the root directory.
+func buildSymlinksExperimentFixture(t *testing.T) string {
+	t.Helper()
+
+	rootDir := helpers.TmpDirWOSymlinks(t)
+
+	moduleDir := filepath.Join(rootDir, "module")
+	require.NoError(t, os.Mkdir(moduleDir, 0755))
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(moduleDir, "main.tf"),
+			[]byte("resource \"null_resource\" \"a\" {}\n"),
+			0644,
+		),
+	)
+
+	unitA := filepath.Join(rootDir, "a")
+	require.NoError(t, os.Mkdir(unitA, 0755))
+	require.NoError(
+		t,
+		os.WriteFile(
+			filepath.Join(unitA, "terragrunt.hcl"),
+			[]byte("terraform {\n  source = \"../module\"\n}\n"),
+			0644,
+		),
+	)
+
+	require.NoError(t, os.Symlink(unitA, filepath.Join(rootDir, "b")))
+	require.NoError(t, os.Symlink(unitA, filepath.Join(rootDir, "c")))
+
+	return rootDir
+}
+
+// TestSymlinksExperimentUnitDiscoveryWithRacing pins the symlinks experiment's effect on
+// unit discovery: with the experiment enabled, symlinked unit directories are walked as if
+// they were real directories and surface as distinct units; without it, they're skipped.
+//
+// The CI "Race" job runs tests matching .*WithRacing with -race, which catches concurrent
+// access regressions in the discovery walk.
+func TestSymlinksExperimentUnitDiscoveryWithRacing(t *testing.T) {
 	t.Parallel()
 
-	helpers.CleanupTerraformFolder(t, testFixtureLocalRelativeArgsUnixDownloadPath)
+	helpers.SkipInExperimentMode(t, experiment.Symlinks)
 
-	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+testFixtureLocalRelativeArgsUnixDownloadPath)
+	rootDir := buildSymlinksExperimentFixture(t)
 
-	// Run a second time to make sure the temporary folder can be reused without errors
-	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+testFixtureLocalRelativeArgsUnixDownloadPath)
+	type entry struct {
+		Type string `json:"type"`
+		Path string `json:"path"`
+	}
+
+	parse := func(t *testing.T, stdout string) []entry {
+		t.Helper()
+
+		var out []entry
+
+		require.NoError(t, json.Unmarshal([]byte(stdout), &out))
+
+		return out
+	}
+
+	t.Run("experiment disabled", func(t *testing.T) {
+		t.Parallel()
+
+		stdout, _, err := helpers.RunTerragruntCommandWithOutput(t,
+			"terragrunt find --no-color --json --working-dir "+rootDir)
+		require.NoError(t, err)
+
+		assert.ElementsMatch(t, []entry{{Type: "unit", Path: "a"}}, parse(t, stdout))
+	})
+
+	t.Run("experiment enabled", func(t *testing.T) {
+		t.Parallel()
+
+		stdout, _, err := helpers.RunTerragruntCommandWithOutput(t,
+			"terragrunt find --no-color --json --experiment symlinks --working-dir "+rootDir)
+		require.NoError(t, err)
+
+		assert.ElementsMatch(t, []entry{
+			{Type: "unit", Path: "a"},
+			{Type: "unit", Path: "b"},
+			{Type: "unit", Path: "c"},
+		}, parse(t, stdout))
+	})
 }

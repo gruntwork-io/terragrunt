@@ -1,3 +1,3 @@
 terraform {
-  source = "github.com/gruntwork-io/terragrunt.git//test/fixture-download/not-existing-path?ref=v0.9.9"
+  source = "git::__MIRROR_URL__//test/fixtures/download/non-existent-path?ref=v0.83.2"
 }

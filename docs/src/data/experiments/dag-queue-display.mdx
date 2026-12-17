@@ -1,0 +1,43 @@
+---
+name: dag-queue-display
+since: "v1.0.1"
+completedSince: "v1.1.0"
+---
+
+Display the run queue as a DAG tree showing dependency hierarchy.
+
+### `dag-queue-display` - What it does
+
+The run queue is rendered as a tree that visualizes dependency relationships between units, instead of the flat list Terragrunt displayed previously. Independent units appear as siblings at the root, while dependent units are nested under their dependencies. This experiment flag is no longer needed, as the tree display is now the default.
+
+The tree also changes its header message based on execution direction:
+
+- **Apply/Plan**: "starting with dependencies and then their dependents"
+- **Destroy**: "starting with dependents and then their dependencies"
+
+```bash
+terragrunt run --all -- plan
+```
+
+Example output:
+
+```
+The following units will be run, starting with dependencies and then their dependents:
+.
+├── monitoring
+╰── vpc
+    ╰── database
+        ╰── backend-app
+            ╰── frontend-app
+```
+
+### `dag-queue-display` - How to provide feedback
+
+Now that the `dag-queue-display` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
+
+### `dag-queue-display` - Criteria for stabilization
+To transition the `dag-queue-display` feature to a stable release, the following were completed:
+
+- [x] Community feedback on the tree visualization format
+- [x] Confirm readability with large dependency graphs
+- [x] Confirm compatibility with CI/CD log viewers (color and Unicode handling)

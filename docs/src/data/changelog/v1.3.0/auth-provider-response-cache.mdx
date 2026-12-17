@@ -1,0 +1,32 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Reuse an auth provider command response across units
+
+Terragrunt runs the [`--auth-provider-cmd`](/reference/cli/commands/run#auth-provider-cmd) command several times for every unit, even when many units share credentials. The command can now return a `cache` object, and Terragrunt reuses the response for every unit whose directory matches one of its `globs`, for `ttl` seconds:
+
+```json
+{
+  "awsCredentials": {
+    "ACCESS_KEY_ID": "fake-access-key-id",
+    "SECRET_ACCESS_KEY": "fake-secret-access-key"
+  },
+  "cache": {
+    "root": "repo",
+    "globs": ["dev/**"],
+    "ttl": 900
+  }
+}
+```
+
+```bash
+terragrunt run --all --auth-provider-cmd /path/to/auth-script.sh -- plan
+```
+
+To fetch credentials once for units that run in parallel, the command can first return the `cache` object alone with a negative `ttl`. See [Reusing auth provider responses](/features/units/authentication/response-cache) for the response schema and an example script.
+
+A command that returns no `cache` object still runs for every unit. Terragrunt now sets `TG_CTX_AUTH_PROVIDER_SCHEMA` to `v3` on every run of the command, so a script can check that Terragrunt reads the `cache` object before it returns one.
+
+Previously gated behind the `auth-provider-cache` experiment, response caching no longer requires `--experiment auth-provider-cache`.

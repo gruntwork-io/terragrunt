@@ -2,61 +2,36 @@ package controls
 
 import (
 	"context"
-
+	"fmt"
 	"slices"
 
-	"github.com/gruntwork-io/terragrunt/internal/cli"
-	"github.com/gruntwork-io/terragrunt/internal/errors"
+	"github.com/gruntwork-io/terragrunt/internal/clihelper"
 	"github.com/gruntwork-io/terragrunt/internal/strict"
+	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
-	"github.com/gruntwork-io/terragrunt/util"
-)
-
-const (
-	MovedGlobalFlagsCategoryNameFmt = "Global flags moved to `%s` command"
-	GlobalFlagsCategoryName         = "Global flags"
-	CommandFlagsCategoryNameFmt     = "`%s` command flags"
 )
 
 var _ = strict.Control(new(DeprecatedFlagName))
 
 // DeprecatedFlagName is strict control for deprecated flag names.
 type DeprecatedFlagName struct {
+	deprecatedFlag clihelper.Flag
+	newFlag        clihelper.Flag
 	*Control
 	ErrorFmt   string
 	WarningFmt string
-
-	deprecatedFlag cli.Flag
-	newFlag        cli.Flag
-}
-
-func NewDeprecatedMovedFlagName(deprecatedFlag, newFlag cli.Flag, commandName string) *DeprecatedFlagName {
-	var (
-		deprecatedName = util.FirstElement(util.RemoveEmptyElements(deprecatedFlag.Names()))
-		newName        = util.FirstElement(util.RemoveEmptyElements(newFlag.Names()))
-	)
-
-	return &DeprecatedFlagName{
-		Control: &Control{
-			Name:        deprecatedName,
-			Description: "replaced with: " + newName,
-		},
-		ErrorFmt: "The global `--%s` flag has moved to the `" + commandName + "` command and is no longer supported as a global flag. Use `%s` instead.",
-		// The second argument to fmt comes with the command name. Output example:
-		// The global `--terragrunt-no-auto-init` flag has moved to the `run` command and will not be accessible as a global flag in a future version of Terragrunt. Use `run --no-auto-init` instead.
-		WarningFmt:     "The global `--%s` flag has moved to the `" + commandName + "` command and will not be accessible as a global flag in a future version of Terragrunt. Use `%s` instead.",
-		deprecatedFlag: deprecatedFlag,
-		newFlag:        newFlag,
-	}
 }
 
 // NewDeprecatedFlagName returns a new `DeprecatedFlagName` instance.
 // Since we don't know which names can be used at the time of definition,
 // we take the first name from the list `Names()` for the name and description to display it in `info strict`.
-func NewDeprecatedFlagName(deprecatedFlag, newFlag cli.Flag, newValue string) *DeprecatedFlagName {
+func NewDeprecatedFlagName(
+	deprecatedFlag, newFlag clihelper.Flag,
+	newValue string,
+) *DeprecatedFlagName {
 	var (
-		deprecatedName = util.FirstElement(util.RemoveEmptyElements(deprecatedFlag.Names()))
-		newName        = util.FirstElement(util.RemoveEmptyElements(newFlag.Names()))
+		deprecatedName = util.FirstNonEmpty(deprecatedFlag.Names())
+		newName        = util.FirstNonEmpty(newFlag.Names())
 	)
 
 	if newValue != "" {
@@ -84,7 +59,8 @@ func (ctrl *DeprecatedFlagName) Evaluate(ctx context.Context) error {
 		flagName  string
 	)
 
-	if valueName == "" || !ctrl.deprecatedFlag.Value().IsArgSet() || !slices.Contains(ctrl.deprecatedFlag.Names(), valueName) {
+	if valueName == "" || !ctrl.deprecatedFlag.Value().IsArgSet() ||
+		!slices.Contains(ctrl.deprecatedFlag.Names(), valueName) {
 		return nil
 	}
 
@@ -107,10 +83,13 @@ func (ctrl *DeprecatedFlagName) Evaluate(ctx context.Context) error {
 			return nil
 		}
 
-		return errors.Errorf(ctrl.ErrorFmt, valueName, flagName)
+		return fmt.Errorf(ctrl.ErrorFmt, valueName, flagName)
 	}
 
-	if logger := log.LoggerFromContext(ctx); logger != nil && ctrl.WarningFmt != "" && !ctrl.Suppress {
+	if logger := log.LoggerFromContext(
+		ctx,
+	); logger != nil && ctrl.WarningFmt != "" &&
+		!ctrl.isSuppressed() {
 		ctrl.OnceWarn.Do(func() {
 			logger.Warnf(ctrl.WarningFmt, valueName, flagName)
 		})

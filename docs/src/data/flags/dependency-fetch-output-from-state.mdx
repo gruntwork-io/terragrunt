@@ -1,0 +1,38 @@
+---
+name: dependency-fetch-output-from-state
+description: |
+  Fetch dependency outputs directly from the state file instead of using `tofu output`.
+type: bool
+env:
+  - TG_DEPENDENCY_FETCH_OUTPUT_FROM_STATE
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+This flag modifies how Terragrunt retrieves output values from dependent units. When enabled, Terragrunt will read the outputs directly from the state file instead of running `tofu output` or `terraform output`.
+
+<Aside type="note">
+Reading outputs from state is the default since `v1.2.0`, so this flag no longer changes anything. It is accepted for backwards compatibility. To opt out, use [`--no-dependency-fetch-output-from-state`](/reference/cli/commands/run#no-dependency-fetch-output-from-state).
+</Aside>
+
+The main benefit this flag provides is performance. Reading directly from state is typically faster than executing the OpenTofu/Terraform binary to get the same outputs.
+
+Outside `render` and `render-json`, Terragrunt retries a failed direct state read with `tofu output` or `terraform output`, unless the state object is missing. If native output retrieval succeeds, only the direct-read speedup is lost. For missing outputs, Terragrunt uses configured `mock_outputs` only when they are allowed for the original command. `skip_outputs` skips output retrieval and returns eligible configured mocks. The render commands retain their tolerant behavior and can use configured mocks regardless of the command allow-list.
+
+This approach supports S3, GCS, and Azure Storage (`azurerm`) backends. Other backends continue to use `tofu output` or `terraform output`.
+
+Terragrunt also uses the native output path for Azure state protected by `customer_provided_key`, Azure configurations requiring native-only authentication or endpoint behavior, and GCS configurations whose backend-specific credential or endpoint behavior is not yet mirrored by the direct reader.
+
+<Aside type="caution">
+
+The direct reader does not evaluate OpenTofu's encryption configuration or key providers from the `remote_state.encryption` map. Outside `render` and `render-json`, Terragrunt recognizes the encrypted envelope and retries with `tofu output` or `terraform output`, allowing the configured binary to decrypt the state when it supports that encryption. If native output retrieval succeeds, only the speedup is lost. For missing outputs, Terragrunt uses configured `mock_outputs` only when they are allowed for the original command. `skip_outputs` skips output retrieval and returns eligible configured mocks. The render commands retain their tolerant behavior and can use configured mocks regardless of the command allow-list. Use `--no-dependency-fetch-output-from-state` when a render command must resolve real outputs from encrypted state.
+
+</Aside>
+
+<Aside type="caution">
+OpenTofu/Terraform may change the state schema. Pin the OpenTofu/Terraform version when using this flag because compatible-looking schema changes can affect direct-read results.
+</Aside>
+
+<Aside type="tip">
+Direct output fetching is a performance optimization. For more details on performance optimizations, their tradeoffs, and other performance tips, read the dedicated [Performance documentation](/troubleshooting/performance).
+</Aside>

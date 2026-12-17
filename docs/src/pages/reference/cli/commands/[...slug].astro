@@ -1,0 +1,44 @@
+---
+import Command from '@components/Command.astro';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { getHeadings } from '@lib/commands/headings';
+import { getPublishedCommands } from '@lib/commands/published';
+
+export const prerender = true;
+
+export async function getStaticPaths() {
+	const commands = await getPublishedCommands();
+
+	return Promise.all(commands.map(async (command) => {
+		const headings = await getHeadings(command);
+
+		const data = command.data;
+
+		return {
+			params: {
+				slug: data.path,
+			},
+			props: {
+				name: data.name,
+				path: data.path,
+				description: data.description,
+				experiment: data.experiment,
+				examples: data.examples,
+				headings: headings,
+			},
+		}
+	}));
+}
+
+const { name, path, description, headings } = Astro.props;
+---
+
+<StarlightPage
+	frontmatter={{
+		title: name,
+		description: description,
+	}}
+	headings={headings}
+>
+	<Command path={path} />
+</StarlightPage>

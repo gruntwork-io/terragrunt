@@ -1,118 +1,50 @@
 package cli
 
-import (
-	"strings"
+// HelpFooter is appended to all Terragrunt help output to promote Terragrunt Scale.
+const HelpFooter = `
+See also:
+  Terragrunt Scale: CI/CD and Drift Management for Terragrunt, from Gruntwork.
+  https://terragrunt.com/scale
+`
 
-	"slices"
+// AppHelpTemplate is the main CLI help template.
+const AppHelpTemplate = `Usage: {{ if .App.UsageText }}{{ wrap .App.UsageText 3 }}{{ else }}{{ .App.HelpName }} [global options] <command> [options]{{ end }}{{ $description := .App.Usage }}{{ if .App.Description }}{{ $description = .App.Description }}{{ end }}{{ if $description }}
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
-	"github.com/urfave/cli/v2"
-)
+   {{ wrap $description 3 }}{{ end }}{{ $commands := .App.VisibleCommands }}{{ if $commands }}{{ $cv := offsetCommands $commands 5 }}
+{{ $categories := $commands.GetCategories.Sort }}{{ range $index, $category := $categories }}{{ $categoryCommands := $commands.FilterByCategory $category }}{{ if $index }}
+{{ end }}
+{{ $category.Name }}:{{ range $categoryCommands }}
+   {{ $s := .HelpName }}{{ $s }}{{ $sp := subtract $cv (offset $s 3) }}{{ indent $sp ""}} {{ wrap .Usage $cv }}{{ end }}{{ end }}{{ end }}{{ if .App.VisibleFlags }}
 
-var (
-	// AppVersionTemplate is the text template for the Default version topic.
-	AppVersionTemplate = ""
+Global Options:
+   {{ range $index, $option := .App.VisibleFlags }}{{ if $index }}
+   {{ end }}{{ wrap $option.String 6 }}{{ end }}{{ end }}{{ if not .App.HideVersion }}
 
-	// AppHelpTemplate is the text template for the Default help topic.
-	AppHelpTemplate = ""
+Version: {{ .App.Version }}{{ end }}{{ if len .App.Authors }}
 
-	// CommandHelpTemplate is the text template for the command help topic.
-	CommandHelpTemplate = ""
-)
+Author: {{ range .App.Authors }}{{ . }}{{ end }} {{ end }}
+` + HelpFooter
 
-// ShowAppHelp prints App help.
-func ShowAppHelp(ctx *Context) error {
-	tpl := ctx.App.CustomAppHelpTemplate
-	if tpl == "" {
-		tpl = AppHelpTemplate
-	}
+// CommandHelpTemplate is the command CLI help template.
+const CommandHelpTemplate = `Usage: {{ if .Command.UsageText }}{{ wrap .Command.UsageText 3 }}{{ else }}{{ range $index, $parent := parentCommands . }}{{ $parent.HelpName }} {{ end }}{{ .Command.HelpName }}{{ if .Command.VisibleSubcommands }} <command>{{ end }}{{ if .Command.VisibleFlags }} [options]{{ end }}{{ end }}{{ $description := .Command.Usage }}{{ if .Command.Description }}{{ $description = .Command.Description }}{{ end }}{{ if $description }}
 
-	if tpl == "" {
-		return errors.Errorf("app help template not defined")
-	}
+   {{ wrap $description 3 }}{{ end }}{{ if .Command.Examples }}
 
-	if ctx.App.HelpName == "" {
-		ctx.App.HelpName = ctx.App.Name
-	}
+Examples:
+   {{ $s := join .Command.Examples "\n\n" }}{{ wrap $s 3 }}{{ end }}{{ if .Command.VisibleSubcommands }}
 
-	cli.HelpPrinterCustom(ctx.App.Writer, tpl, ctx, map[string]any{
-		"parentCommands": parentCommands,
-		"offsetCommands": offsetCommands,
-	})
+Commands:{{ $cv := offsetCommands .Command.VisibleSubcommands 5 }}{{ range .Command.VisibleSubcommands }}
+   {{ $s := .HelpName }}{{ $s }}{{ $sp := subtract $cv (offset $s 3) }}{{ indent $sp ""}} {{ wrap .Usage $cv }}{{ end }}{{ end }}{{ if .Command.VisibleFlags }}
 
-	return NewExitError(nil, ExitCodeSuccess)
-}
+Options:
+   {{ range $index, $option := .Command.VisibleFlags.Sort }}{{ if $index }}
+   {{ end }}{{ wrap $option.String 6 }}{{ end }}{{ end }}{{ if .App.VisibleFlags }}
 
-// ShowCommandHelp prints command help for the given `ctx`.
-func ShowCommandHelp(ctx *Context) error {
-	if ctx.Command.CustomHelp != nil {
-		return ctx.Command.CustomHelp(ctx)
-	}
+Global Options:
+   {{ range $index, $option := .App.VisibleFlags }}{{ if $index }}
+   {{ end }}{{ wrap $option.String 6 }}{{ end }}{{ end }}
+` + HelpFooter
 
-	tpl := ctx.Command.CustomHelpTemplate
-	if tpl == "" {
-		tpl = CommandHelpTemplate
-	}
-
-	if tpl == "" {
-		return errors.Errorf("command help template not defined")
-	}
-
-	if ctx.Command.HelpName == "" {
-		ctx.Command.HelpName = ctx.Command.Name
-	}
-
-	cli.HelpPrinterCustom(ctx.App.Writer, tpl, ctx, map[string]any{
-		"parentCommands": parentCommands,
-		"offsetCommands": offsetCommands,
-	})
-
-	return NewExitError(nil, ExitCodeSuccess)
-}
-
-func ShowVersion(ctx *Context) error {
-	tpl := ctx.App.CustomAppVersionTemplate
-	if tpl == "" {
-		tpl = AppVersionTemplate
-	}
-
-	if tpl == "" {
-		return errors.Errorf("app version template not defined")
-	}
-
-	cli.HelpPrinterCustom(ctx.App.Writer, tpl, ctx, nil)
-
-	return NewExitError(nil, ExitCodeSuccess)
-}
-
-func parentCommands(ctx *Context) Commands {
-	var cmds Commands
-
-	for parent := ctx.Parent(); parent != nil; parent = parent.Parent() {
-		if cmd := parent.Command; cmd != nil {
-			if cmd.HelpName == "" {
-				cmd.HelpName = cmd.Name
-			}
-
-			cmds = append(cmds, cmd)
-		}
-	}
-
-	slices.Reverse(cmds)
-
-	return cmds
-}
-
-// offsetCommands tries to find the max width of the names column.
-func offsetCommands(cmds Commands, fixed int) int {
-	var width = 0
-
-	for _, cmd := range cmds {
-		s := strings.Join(cmd.Names(), ", ")
-		if len(s) > width {
-			width = len(s)
-		}
-	}
-
-	return width + fixed
-}
+// AppVersionTemplate is the template for `terragrunt --version` output.
+const AppVersionTemplate = `{{ .App.Name }} version {{ .App.Version }}
+`

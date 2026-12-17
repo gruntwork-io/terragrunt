@@ -1,0 +1,1011 @@
+// Package runner discovers Terragrunt units and runs them as a pool of workers over the
+// dependency graph.
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/gruntwork-io/terragrunt/internal/configbridge"
+	"github.com/gruntwork-io/terragrunt/internal/iacargs"
+	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+
+	"github.com/gruntwork-io/terragrunt/internal/util"
+
+	"github.com/gruntwork-io/terragrunt/internal/component"
+	"github.com/gruntwork-io/terragrunt/internal/engine"
+	"github.com/gruntwork-io/terragrunt/internal/errfmt"
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
+	"github.com/gruntwork-io/terragrunt/internal/os/stdout"
+	"github.com/gruntwork-io/terragrunt/internal/queue"
+	"github.com/gruntwork-io/terragrunt/internal/report"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds"
+	"github.com/gruntwork-io/terragrunt/internal/telemetry"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
+	"github.com/gruntwork-io/terragrunt/internal/view/dag"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/pkg/log/format/placeholders"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// Seen together in a unit's plan stderr, these mean the unit failed because a
+// terraform_remote_state data source had nothing to read yet, which points the
+// user at applying dependencies first.
+const (
+	planRemoteStateErrorPrefix   = "Error running plan:"
+	planRemoteStateErrorResource = ": Resource 'data.terraform_remote_state."
+)
+
+// Runner executes the units of a discovered stack.
+type Runner struct {
+	Stack *component.Stack
+	queue *queue.Queue
+}
+
+// CloneUnitOptions clones the stack's options and logger for a single unit.
+func CloneUnitOptions(
+	stackOpts *options.TerragruntOptions,
+	unit *component.Unit,
+	canonicalConfigPath string,
+	stackDefaultDownloadDir string,
+	l log.Logger,
+) (*options.TerragruntOptions, log.Logger, error) {
+	clonedLogger, clonedOpts, err := stackOpts.CloneWithConfigPath(l, canonicalConfigPath)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// DisplayPath is relative to the discovery context, which keeps log prefixes short.
+	if !stackOpts.LogShowAbsPaths {
+		clonedLogger = clonedLogger.WithField(placeholders.WorkDirKeyName, unit.DisplayPath())
+	}
+
+	// Use a per-unit default download directory when the stack is using its own default
+	// (i.e., no custom download dir was provided). This mirrors unit resolver behaviour
+	// so each unit caches to its own .terragrunt-cache next to the config.
+	if clonedOpts.DownloadDir == "" ||
+		(stackDefaultDownloadDir != "" && clonedOpts.DownloadDir == stackDefaultDownloadDir) {
+		_, unitDefaultDownloadDir := util.DefaultWorkingAndDownloadDirs(canonicalConfigPath)
+
+		clonedOpts.DownloadDir = unitDefaultDownloadDir
+	}
+
+	clonedOpts.OriginalTerragruntConfigPath = canonicalConfigPath
+
+	return clonedOpts, clonedLogger, nil
+}
+
+// BuildUnitOpts creates per-unit opts and logger for a single unit on demand.
+// It computes the canonical config path, clones options, applies source overrides,
+// and transfers discovery context command/args.
+func BuildUnitOpts(
+	l log.Logger,
+	stackOpts *options.TerragruntOptions,
+	unit *component.Unit,
+) (*options.TerragruntOptions, log.Logger, error) {
+	var stackDefaultDownloadDir string
+	if stackOpts != nil {
+		_, stackDefaultDownloadDir = util.DefaultWorkingAndDownloadDirs(
+			stackOpts.TerragruntConfigPath,
+		)
+	}
+
+	configPath := unit.Path()
+	if !strings.HasSuffix(configPath, ".hcl") && !strings.HasSuffix(configPath, ".json") {
+		fileName := config.DefaultTerragruntConfigPath
+		if unit.ConfigFile() != "" {
+			fileName = unit.ConfigFile()
+		}
+
+		configPath = filepath.Join(unit.Path(), fileName)
+	}
+
+	unitOpts, unitLogger, err := CloneUnitOptions(
+		stackOpts,
+		unit,
+		configPath,
+		stackDefaultDownloadDir,
+		l,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if stackOpts != nil && stackOpts.Source != "" {
+		unitConfig := unit.Config()
+		if unitConfig != nil {
+			unitSource, sourceErr := config.GetTerragruntSourceForModule(
+				stackOpts.Source,
+				configPath,
+				unitConfig,
+			)
+			if sourceErr != nil {
+				return nil, nil, fmt.Errorf(
+					"failed to compute source for unit %s: %w",
+					unit.DisplayPath(),
+					sourceErr,
+				)
+			}
+
+			if unitSource != "" {
+				unitOpts.Source = unitSource
+			}
+		}
+	}
+
+	if discoveryCtx := unit.DiscoveryContext(); discoveryCtx != nil {
+		if discoveryCtx.Cmd != "" {
+			unitOpts.TofuCommand = discoveryCtx.Cmd
+		}
+
+		if len(discoveryCtx.Args) > 0 {
+			terraformCliArgs := make([]string, 0, 1+len(discoveryCtx.Args))
+			if discoveryCtx.Cmd != "" {
+				terraformCliArgs = append(terraformCliArgs, discoveryCtx.Cmd)
+			}
+
+			terraformCliArgs = append(terraformCliArgs, discoveryCtx.Args...)
+			unitOpts.TerraformCliArgs = iacargs.New(terraformCliArgs...)
+		}
+	}
+
+	return unitOpts, unitLogger, nil
+}
+
+// syncUnitCliArgs applies CLI argument synchronization for a single unit.
+// It merges/clones flags from stackOpts and computes and appends the plan file if needed.
+func syncUnitCliArgs(
+	l log.Logger,
+	stackOpts *options.TerragruntOptions,
+	unitOpts *options.TerragruntOptions,
+	unit *component.Unit,
+) {
+	discoveryCtx := unit.DiscoveryContext()
+	if discoveryCtx != nil && len(discoveryCtx.Args) > 0 {
+		// Merge stack-level flags that aren't already present
+		unitOpts.TerraformCliArgs.MergeFlags(stackOpts.TerraformCliArgs)
+	} else {
+		unitOpts.TerraformCliArgs = stackOpts.TerraformCliArgs.Clone()
+	}
+
+	planFile := unit.PlanFile(
+		stackOpts.RootWorkingDir,
+		stackOpts.OutputFolder,
+		unitOpts.JSONOutputFolder,
+		unitOpts.TofuCommand,
+	)
+
+	if planFile != "" {
+		l.Debugf("Using output file %s for unit %s", planFile, unitOpts.TerragruntConfigPath)
+
+		if unitOpts.TerraformCliArgs.HasPlanFile() {
+			return
+		}
+
+		if unitOpts.TofuCommand == tf.CommandNamePlan {
+			unitOpts.TerraformCliArgs.AppendFlag("-out=" + planFile)
+
+			return
+		}
+
+		unitOpts.TerraformCliArgs.AppendArgument(planFile)
+	}
+}
+
+// usesLocalState reports whether cfg keeps its state locally: it has no remote_state, or its
+// remote_state names the local backend.
+func usesLocalState(cfg *config.TerragruntConfig) bool {
+	return cfg.RemoteState == nil ||
+		(cfg.RemoteState.Config != nil && cfg.RemoteState.BackendName == "local")
+}
+
+// warnLocalStateWithGitRef warns that a unit a Git-based filter expression selected keeps its
+// state locally, so dependency outputs may come back empty.
+func warnLocalStateWithGitRef(l log.Logger) {
+	l.Warnf(
+		"One or more units discovered using Git-based filter expressions (e.g. [HEAD~1...HEAD]) " +
+			"do not have a remote_state configuration. This may result in unexpected outcomes, " +
+			"such as outputs for dependencies returning empty. It is strongly recommended to use " +
+			"remote state when working with Git-based filter expressions.",
+	)
+}
+
+// NewFromComponents assembles a [Runner] from components discovery already produced.
+// Callers that still need discovery should use [New] instead.
+func NewFromComponents(
+	ctx context.Context,
+	l log.Logger,
+	opts *options.TerragruntOptions,
+	discovered component.Components,
+) (*Runner, error) {
+	units := make([]*component.Unit, 0, len(discovered))
+	for _, c := range discovered {
+		// Stack components (terragrunt.stack.hcl files) drive stack generation, not execution.
+		unit, ok := c.(*component.Unit)
+		if !ok {
+			continue
+		}
+
+		// Discovery parses every unit it returns, so a unit without a config is a bug.
+		if unit.Config() == nil {
+			return nil, NewUnitNotParsedError(unit.Path())
+		}
+
+		units = append(units, unit)
+	}
+
+	if len(units) == 0 {
+		l.Warnf("No units discovered. Creating an empty runner.")
+	}
+
+	// Initialize stack; queue will be constructed after resolving units so we can filter excludes first.
+	stack := component.NewStack(opts.WorkingDir)
+
+	rnr := &Runner{
+		Stack: stack,
+	}
+
+	rnr.Stack.Units = units
+
+	if opts.TerraformCliArgs.IsDestroyCommand(opts.TofuCommand) {
+		applyPreventDestroyExclusions(l, units)
+	}
+
+	if opts.TofuCommand == tf.CommandNamePlan || opts.TofuCommand == tf.CommandNameApply {
+		applyFilterAllowDestroyExclusions(l, opts, units)
+	}
+
+	// Excluded units are dropped here so they are neither listed nor scheduled.
+	filtered := filterUnitsToComponents(units)
+
+	q, queueErr := queue.NewQueue(filtered)
+	if queueErr != nil {
+		return nil, queueErr
+	}
+
+	rnr.queue = q
+
+	return rnr, nil
+}
+
+// filterUnitsToComponents converts resolved units to Components.
+// Excluded units that are assumed already applied are kept in the queue
+// so their dependents can run (they will be immediately marked as succeeded).
+// Only truly excluded units are filtered out.
+func filterUnitsToComponents(units []*component.Unit) component.Components {
+	result := make(component.Components, 0, len(units))
+	for _, u := range units {
+		if u.Excluded() {
+			continue
+		}
+
+		result = append(result, u)
+	}
+
+	return result
+}
+
+// UnitsWithDependents returns the set of unit paths that at least one other unit in q
+// depends on. Run uses it to decide which units may have their engine shut down early.
+func UnitsWithDependents(q *queue.Queue) map[string]bool {
+	withDependents := make(map[string]bool)
+	if q == nil {
+		return withDependents
+	}
+
+	for _, entry := range q.Entries {
+		for _, dep := range entry.Component.Dependencies() {
+			withDependents[dep.Path()] = true
+		}
+	}
+
+	return withDependents
+}
+
+// Run executes the stack according to TerragruntOptions and returns the first
+// error (or a joined error) once execution is finished.
+func (rnr *Runner) Run(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	stackOpts *options.TerragruntOptions,
+	r *report.Report,
+) error {
+	terraformCmd := stackOpts.TofuCommand
+
+	if stackOpts.OutputFolder != "" {
+		const ownerReadWriteExecutePerms = 0o700
+
+		for _, u := range rnr.Stack.Units {
+			planFile := u.OutputFile(stackOpts.RootWorkingDir, stackOpts.OutputFolder)
+			if err := v.FS.MkdirAll(filepath.Dir(planFile), ownerReadWriteExecutePerms); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Per-unit opts are cloned from stackOpts below, so these must be set first.
+	if slices.Contains(config.TerraformCommandsNeedInput, terraformCmd) {
+		stackOpts.TerraformCliArgs.InsertFlag(0, "-input=false")
+	}
+
+	needsCliSync := false
+	isPlan := false
+
+	switch terraformCmd {
+	case tf.CommandNameApply, tf.CommandNameDestroy:
+		if stackOpts.RunAllAutoApprove {
+			stackOpts.TerraformCliArgs.InsertFlag(0, "-auto-approve")
+		}
+
+		needsCliSync = true
+	case tf.CommandNameShow:
+		needsCliSync = true
+	case tf.CommandNamePlan:
+		isPlan = true
+		needsCliSync = true
+	}
+
+	if slices.Contains(config.TerraformCommandsNeedInput, terraformCmd) {
+		needsCliSync = true
+	}
+
+	var planErrorScanners map[string]*SubstringScanner
+	if isPlan {
+		planErrorScanners = make(map[string]*SubstringScanner, len(rnr.Stack.Units))
+		for _, u := range rnr.Stack.Units {
+			planErrorScanners[u.Path()] = NewSubstringScanner(
+				planRemoteStateErrorPrefix,
+				planRemoteStateErrorResource,
+			)
+		}
+
+		defer rnr.summarizePlanAllErrors(l, planErrorScanners)
+	}
+
+	// Emit report entries for excluded units that haven't been reported yet.
+	// Units excluded by CLI flags or exclude blocks are already reported during unit resolution,
+	// but we still need to report units excluded by other mechanisms (e.g., external dependencies).
+	if r != nil {
+		for _, u := range rnr.Stack.Units {
+			if u.Excluded() {
+				unitPath := u.Path()
+
+				// Pass the discovery context fields for worktree scenarios
+				var ensureOpts []report.EndOption
+
+				if discoveryCtx := u.DiscoveryContext(); discoveryCtx != nil {
+					ensureOpts = append(
+						ensureOpts,
+						report.WithDiscoveryWorkingDir(discoveryCtx.WorkingDir),
+						report.WithRef(discoveryCtx.Ref),
+						report.WithCmd(discoveryCtx.Cmd),
+						report.WithArgs(discoveryCtx.Args),
+					)
+				}
+
+				run, err := r.EnsureRun(l, unitPath, ensureOpts...)
+				if err != nil {
+					l.Errorf("Error ensuring run for unit %s: %v", unitPath, err)
+					continue
+				}
+
+				// Units excluded by --queue-exclude-dir or exclude blocks are already
+				// reported during unit resolution, with the correct reason.
+				if run.Result == "" {
+					// External dependencies that are assumed already applied are excluded with --queue-exclude-external
+					reason := report.ReasonExcludeBlock
+
+					if err := r.EndRun(
+						l,
+						run.Path,
+						report.WithResult(report.ResultExcluded),
+						report.WithReason(reason),
+					); err != nil {
+						l.Errorf("Error ending run for unit %s: %v", unitPath, err)
+					}
+				}
+			}
+		}
+	}
+
+	if stackOpts.CASOffline && !stackOpts.NoCAS {
+		if err := rnr.checkOfflineSources(ctx, l, v, s, stackOpts); err != nil {
+			return err
+		}
+	}
+
+	withDependents := UnitsWithDependents(rnr.queue)
+
+	var localStateWarning sync.Once
+
+	task := func(ctx context.Context, u *component.Unit) error {
+		unitOpts, unitLogger, err := BuildUnitOpts(l, stackOpts, u)
+		if err != nil {
+			return fmt.Errorf("failed to build opts for unit %s: %w", u.Path(), err)
+		}
+
+		if needsCliSync {
+			syncUnitCliArgs(l, stackOpts, unitOpts, u)
+		}
+
+		var unitErrWriterWrap io.Writer
+
+		if isPlan {
+			if scanner := planErrorScanners[u.Path()]; scanner != nil {
+				unitErrWriterWrap = io.MultiWriter(scanner, v.Writers.ErrWriter)
+			}
+		}
+
+		unitPath := u.Path()
+		unitName := filepath.Base(unitPath)
+
+		return telemetry.TelemeterFromContext(ctx).
+			Collect(ctx, unitLogger, "runner_pool_task", map[string]any{
+				"unit_path":              unitPath,
+				"unit_name":              unitName,
+				"tofu_command":           unitOpts.TofuCommand,
+				"tofu_cli_args":          unitOpts.TerraformCliArgs.Slice(),
+				"working_dir":            unitOpts.WorkingDir,
+				"terragrunt_config_path": unitOpts.TerragruntConfigPath,
+			}, func(childCtx context.Context, unitLogger log.Logger) error {
+				l.Debugf(
+					"Runner Pool Task: starting unit=%s command=%s",
+					unitPath,
+					unitOpts.TofuCommand,
+				)
+
+				// Wrap the writer to buffer unit-scoped output. Build a per-unit
+				// venv so the wrapped writers flow through tf and shell calls.
+				unitOut := unitOutput(v.FS, v.Writers.Writer, unitPath)
+				defer func() {
+					if closeErr := unitOut.Close(); closeErr != nil {
+						unitLogger.Errorf("Error closing the output of unit %s: %v", unitPath, closeErr)
+					}
+				}()
+
+				unitWriter := NewUnitWriter(unitOut)
+
+				// Per-unit mutations (e.g. SetTerragruntInputsAsEnvVars writing
+				// TF_VAR_* in run.go) must not leak across concurrent units.
+				unitV := v.WithEnvCloned().WithWriter(unitWriter)
+
+				if unitErrWriterWrap != nil {
+					unitV = unitV.WithErrWriter(unitErrWriterWrap)
+				}
+
+				unitRunner := NewUnitRunner(u)
+
+				// Get credentials BEFORE config parsing: sops_decrypt_file() and
+				// get_aws_account_id() in locals need auth-provider credentials
+				// available in v.Env during HCL evaluation.
+				// See https://github.com/gruntwork-io/terragrunt/issues/5515
+				//
+				// The obtain_creds span is emitted by externalcmd.Provider.GetCredentials
+				// only when an auth provider is configured, so no conditional is needed here.
+				credsGetter, err := creds.ObtainCredsForParsing(
+					childCtx,
+					unitLogger,
+					unitV,
+					unitOpts.AuthProviderCmd,
+					configbridge.ShellRunOptsFromOpts(v.Exec, v.Env, unitOpts),
+				)
+				if err != nil {
+					logTaskOutcome(childCtx, l, unitPath, unitOpts.TofuCommand, err)
+
+					return err
+				}
+
+				var cfg *config.TerragruntConfig
+
+				err = telemetry.TelemeterFromContext(childCtx).
+					Collect(childCtx, unitLogger, "unit_read_config", map[string]any{
+						"unit_path":              unitPath,
+						"unit_name":              unitName,
+						"terragrunt_config_path": unitOpts.TerragruntConfigPath,
+					}, func(readCtx context.Context, unitLogger log.Logger) error {
+						pctx := configbridge.NewParsingContext(unitOpts)
+
+						var readErr error
+
+						cfg, readErr = s.ReadTerragruntConfig(
+							readCtx,
+							unitLogger,
+							unitV,
+							pctx,
+						)
+						if readErr != nil {
+							return readErr
+						}
+
+						return tips.GiveOutputsBlockTips(readCtx, unitLogger, unitV, s, pctx, cfg, unitOpts.Tips)
+					})
+				if err != nil {
+					logTaskOutcome(childCtx, l, unitPath, unitOpts.TofuCommand, err)
+
+					return err
+				}
+
+				unitOpts.SetTFPathFromConfig(cfg.TerraformBinary)
+
+				engineConfig, err := cfg.EngineOptions()
+				if err != nil {
+					logTaskOutcome(childCtx, l, unitPath, unitOpts.TofuCommand, err)
+
+					return err
+				}
+
+				unitOpts.EngineConfig = engineConfig
+
+				_, probe, err := configbridge.ProbeTF(childCtx, unitLogger, unitV, unitOpts)
+				if err != nil {
+					logTaskOutcome(childCtx, l, unitPath, unitOpts.TofuCommand, err)
+
+					return err
+				}
+
+				discoveryCtx := u.DiscoveryContext()
+				if discoveryCtx != nil && discoveryCtx.Ref != "" && usesLocalState(cfg) {
+					localStateWarning.Do(func() { warnLocalStateWithGitRef(l) })
+				}
+
+				runCfg := cfg.ToRunConfig(unitLogger, unitV.FS)
+
+				err = telemetry.TelemeterFromContext(childCtx).
+					Collect(childCtx, unitLogger, "unit_run", map[string]any{
+						"unit_path":    unitPath,
+						"unit_name":    unitName,
+						"tofu_command": unitOpts.TofuCommand,
+					}, func(runCtx context.Context, unitLogger log.Logger) error {
+						unlockOutputs := config.LockDependencyOutputs(runCtx, unitOpts.TerragruntConfigPath)
+						defer unlockOutputs()
+
+						return unitRunner.Run(
+							runCtx,
+							unitLogger,
+							unitV,
+							unitOpts,
+							probe.Type,
+							r,
+							runCfg,
+							credsGetter,
+						)
+					})
+
+				// This unit's terraform commands are all done, so release its engine now
+				// instead of holding it until the batch Shutdown. Skip units that another
+				// in-run unit depends on: that dependent re-reads this unit's outputs through
+				// engine.Run after this task ends, which would just re-spawn the engine we
+				// tore down.
+				if !withDependents[unitPath] {
+					noEngine := unitOpts.EngineOptions != nil && unitOpts.EngineOptions.NoEngine
+					if sErr := engine.ShutdownUnit(
+						childCtx, unitLogger, unitOpts.Experiments, noEngine,
+						unitOpts.WorkingDir,
+					); sErr != nil {
+						unitLogger.Errorf(
+							"Error shutting down engine for unit %s: %v",
+							unitPath,
+							sErr,
+						)
+					}
+				}
+
+				if flushErr := unitWriter.Flush(); flushErr != nil && err == nil {
+					err = flushErr
+				}
+
+				logTaskOutcome(childCtx, l, unitPath, unitOpts.TofuCommand, err)
+
+				return err
+			})
+	}
+
+	rnr.queue.FailFast = stackOpts.FailFast
+	rnr.queue.IgnoreDependencyOrder = stackOpts.IgnoreDependencyOrder
+	// Allow continuing the queue when dependencies fail if requested via CLI
+	rnr.queue.IgnoreDependencyErrors = stackOpts.IgnoreDependencyErrors
+	controller := NewController(
+		rnr.queue,
+		rnr.Stack.Units,
+		WithRunner(task),
+		WithMaxConcurrency(stackOpts.Parallelism),
+	)
+
+	err := controller.Run(ctx, l)
+
+	// Emit report entries for early exit and failed units after controller completes
+	if r != nil {
+		for _, entry := range rnr.queue.Entries {
+			if entry.Status == queue.StatusEarlyExit || entry.Status == queue.StatusFailed {
+				unit := rnr.Stack.FindUnitByPath(entry.Component.Path())
+				if unit == nil {
+					l.Warnf("Could not find unit for entry: %s", entry.Component.Path())
+					continue
+				}
+
+				unitPath := unit.Path()
+
+				// Pass the discovery context fields for worktree scenarios
+				var ensureOpts []report.EndOption
+
+				if discoveryCtx := unit.DiscoveryContext(); discoveryCtx != nil {
+					ensureOpts = append(
+						ensureOpts,
+						report.WithDiscoveryWorkingDir(discoveryCtx.WorkingDir),
+						report.WithRef(discoveryCtx.Ref),
+						report.WithCmd(discoveryCtx.Cmd),
+						report.WithArgs(discoveryCtx.Args),
+					)
+				}
+
+				run, reportErr := r.EnsureRun(l, unitPath, ensureOpts...)
+				if reportErr != nil {
+					l.Errorf("Error ensuring run for unit %s: %v", unitPath, reportErr)
+					continue
+				}
+
+				// Find the immediate failed or early-exited ancestor to set as cause
+				// If a dependency failed, use it; otherwise if a dependency exited early, use it
+				var failedAncestor string
+
+				for _, dep := range entry.Dependencies() {
+					if dep.Status == queue.StatusFailed {
+						failedAncestor = filepath.Base(dep.Component.Path())
+						break
+					}
+
+					if dep.Status == queue.StatusEarlyExit && failedAncestor == "" {
+						failedAncestor = filepath.Base(dep.Component.Path())
+					}
+				}
+
+				switch entry.Status {
+				case queue.StatusEarlyExit:
+					endOpts := []report.EndOption{
+						report.WithResult(report.ResultEarlyExit),
+						report.WithReason(report.ReasonAncestorError),
+					}
+					if failedAncestor != "" {
+						endOpts = append(endOpts, report.WithCauseAncestorExit(failedAncestor))
+					}
+
+					if endErr := r.EndRun(l, run.Path, endOpts...); endErr != nil {
+						l.Errorf("Error ending run for early exit unit %s: %v", unitPath, endErr)
+					}
+				case queue.StatusFailed:
+					// For failed units, check if they failed due to dependency errors
+					// If so, mark them as early exit; otherwise mark as failed
+					endOpts := []report.EndOption{
+						report.WithResult(report.ResultFailed),
+						report.WithReason(report.ReasonRunError),
+					}
+					if failedAncestor != "" {
+						// If a dependency failed, treat this as early exit due to ancestor error
+						endOpts = []report.EndOption{
+							report.WithResult(report.ResultEarlyExit),
+							report.WithReason(report.ReasonAncestorError),
+							report.WithCauseAncestorExit(failedAncestor),
+						}
+					} else if run.Cause == nil {
+						// Units that fail before OpenTofu/Terraform runs (config parsing,
+						// dependency output resolution) never reach the unit runner's EndRun,
+						// which is where the cause is normally recorded. Recover the error
+						// the controller captured for this unit so the report carries the
+						// failure text instead of an empty cause.
+						if unitErr := controller.UnitErr(entry.Component.Path()); unitErr != nil {
+							endOpts = append(endOpts, report.WithCauseRunError(errfmt.Format(unitErr)))
+						}
+					}
+
+					if endErr := r.EndRun(l, run.Path, endOpts...); endErr != nil {
+						l.Errorf("Error ending run for failed unit %s: %v", unitPath, endErr)
+					}
+				case queue.StatusPending, queue.StatusBlocked,
+					queue.StatusReady, queue.StatusRunning, queue.StatusSucceeded:
+				}
+			}
+		}
+	}
+
+	return err
+}
+
+// LogUnitDeployOrder logs the order of units to be processed as a DAG tree
+// showing dependency relationships between units.
+func (rnr *Runner) LogUnitDeployOrder(
+	l log.Logger,
+	v *venv.Venv,
+	isDestroy bool,
+	showAbsPaths bool,
+	experiments experiment.Experiments,
+) error {
+	return rnr.logUnitDeployOrderDAG(l, v, isDestroy, showAbsPaths)
+}
+
+// logUnitDeployOrderDAG renders the queue as a DAG tree showing dependency relationships.
+// Independent units (siblings in the tree) may run concurrently.
+func (rnr *Runner) logUnitDeployOrderDAG(l log.Logger, v *venv.Venv, isDestroy bool, showAbsPaths bool) error {
+	components := rnr.queueComponents()
+	listed := rnr.buildListedComponents(components, isDestroy, showAbsPaths)
+
+	s := dag.NewTreeStyler(stdout.ShouldColor(l, v))
+	t := dag.GenerateDAGTree(listed, s)
+	t = s.Style(t)
+
+	header := deployOrderHeader(isDestroy)
+
+	l.Info(header + t.String())
+
+	return nil
+}
+
+// queueComponents extracts the components from the runner's queue entries.
+func (rnr *Runner) queueComponents() []component.Component {
+	components := make([]component.Component, 0, len(rnr.queue.Entries))
+	for _, entry := range rnr.queue.Entries {
+		components = append(components, entry.Component)
+	}
+
+	return components
+}
+
+// buildListedComponents converts queue components into the format needed for tree rendering.
+// For destroy commands, the graph is inverted so units without dependents become roots.
+// For apply/plan commands, units without dependencies are roots.
+func (rnr *Runner) buildListedComponents(
+	components []component.Component,
+	isDestroy bool,
+	showAbsPaths bool,
+) dag.ListedComponents {
+	useDisplayPath := !showAbsPaths
+
+	if isDestroy {
+		return dag.FromComponentsReversed(components, useDisplayPath)
+	}
+
+	return dag.FromComponents(components, useDisplayPath)
+}
+
+func deployOrderHeader(isDestroy bool) string {
+	if isDestroy {
+		return "The following units will be run, starting with dependents and then their dependencies:\n"
+	}
+
+	return "The following units will be run, starting with dependencies and then their dependents:\n"
+}
+
+// JSONUnitDeployOrder returns the order of units to be processed for a given Terraform command in JSON format.
+func (rnr *Runner) JSONUnitDeployOrder(isDestroy bool, showAbsPaths bool) (string, error) {
+	entries := slices.Clone(rnr.queue.Entries)
+	if isDestroy {
+		slices.Reverse(entries)
+	}
+
+	orderedUnits := make([]string, 0, len(entries))
+	for _, unit := range entries {
+		unitPath := unit.Component.DisplayPath()
+		if showAbsPaths {
+			unitPath = unit.Component.Path()
+		}
+
+		orderedUnits = append(orderedUnits, unitPath)
+	}
+
+	j, err := json.MarshalIndent(orderedUnits, "", "  ")
+	if err != nil {
+		return "", err
+	}
+
+	return string(j), nil
+}
+
+// ListStackDependentUnits maps the path of every component that a unit in the stack depends on, directly or
+// transitively, to the paths of the units that depend on it. Excluded units count as dependents, and the walk
+// continues through components that discovery did not return.
+func (rnr *Runner) ListStackDependentUnits() map[string][]string {
+	dependentUnits := make(map[string][]string)
+
+	for _, unit := range rnr.Stack.Units {
+		for _, dep := range reachableDependencies(unit) {
+			dependentUnits[dep] = append(dependentUnits[dep], unit.Path())
+		}
+	}
+
+	return dependentUnits
+}
+
+// summarizePlanAllErrors summarizes all errors encountered during the plan phase across all units in the stack.
+func (rnr *Runner) summarizePlanAllErrors(l log.Logger, errorScanners map[string]*SubstringScanner) {
+	for _, unit := range rnr.Stack.Units {
+		scanner := errorScanners[unit.Path()]
+		if scanner == nil || !scanner.FoundAll() {
+			continue
+		}
+
+		var dependenciesMsg string
+
+		if deps := unit.Dependencies(); len(deps) > 0 {
+			depPaths := make([]string, 0, len(deps))
+			for _, dep := range deps {
+				depPaths = append(depPaths, dep.Path())
+			}
+
+			dependenciesMsg = fmt.Sprintf(" contains dependencies to %v and", depPaths)
+		}
+
+		l.Infof("%v%v refers to remote State "+
+			"you may have to apply your changes in the dependencies before running terragrunt run --all plan.\n",
+			unit.Path(),
+			dependenciesMsg,
+		)
+	}
+}
+
+// GetStack returns the stack associated with the runner.
+func (rnr *Runner) GetStack() *component.Stack {
+	return rnr.Stack
+}
+
+// applyPreventDestroyExclusions excludes units with prevent_destroy=true and their dependencies
+// from being destroyed. This prevents accidental destruction of protected infrastructure.
+func applyPreventDestroyExclusions(l log.Logger, units []*component.Unit) {
+	// First pass: identify units with prevent_destroy=true
+	protectedUnits := make(map[string]bool)
+
+	for _, unit := range units {
+		cfg := unit.Config()
+		if cfg != nil && cfg.PreventDestroy != nil && *cfg.PreventDestroy {
+			protectedUnits[unit.Path()] = true
+			unit.SetExcluded(true)
+
+			l.Debugf("Unit %s is protected by prevent_destroy flag", unit.Path())
+		}
+	}
+
+	if len(protectedUnits) == 0 {
+		return
+	}
+
+	// Second pass: a protected unit's dependencies must survive too, or destroying
+	// them would break it.
+	dependencyPaths := make(map[string]bool)
+
+	for _, unit := range units {
+		if protectedUnits[unit.Path()] {
+			collectDependencies(unit, dependencyPaths)
+		}
+	}
+
+	// Third pass: mark dependencies as excluded
+	for _, unit := range units {
+		if dependencyPaths[unit.Path()] && !protectedUnits[unit.Path()] {
+			unit.SetExcluded(true)
+
+			l.Debugf(
+				"Unit %s is excluded because it's a dependency of a protected unit",
+				unit.Path(),
+			)
+		}
+	}
+}
+
+// MaxDependencyTraversalDepth bounds the depth of dependency traversal to prevent excessive recursion.
+const MaxDependencyTraversalDepth = 256
+
+// applyFilterAllowDestroyExclusions excludes units with destroy runs from Git-based filters
+// when the --filter-allow-destroy flag is not set. This prevents accidental destruction
+// of infrastructure when using Git-based filters.
+func applyFilterAllowDestroyExclusions(
+	l log.Logger,
+	opts *options.TerragruntOptions,
+	units []*component.Unit,
+) {
+	if opts.FilterAllowDestroy {
+		return
+	}
+
+	for _, unit := range units {
+		discoveryCtx := unit.DiscoveryContext()
+		if discoveryCtx == nil {
+			continue
+		}
+
+		if discoveryCtx.RemovedInRef() {
+			unit.SetExcluded(true)
+
+			l.Warnf(
+				"The `%s` unit was removed in the `%s` Git reference, but the `--filter-allow-destroy` flag "+
+					"was not used. The unit will be excluded during applies unless --filter-allow-destroy is used.",
+				unit.DisplayPath(),
+				discoveryCtx.Ref,
+			)
+		}
+	}
+}
+
+// collectDependencies collects dependency paths for a unit with a bounded recursion depth.
+func collectDependencies(unit *component.Unit, paths map[string]bool) {
+	collectDependenciesBounded(unit, paths, 0)
+}
+
+// collectDependenciesBounded recursively collects all dependency paths for a unit up to MaxDependencyTraversalDepth.
+func collectDependenciesBounded(unit *component.Unit, paths map[string]bool, depth int) {
+	if depth >= MaxDependencyTraversalDepth {
+		return
+	}
+
+	for _, dep := range unit.Dependencies() {
+		depUnit, ok := dep.(*component.Unit)
+		if !ok {
+			continue
+		}
+
+		if !paths[depUnit.Path()] {
+			paths[depUnit.Path()] = true
+			collectDependenciesBounded(depUnit, paths, depth+1)
+		}
+	}
+}
+
+// reachableDependencies returns the paths of the components unit depends on, directly or transitively, nearest
+// first. It never returns unit's own path.
+func reachableDependencies(unit *component.Unit) []string {
+	seen := map[string]struct{}{unit.Path(): {}}
+	reached := slices.Clone(unit.Dependencies())
+	paths := make([]string, 0, len(reached))
+
+	for i := 0; i < len(reached); i++ {
+		c := reached[i]
+
+		if _, ok := seen[c.Path()]; ok {
+			continue
+		}
+
+		seen[c.Path()] = struct{}{}
+		paths = append(paths, c.Path())
+		reached = append(reached, c.Dependencies()...)
+	}
+
+	return paths
+}
+
+// logTaskOutcome stamps the task outcome on the active span and emits a debug log,
+// so the runner_pool_task span carries succeeded/failed status without callers
+// needing to call SpanFromContext directly.
+func logTaskOutcome(ctx context.Context, l log.Logger, unitPath, command string, err error) {
+	outcome := "succeeded"
+	if err != nil {
+		outcome = "failed"
+	}
+
+	if span := trace.SpanFromContext(ctx); span.IsRecording() {
+		span.SetAttributes(attribute.String("outcome", outcome))
+	}
+
+	if err != nil {
+		l.Debugf(
+			"Runner Pool Task: finished unit=%s command=%s outcome=%s err=%v",
+			unitPath,
+			command,
+			outcome,
+			err,
+		)
+
+		return
+	}
+
+	l.Debugf("Runner Pool Task: finished unit=%s command=%s outcome=%s", unitPath, command, outcome)
+}

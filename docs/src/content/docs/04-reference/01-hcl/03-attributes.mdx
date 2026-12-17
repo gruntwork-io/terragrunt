@@ -1,0 +1,20 @@
+---
+title: Attributes
+description: Learn about terragrunt hcl attributes
+slug: reference/hcl/attributes
+sidebar:
+  order: 3
+---
+
+import HclAnchorRedirects from '@components/HclAnchorRedirects.astro';
+import HclItemCards from '@components/HclItemCards.astro';
+
+<HclAnchorRedirects kind="attributes" />
+
+Terragrunt HCL configuration uses [attributes](https://github.com/hashicorp/hcl/blob/main/hclsyntax/spec.md#attribute-definitions) when there are values that need to be defined for Terragrunt as a whole.
+
+Think of attributes as the values used for Terragrunt configuration, such as the inputs to pass an orchestrated OpenTofu/Terraform binary, or the download directory to use.
+
+## Unit attributes
+
+<HclItemCards kind="attributes" config="unit" />

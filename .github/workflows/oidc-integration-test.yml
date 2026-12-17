@@ -1,0 +1,126 @@
+# These tests require different top-level permissions
+# than the other integration tests, so we're keeping them
+# in a separate workflow.
+
+name: OIDC Integration Tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    permissions:
+      id-token: write
+      contents: read
+      checks: write
+    name: Test OIDC (${{ matrix.integration.name }})
+    runs-on: ${{ matrix.integration.os }}-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        integration:
+          - name: GHA AWS
+            os: ubuntu
+            target: ./...
+            tags: awsoidc
+            run: '^TestAWS'
+            # We leave the key and secret on so that cleanup steps can use them.
+            secrets: [AWS_TEST_OIDC_ROLE_ARN, AWS_TEST_OIDC_CHAIN_SOURCE_ROLE_ARN, AWS_TEST_OIDC_CHAIN_TARGET_ROLE_ARN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+            setup_scripts:
+              - .github/scripts/setup/tofu-switch.sh
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: "Save space on node"
+        if: runner.os != 'Windows'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          sudo docker builder prune -a
+          df -h
+
+      # install dependencies for the integration tests
+      - name: Use mise to install dependencies
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        with:
+          version: 2026.11.0
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate Secrets Environment
+        run: ./.github/scripts/setup/generate-secrets.sh
+        env:
+          NAME: ${{ matrix.integration.name }}
+          ENV_FILE: ${{ github.workspace }}/.env.secrets
+          SECRETS: ${{ join(matrix.integration.secrets, ' ') }}
+          GHA_DEPLOY_KEY: ${{ secrets.GHA_DEPLOY_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_TEST_OIDC_ROLE_ARN: ${{ secrets.AWS_TEST_OIDC_ROLE_ARN }}
+          AWS_TEST_OIDC_CHAIN_SOURCE_ROLE_ARN: ${{ secrets.AWS_TEST_OIDC_CHAIN_SOURCE_ROLE_ARN }}
+          AWS_TEST_OIDC_CHAIN_TARGET_ROLE_ARN: ${{ secrets.AWS_TEST_OIDC_CHAIN_TARGET_ROLE_ARN }}
+          GCLOUD_SERVICE_KEY: ${{ secrets.GCLOUD_SERVICE_KEY }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_COMPUTE_ZONE: ${{ secrets.GOOGLE_COMPUTE_ZONE }}
+          GOOGLE_IDENTITY_EMAIL: ${{ secrets.GOOGLE_IDENTITY_EMAIL }}
+          GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
+          GCLOUD_SERVICE_KEY_IMPERSONATOR: ${{ secrets.GCLOUD_SERVICE_KEY_IMPERSONATOR }}
+          AWS_TEST_S3_ASSUME_ROLE: ${{ secrets.AWS_TEST_S3_ASSUME_ROLE }}
+        shell: bash
+
+      - name: Setup
+        if: runner.os != 'Windows'
+        run: ./.github/scripts/setup/run-setup-scripts.sh
+        shell: bash
+        env:
+          ENV_FILE: ${{ github.workspace }}/.env.secrets
+          SETUP_SCRIPTS: ${{ join(matrix.integration.setup_scripts, ' ') }}
+
+      - name: Windows Setup
+        if: runner.os == 'Windows'
+        run: pwsh -File ./.github/scripts/setup/windows-setup.ps1
+        shell: pwsh
+        env:
+          ENV_FILE: ${{ github.workspace }}/.env.secrets
+          SETUP_SCRIPTS: ${{ join(matrix.integration.setup_scripts, ' ') }}
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          gocache-name: test
+
+      - name: Run Tests
+        run: ./.github/scripts/ci/run-integration-tests.sh
+        shell: bash
+        env:
+          GITHUB_OAUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ matrix.integration.target }}
+          TAGS: ${{ matrix.integration.tags }}
+          RUN: ${{ matrix.integration.run }}
+
+      - name: Upload Report (${{ matrix.integration.name }})
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-report-${{ matrix.integration.name }}
+          path: |
+            result.xml
+            test-events.ndjson
+            rerun-report.txt
+
+      - name: Display Test Results (${{ matrix.integration.name }})
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
+        if: always()
+        with:
+          report_paths: result.xml
+          detailed_summary: 'true'
+          include_time_in_summary: 'true'
+          group_suite: 'true'
+          check_retries: 'true'
+          flaky_summary: 'true'

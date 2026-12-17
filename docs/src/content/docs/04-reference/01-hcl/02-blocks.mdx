@@ -1,0 +1,34 @@
+---
+title: Blocks
+description: Learn about Terragrunt HCL configuration blocks
+slug: reference/hcl/blocks
+sidebar:
+  order: 2
+---
+
+import AnchorRedirects from '@components/AnchorRedirects.astro';
+import HclAnchorRedirects from '@components/HclAnchorRedirects.astro';
+import HclItemCards from '@components/HclItemCards.astro';
+
+<HclAnchorRedirects kind="blocks" />
+
+<AnchorRedirects redirects={{
+  'comparison-unit-vs-stack-blocks': '/reference/hcl/stacks/#unit-and-stack-blocks',
+  'retry-configuration': '/reference/hcl/blocks/errors/#retry',
+  'ignore-configuration': '/reference/hcl/blocks/errors/#ignore',
+  'combined-example': '/reference/hcl/blocks/errors/',
+  'errors-during-source-fetching': '/reference/hcl/blocks/errors/',
+  'single-include': '/reference/hcl/blocks/include/',
+}} />
+
+Terragrunt HCL configuration uses [configuration blocks](https://github.com/hashicorp/hcl/blob/main/hclsyntax/spec.md#blocks) when there's a structural configuration that needs to be defined for Terragrunt.
+
+Think of configuration blocks as a way to control different systems used by Terragrunt, whereas [attributes](/reference/hcl/attributes) are used to define values for those systems.
+
+## Unit blocks
+
+<HclItemCards kind="blocks" config="unit" />
+
+## Stack blocks
+
+<HclItemCards kind="blocks" config="stack" />

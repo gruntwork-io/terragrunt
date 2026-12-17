@@ -52,14 +52,18 @@ func NewInvalidOptionNameError(name string, opts Options) *InvalidOptionNameErro
 }
 
 func (err InvalidOptionNameError) Error() string {
-	return fmt.Sprintf("invalid option name %q, available names: %s", err.name, strings.Join(err.opts.Names(), ","))
+	return fmt.Sprintf(
+		"invalid option name %q, available names: %s",
+		err.name,
+		strings.Join(err.opts.Names(), ","),
+	)
 }
 
 // InvalidOptionValueError is an invalid `option` value error.
 type InvalidOptionValueError struct {
-	val string
 	opt Option
 	err error
+	val string
 }
 
 // NewInvalidOptionValueError returns a new `InvalidOptionValueError` instance.

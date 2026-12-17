@@ -4,123 +4,215 @@ package helpers
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
+	"io/fs"
 	mathRand "math/rand"
-	"net"
 	"net/http"
-	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 
+	"github.com/gruntwork-io/terragrunt/internal/awshelper"
+	"github.com/gruntwork-io/terragrunt/internal/shell/split"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
-
-	"os"
-	"path/filepath"
-	"testing"
-
-	"github.com/NYTimes/gziphandler"
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/gruntwork-io/go-commons/version"
-	"github.com/gruntwork-io/terragrunt/awshelper"
-	"github.com/gruntwork-io/terragrunt/cli"
-	"github.com/gruntwork-io/terragrunt/cli/commands/run"
-	"github.com/gruntwork-io/terragrunt/internal/errors"
-	"github.com/gruntwork-io/terragrunt/options"
 	"github.com/gruntwork-io/terragrunt/pkg/log/format"
-	"github.com/gruntwork-io/terragrunt/remote"
-	"github.com/gruntwork-io/terragrunt/util"
+	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
+
+	"errors"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	"github.com/gruntwork-io/terragrunt/internal/cli"
+	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/version"
+	"github.com/gruntwork-io/terragrunt/internal/vexec"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
+	writerpkg "github.com/gruntwork-io/terragrunt/internal/writer"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const (
+	// TerraformFolder is the OpenTofu/Terraform data directory name.
 	TerraformFolder = ".terraform"
 
+	// TerraformState is the local state file name.
 	TerraformState = "terraform.tfstate"
 
+	// TerraformRemoteStateS3Region is the AWS region for S3 remote state in tests.
 	TerraformRemoteStateS3Region = "us-west-2"
 
+	// TerraformStateBackup is the local state backup file name.
 	TerraformStateBackup = "terraform.tfstate.backup"
-	TerragruntCache      = ".terragrunt-cache"
+	// TerragruntCache is the Terragrunt download directory name.
+	TerragruntCache = ".terragrunt-cache"
 
+	// TerraformBinary is the Terraform executable name.
 	TerraformBinary = "terraform"
-	TofuBinary      = "tofu"
+	// TofuBinary is the OpenTofu executable name.
+	TofuBinary = "tofu"
 
+	// TerragruntDebugFile is the inputs file that --inputs-debug writes.
 	TerragruntDebugFile = "terragrunt-debug.tfvars.json"
 
-	// Repeated right now, but it might not be later.
+	// TestFixtureOutDir is the out-dir fixture path. It duplicates testFixtureOutDir in the test package for now,
+	// but the two might diverge later.
 	TestFixtureOutDir = "fixtures/out-dir"
 
-	readPermissions      = 0444
-	readWritePermissions = 0666
-	allPermissions       = 0777
+	// ReportFile is the run report file name.
+	ReportFile = "report.json"
 
-	caKeyBits = 4096
+	readPermissions      = 0o444
+	readWritePermissions = 0o666
+	allPermissions       = 0o777
+
+	// argsPerModulePath is the flag and value each module path adds to a command line.
+	argsPerModulePath = 2
+
+	// fakeProviderBinarySize is the size of the dummy binary FakeProvider packs into its archive.
+	fakeProviderBinarySize = 1e7
+
+	semverPartsLen = 3
+
+	// cleanupTimeout caps the runtime of a cleanup helper invoked
+	// through CleanupContext. Two minutes is generous enough for
+	// S3/GCS/DynamoDB teardown including object listing and per-object
+	// deletion, short enough to bound a hung helper.
+	cleanupTimeout = 2 * time.Minute
 )
 
-type TerraformOutput struct {
-	Sensitive bool        `json:"Sensitive"`
-	Type      interface{} `json:"Type"`
-	Value     interface{} `json:"Value"`
+// CleanupContext returns a context detached from t.Context()'s
+// cancellation signal so cleanup helpers run correctly when invoked
+// from t.Cleanup callbacks. By the time t.Cleanup fires, t.Context()
+// is already canceled and any SDK call against it returns immediately
+// with "context canceled", silently leaving cloud resources behind.
+//
+// The returned context inherits values from t.Context() (so SDK
+// instrumentation propagates) but does not inherit cancellation; a
+// fresh cleanupTimeout bounds the helper. Callers must call the
+// cancel function when done.
+func CleanupContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithTimeout(context.WithoutCancel(t.Context()), cleanupTimeout)
 }
 
+// TerraformOutput is one output in the JSON that `tofu output -json` prints.
+type TerraformOutput struct {
+	Type      any  `json:"Type"`
+	Value     any  `json:"Value"`
+	Sensitive bool `json:"Sensitive"`
+}
+
+// nestUnder joins path beneath root even when path is absolute. Callers pass an
+// already-copied fixture back in as an absolute path, and on Windows its drive
+// letter would otherwise land in the middle of the joined path ("root\C:\...").
+func nestUnder(root, path string) string {
+	return filepath.Join(root, strings.TrimPrefix(path, filepath.VolumeName(path)))
+}
+
+// CopyEnvironment copies the fixture at environmentPath into a new temporary directory and returns that
+// directory. The copy sits at environmentPath beneath it and leaves out .terraform, .terragrunt-cache, and
+// terragrunt-debug.tfvars.json. includeInCopy lists glob patterns to copy even when they are hidden.
 func CopyEnvironment(t *testing.T, environmentPath string, includeInCopy ...string) string {
 	t.Helper()
 
-	tmpDir := t.TempDir()
+	tmpDir := TmpDirWOSymlinks(t)
 
 	t.Logf("Copying %s to %s", environmentPath, tmpDir)
 
+	// Exclude OpenTofu/Terraform/Terragrunt cache directories
+	// that may have been created when manually running in the fixtures directory.
+	excludeFromCopy := []string{
+		"**/.terraform/**",
+		"**/.terragrunt-cache/**",
+		"**/terragrunt-debug.tfvars.json",
+	}
+
 	require.NoError(
 		t,
-		util.CopyFolderContents(createLogger(), environmentPath, util.JoinPath(tmpDir, environmentPath), ".terragrunt-test", includeInCopy, nil),
+		util.CopyFolderContents(
+			logger.CreateLogger(),
+			vfs.NewOSFS(),
+			MustAbs(t, environmentPath),
+			nestUnder(tmpDir, environmentPath),
+			".terragrunt-test",
+			util.WithIncludeInCopy(includeInCopy...),
+			util.WithExcludeFromCopy(excludeFromCopy...),
+			util.WithFastCopy(),
+		),
 	)
 
 	return tmpDir
 }
 
-func CreateTmpTerragruntConfig(t *testing.T, templatesPath string, s3BucketName string, lockTableName string, configFileName string) string {
+// CreateTmpTerragruntConfig copies configFileName from templatesPath into a new temporary directory, filling in
+// s3BucketName and lockTableName, and returns the path of the copy.
+func CreateTmpTerragruntConfig(
+	t *testing.T,
+	templatesPath string,
+	s3BucketName string,
+	lockTableName string,
+	configFileName string,
+) string {
 	t.Helper()
 
-	tmpFolder := t.TempDir()
+	tmpFolder := TmpDirWOSymlinks(t)
 
-	tmpTerragruntConfigFile := util.JoinPath(tmpFolder, configFileName)
-	originalTerragruntConfigPath := util.JoinPath(templatesPath, configFileName)
-	CopyTerragruntConfigAndFillPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, s3BucketName, lockTableName, "not-used")
+	tmpTerragruntConfigFile := filepath.Join(tmpFolder, configFileName)
+	originalTerragruntConfigPath := filepath.Join(templatesPath, configFileName)
+	CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		s3BucketName,
+		lockTableName,
+		"not-used",
+	)
 
 	return tmpTerragruntConfigFile
 }
 
+// CreateTmpTerragruntConfigContent writes contents to a read-only file named configFileName in a new temporary
+// directory and returns the file's path.
 func CreateTmpTerragruntConfigContent(t *testing.T, contents string, configFileName string) string {
 	t.Helper()
 
-	tmpFolder := t.TempDir()
+	tmpFolder := TmpDirWOSymlinks(t)
 
-	tmpTerragruntConfigFile := util.JoinPath(tmpFolder, configFileName)
+	tmpTerragruntConfigFile := filepath.Join(tmpFolder, configFileName)
 
-	if err := os.WriteFile(tmpTerragruntConfigFile, []byte(contents), readPermissions); err != nil {
-		t.Fatalf("Error writing temp Terragrunt config to %s: %v", tmpTerragruntConfigFile, err)
-	}
+	err := os.WriteFile(tmpTerragruntConfigFile, []byte(contents), readPermissions)
+	require.NoError(t, err, "Error writing temp Terragrunt config to %s", tmpTerragruntConfigFile)
 
 	return tmpTerragruntConfigFile
 }
 
-func CopyTerragruntConfigAndFillPlaceholders(t *testing.T, configSrcPath string, configDestPath string, s3BucketName string, lockTableName string, region string) {
+// CopyTerragruntConfigAndFillPlaceholders copies configSrcPath to configDestPath, filling in the bucket, lock
+// table, region, and logs bucket placeholders. The logs bucket is s3BucketName with a -tf-state-logs suffix.
+func CopyTerragruntConfigAndFillPlaceholders(
+	t *testing.T,
+	configSrcPath string,
+	configDestPath string,
+	s3BucketName string,
+	lockTableName string,
+	region string,
+) {
 	t.Helper()
 
 	CopyAndFillMapPlaceholders(t, configSrcPath, configDestPath, map[string]string{
@@ -131,22 +223,26 @@ func CopyTerragruntConfigAndFillPlaceholders(t *testing.T, configSrcPath string,
 	})
 }
 
-func CopyAndFillMapPlaceholders(t *testing.T, srcPath string, destPath string, placeholders map[string]string) {
+// CopyAndFillMapPlaceholders copies srcPath to a read-only destPath, replacing each key of placeholders with
+// its value.
+func CopyAndFillMapPlaceholders(
+	t *testing.T,
+	srcPath string,
+	destPath string,
+	placeholders map[string]string,
+) {
 	t.Helper()
 
-	contents, err := util.ReadFileAsString(srcPath)
-	if err != nil {
-		t.Fatalf("Error reading file at %s: %v", srcPath, err)
-	}
+	contents, err := vfs.ReadFileAsString(vfs.NewOSFS(), srcPath)
+	require.NoError(t, err, "Error reading file at %s: %v", srcPath, err)
 
 	// iterate over placeholders and replace placeholders
 	for k, v := range placeholders {
 		contents = strings.ReplaceAll(contents, k, v)
 	}
 
-	if err := os.WriteFile(destPath, []byte(contents), readPermissions); err != nil {
-		t.Fatalf("Error writing temp file to %s: %v", destPath, err)
-	}
+	err = os.WriteFile(destPath, []byte(contents), readPermissions)
+	require.NoError(t, err, "Error writing temp file to %s: %v", destPath, err)
 }
 
 // UniqueID returns a unique (ish) id we can attach to resources and tfstate files so they don't conflict with each other
@@ -160,75 +256,191 @@ func UniqueID() string {
 
 	var out bytes.Buffer
 
-	for i := 0; i < uniqueIDLength; i++ {
+	for range uniqueIDLength {
 		out.WriteByte(base62Chars[mathRand.Intn(len(base62Chars))])
 	}
 
 	return out.String()
 }
 
-// DeleteS3Bucket deletes the specified S3 bucket to clean up after a test, and fails the test if there was an error.
-func DeleteS3Bucket(t *testing.T, awsRegion string, bucketName string, opts ...options.TerragruntOptionsFunc) {
+// CreateS3ClientForTest creates a S3 client we can use at test time. If there are any errors creating the client, fail the test.
+func CreateS3ClientForTest(
+	t *testing.T,
+	awsRegion string,
+	opts ...options.TerragruntOptionsFunc,
+) *s3.Client {
 	t.Helper()
 
-	require.NoError(t, DeleteS3BucketE(t, awsRegion, bucketName, opts...))
+	mockOptions, err := options.NewTerragruntOptionsForTest("aws_s3_test")
+	require.NoError(t, err, "Error creating mockOptions")
+
+	for _, opt := range opts {
+		opt(mockOptions)
+	}
+
+	awsConfig := &awshelper.AwsSessionConfig{Region: awsRegion}
+
+	cfg, err := awshelper.NewAWSConfigBuilder().
+		WithSessionConfig(awsConfig).
+		WithIAMRoleOptions(mockOptions.IAMRoleOptions).
+		Build(t.Context(), logger.CreateLogger(), venv.OSVenv())
+	require.NoError(t, err, "Error creating S3 client")
+
+	return s3.NewFromConfig(cfg)
 }
 
-// DeleteS3BucketE deletes the specified S3 bucket potentially with error to clean up after a test.
-func DeleteS3BucketE(t *testing.T, awsRegion string, bucketName string, opts ...options.TerragruntOptionsFunc) error {
+// CreateDynamoDBClientForTest creates a DynamoDB client we can use at test time. If there are any errors creating the client, fail the test.
+func CreateDynamoDBClientForTest(
+	t *testing.T,
+	awsRegion, awsProfile, iamRoleArn string,
+) *dynamodb.Client {
 	t.Helper()
 
-	mockOptions, err := options.NewTerragruntOptionsForTest("integration_test", opts...)
-	if err != nil {
-		t.Logf("Error creating mockOptions: %v", err)
-		return err
-	}
+	mockOptions, err := options.NewTerragruntOptionsForTest("aws_dynamodb_test")
+	require.NoError(t, err, "Error creating mockOptions")
 
 	sessionConfig := &awshelper.AwsSessionConfig{
-		Region: awsRegion,
+		Region:  awsRegion,
+		Profile: awsProfile,
+		RoleArn: iamRoleArn,
 	}
 
-	s3Client, err := remote.CreateS3Client(sessionConfig, mockOptions)
-	if err != nil {
-		t.Logf("Error creating S3 client: %v", err)
-		return err
-	}
+	cfg, err := awshelper.NewAWSConfigBuilder().
+		WithSessionConfig(sessionConfig).
+		WithIAMRoleOptions(mockOptions.IAMRoleOptions).
+		Build(t.Context(), logger.CreateLogger(), venv.OSVenv())
+	require.NoError(t, err, "Error creating DynamoDB client")
+
+	return dynamodb.NewFromConfig(cfg)
+}
+
+// DeleteS3Bucket deletes the specified S3 bucket potentially with error to clean up after a test.
+func DeleteS3Bucket(
+	t *testing.T,
+	awsRegion string,
+	bucketName string,
+	opts ...options.TerragruntOptionsFunc,
+) error {
+	t.Helper()
+
+	client := CreateS3ClientForTest(t, awsRegion, opts...)
+
+	ctx, cancel := CleanupContext(t)
+	defer cancel()
 
 	t.Logf("Deleting test s3 bucket %s", bucketName)
 
-	out, err := s3Client.ListObjectVersions(&s3.ListObjectVersionsInput{Bucket: aws.String(bucketName)})
+	// First check if bucket exists
+	_, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: new(bucketName)})
 	if err != nil {
-		t.Logf("Failed to list object versions in s3 bucket %s: %v", bucketName, err)
-		return err
-	}
-
-	objectIdentifiers := []*s3.ObjectIdentifier{}
-	for _, version := range out.Versions {
-		objectIdentifiers = append(objectIdentifiers, &s3.ObjectIdentifier{
-			Key:       version.Key,
-			VersionId: version.VersionId,
-		})
-	}
-
-	if len(objectIdentifiers) > 0 {
-		deleteInput := &s3.DeleteObjectsInput{
-			Bucket: aws.String(bucketName),
-			Delete: &s3.Delete{Objects: objectIdentifiers},
+		if isAWSResourceNotFoundError(err) {
+			t.Logf("S3 bucket %s does not exist, cleanup already complete", bucketName)
+			return nil
 		}
-		if _, err := s3Client.DeleteObjects(deleteInput); err != nil {
-			t.Logf("Error deleting all versions of all objects in bucket %s: %v", bucketName, err)
+
+		t.Logf("Error checking if S3 bucket %s exists: %v", bucketName, err)
+	}
+
+	cleanS3Bucket(t, ctx, client, bucketName)
+
+	if _, err := client.DeleteBucket(
+		ctx,
+		&s3.DeleteBucketInput{Bucket: new(bucketName)},
+	); err != nil {
+		if isAWSResourceNotFoundError(err) {
+			t.Logf("S3 bucket %s was already deleted", bucketName)
+			return nil
+		}
+
+		t.Logf("Failed to delete S3 bucket %s: %v", bucketName, err)
+
+		// If the bucket is not empty, try to clean it again before deleting it.
+		// This is a workaround for a race condition in eventual consistency.
+		// Sleep for a little bit first to give the bucket a chance to be ready.
+		time.Sleep(1 * time.Second)
+
+		cleanS3Bucket(t, ctx, client, bucketName)
+
+		if _, err = client.DeleteBucket(
+			ctx,
+			&s3.DeleteBucketInput{Bucket: new(bucketName)},
+		); err != nil {
+			if isAWSResourceNotFoundError(err) {
+				t.Logf("S3 bucket %s was already deleted", bucketName)
+				return nil
+			}
+
+			assert.NoError(t, err, "Failed to delete S3 bucket %s", bucketName)
+
 			return err
 		}
-	}
 
-	if _, err := s3Client.DeleteBucket(&s3.DeleteBucketInput{Bucket: aws.String(bucketName)}); err != nil {
-		t.Logf("Failed to delete S3 bucket %s: %v", bucketName, err)
 		return err
 	}
 
 	return nil
 }
 
+func cleanS3Bucket(t *testing.T, ctx context.Context, client *s3.Client, bucketName string) {
+	t.Helper()
+
+	versionsInput := &s3.ListObjectVersionsInput{
+		Bucket: new(bucketName),
+	}
+
+	for {
+		out, err := client.ListObjectVersions(ctx, versionsInput)
+		if err != nil {
+			if isAWSResourceNotFoundError(err) {
+				t.Logf("S3 bucket %s does not exist, skipping cleanup", bucketName)
+				return
+			}
+
+			require.NoError(t, err)
+		}
+
+		if len(out.Versions) == 0 && len(out.DeleteMarkers) == 0 {
+			break
+		}
+
+		objects := make([]s3types.ObjectIdentifier, 0, len(out.Versions)+len(out.DeleteMarkers))
+
+		for i := range out.Versions {
+			objects = append(objects, s3types.ObjectIdentifier{Key: out.Versions[i].Key, VersionId: out.Versions[i].VersionId})
+		}
+
+		for i := range out.DeleteMarkers {
+			objects = append(
+				objects,
+				s3types.ObjectIdentifier{Key: out.DeleteMarkers[i].Key, VersionId: out.DeleteMarkers[i].VersionId},
+			)
+		}
+
+		deleted, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: new(bucketName),
+			Delete: &s3types.Delete{Objects: objects},
+		})
+		if err != nil {
+			if isAWSResourceNotFoundError(err) {
+				t.Logf("S3 bucket %s was deleted during cleanup", bucketName)
+				return
+			}
+
+			require.NoError(t, err)
+		}
+
+		logS3DeleteErrors(t, bucketName, deleted.Errors)
+
+		if out.IsTruncated == nil || !*out.IsTruncated {
+			break
+		}
+
+		versionsInput.KeyMarker = out.NextKeyMarker
+		versionsInput.VersionIdMarker = out.NextVersionIdMarker
+	}
+}
+
+// FileIsInFolder reports whether a file or directory called name exists anywhere under path.
 func FileIsInFolder(t *testing.T, name string, path string) bool {
 	t.Helper()
 
@@ -248,22 +460,28 @@ func FileIsInFolder(t *testing.T, name string, path string) bool {
 	return found
 }
 
-func RunValidateAllWithIncludeAndGetIncludedModules(t *testing.T, rootModulePath string, includeModulePaths []string, strictInclude bool) []string {
+// RunValidateAllWithIncludeAndGetIncludedModules runs `terragrunt run --all validate` in rootModulePath with a
+// --queue-include-dir for each of includeModulePaths, and returns the sorted paths of the units it did not
+// exclude.
+func RunValidateAllWithIncludeAndGetIncludedModules(
+	t *testing.T,
+	rootModulePath string,
+	includeModulePaths []string,
+) []string {
 	t.Helper()
 
-	cmdParts := []string{
-		"terragrunt", "run-all", "validate",
-		"--terragrunt-non-interactive",
-		"--terragrunt-log-level", "debug",
-		"--terragrunt-working-dir", rootModulePath,
+	fixedArgs := []string{
+		"terragrunt", "run", "--all", "validate",
+		"--non-interactive",
+		"--log-level", "debug",
+		"--working-dir", rootModulePath,
 	}
+
+	cmdParts := make([]string, 0, len(fixedArgs)+argsPerModulePath*len(includeModulePaths))
+	cmdParts = append(cmdParts, fixedArgs...)
 
 	for _, module := range includeModulePaths {
-		cmdParts = append(cmdParts, "--terragrunt-include-dir", module)
-	}
-
-	if strictInclude {
-		cmdParts = append(cmdParts, "--terragrunt-strict-include")
+		cmdParts = append(cmdParts, "--queue-include-dir", module)
 	}
 
 	cmd := strings.Join(cmdParts, " ")
@@ -277,22 +495,19 @@ func RunValidateAllWithIncludeAndGetIncludedModules(t *testing.T, rootModulePath
 		&validateAllStderr,
 	)
 
-	LogBufferContentsLineByLine(t, validateAllStdout, "validate-all stdout")
-	LogBufferContentsLineByLine(t, validateAllStderr, "validate-all stderr")
+	LogBufferContentsLineByLine(t, validateAllStdout, "run --all validate stdout")
+	LogBufferContentsLineByLine(t, validateAllStderr, "run --all validate stderr")
 
 	require.NoError(t, err)
 
-	require.NoError(t, err)
-
-	includedModulesRegexp, err := regexp.Compile(`=> Module (.+) \(excluded: (true|false)`)
-	require.NoError(t, err)
+	includedModulesRegexp := regexp.MustCompile(`=> Unit (.+) \(excluded: (true|false)`)
 
 	matches := includedModulesRegexp.FindAllStringSubmatch(validateAllStderr.String(), -1)
 	includedModules := []string{}
 
 	for _, match := range matches {
 		if match[2] == "false" {
-			includedModules = append(includedModules, GetPathRelativeTo(t, match[1], rootModulePath))
+			includedModules = append(includedModules, match[1])
 		}
 	}
 
@@ -301,22 +516,80 @@ func RunValidateAllWithIncludeAndGetIncludedModules(t *testing.T, rootModulePath
 	return includedModules
 }
 
+// RunValidateAllWithFilteredPlusDependenciesAndGetIncludedModules runs `terragrunt run --all validate` in
+// workDir with a `--filter '{unit}...'` for each of units, and returns the sorted paths of the units it did not
+// exclude.
+func RunValidateAllWithFilteredPlusDependenciesAndGetIncludedModules(
+	t *testing.T,
+	workDir string,
+	units []string,
+) []string {
+	t.Helper()
+
+	fixedArgs := []string{
+		"terragrunt", "run", "--all", "validate",
+		"--non-interactive",
+		"--log-level", "debug",
+		"--working-dir", workDir,
+	}
+
+	cmdParts := make([]string, 0, len(fixedArgs)+argsPerModulePath*len(units))
+	cmdParts = append(cmdParts, fixedArgs...)
+
+	for _, unit := range units {
+		cmdParts = append(cmdParts, "--filter", fmt.Sprintf("'{%s}...'", unit))
+	}
+
+	cmd := strings.Join(cmdParts, " ")
+
+	validateAllStdout := bytes.Buffer{}
+	validateAllStderr := bytes.Buffer{}
+	err := RunTerragruntCommand(
+		t,
+		cmd,
+		&validateAllStdout,
+		&validateAllStderr,
+	)
+
+	LogBufferContentsLineByLine(t, validateAllStdout, "run --all validate stdout")
+	LogBufferContentsLineByLine(t, validateAllStderr, "run --all validate stderr")
+
+	require.NoError(t, err)
+
+	includedModulesRegexp := regexp.MustCompile(`=> Unit (.+) \(excluded: (true|false)`)
+
+	matches := includedModulesRegexp.FindAllStringSubmatch(validateAllStderr.String(), -1)
+	includedModules := []string{}
+
+	for _, match := range matches {
+		if match[2] == "false" {
+			includedModules = append(includedModules, match[1])
+		}
+	}
+
+	sort.Strings(includedModules)
+
+	return includedModules
+}
+
+// GetPathRelativeTo returns path relative to basePath.
 func GetPathRelativeTo(t *testing.T, path string, basePath string) string {
 	t.Helper()
 
-	relPath, err := util.GetPathRelativeTo(path, basePath)
+	relPath, err := filepath.Rel(basePath, path)
 	require.NoError(t, err)
 
 	return relPath
 }
 
+// GetPathsRelativeTo returns each of paths relative to basePath.
 func GetPathsRelativeTo(t *testing.T, basePath string, paths []string) []string {
 	t.Helper()
 
 	relPaths := make([]string, len(paths))
 
 	for i, path := range paths {
-		relPath, err := util.GetPathRelativeTo(path, basePath)
+		relPath, err := filepath.Rel(basePath, path)
 		require.NoError(t, err)
 
 		relPaths[i] = relPath
@@ -325,76 +598,7 @@ func GetPathsRelativeTo(t *testing.T, basePath string, paths []string) []string 
 	return relPaths
 }
 
-func createLogger() log.Logger {
-	formatter := format.NewFormatter(format.NewKeyValueFormatPlaceholders())
-	formatter.SetDisabledColors(true)
-
-	return log.New(log.WithLevel(log.DebugLevel), log.WithFormatter(formatter))
-}
-
-func TestRunAllPlan(t *testing.T, args string) (string, string, string, error) {
-	t.Helper()
-
-	tmpEnvPath := CopyEnvironment(t, TestFixtureOutDir)
-	CleanupTerraformFolder(t, tmpEnvPath)
-	testPath := util.JoinPath(tmpEnvPath, TestFixtureOutDir)
-
-	// run plan with output directory
-	stdout, stderr, err := RunTerragruntCommandWithOutput(t, fmt.Sprintf("terraform run-all plan --terragrunt-non-interactive --terragrunt-log-level trace --terragrunt-working-dir %s %s", testPath, args))
-
-	return tmpEnvPath, stdout, stderr, err
-}
-
-func RunNetworkMirrorServer(t *testing.T, ctx context.Context, urlPrefix, providerDir, token string) *url.URL {
-	t.Helper()
-
-	serverTLSConf, clientTLSConf := certSetup(t)
-
-	http.DefaultTransport = &http.Transport{
-		TLSClientConfig: clientTLSConf,
-	}
-
-	mux := http.NewServeMux()
-
-	fs := http.FileServer(http.Dir(providerDir))
-
-	withGz := gziphandler.GzipHandler(http.StripPrefix(urlPrefix, fs))
-
-	mux.HandleFunc(urlPrefix, func(resp http.ResponseWriter, req *http.Request) {
-		if token != "" {
-			authHeaders := req.Header.Values("Authorization")
-			assert.Contains(t, authHeaders, "Bearer "+token)
-		}
-
-		withGz.ServeHTTP(resp, req)
-	})
-
-	ln, err := tls.Listen("tcp", "localhost:8888", serverTLSConf)
-	require.NoError(t, err)
-
-	server := &http.Server{
-		Addr:    ln.Addr().String(),
-		Handler: mux,
-	}
-
-	go func() {
-		err := server.Serve(ln)
-		assert.NoError(t, err)
-	}()
-
-	go func() {
-		<-ctx.Done()
-		err := server.Shutdown(ctx)
-		assert.NoError(t, err)
-	}()
-
-	return &url.URL{
-		Scheme: "https",
-		Host:   ln.Addr().String(),
-		Path:   urlPrefix,
-	}
-}
-
+// FakeProvider is a provider that [FakeProvider.CreateMirror] writes into a provider mirror.
 type FakeProvider struct {
 	RegistryName string
 	Namespace    string
@@ -405,13 +609,21 @@ type FakeProvider struct {
 }
 
 func (provider *FakeProvider) archiveName() string {
-	return fmt.Sprintf("terraform-provider-%s_%s_%s_%s.zip", provider.Name, provider.Version, provider.PlatformOS, provider.PlatformArch)
+	return fmt.Sprintf(
+		"terraform-provider-%s_%s_%s_%s.zip",
+		provider.Name,
+		provider.Version,
+		provider.PlatformOS,
+		provider.PlatformArch,
+	)
 }
 
 func (provider *FakeProvider) filename() string {
 	return fmt.Sprintf("terraform-provider-%s_v%s_x5", provider.Name, provider.Version)
 }
 
+// CreateMirror adds the provider to the mirror at rootDir: an entry in index.json and <version>.json, and a zip
+// archive holding a 10 MB placeholder binary.
 func (provider *FakeProvider) CreateMirror(t *testing.T, rootDir string) {
 	t.Helper()
 
@@ -429,8 +641,8 @@ func (provider *FakeProvider) createVersionJSON(t *testing.T, providerDir string
 	t.Helper()
 
 	type VersionProvider struct {
-		Hashes []string `json:"hashes"`
 		URL    string   `json:"url"`
+		Hashes []string `json:"hashes"`
 	}
 
 	type Version struct {
@@ -468,13 +680,11 @@ func (provider *FakeProvider) createZipArchive(t *testing.T, providerDir string)
 	require.NoError(t, err)
 
 	defer func() {
-		file.Close()
+		require.NoError(t, file.Close())
 		require.NoError(t, os.Remove(filepath.Join(providerDir, provider.filename())))
 	}()
 
-	// I wouldn't ignore this lint, but I actually don't know what
-	// the number is there for.
-	err = file.Truncate(1e7) //nolint:mnd
+	err = file.Truncate(fakeProviderBinarySize)
 	require.NoError(t, err)
 
 	err = file.Sync()
@@ -482,7 +692,10 @@ func (provider *FakeProvider) createZipArchive(t *testing.T, providerDir string)
 
 	zipFile, err := os.Create(filepath.Join(providerDir, provider.archiveName()))
 	require.NoError(t, err)
-	defer zipFile.Close()
+
+	defer func() {
+		require.NoError(t, zipFile.Close())
+	}()
 
 	zipWriter := zip.NewWriter(zipFile)
 	defer require.NoError(t, zipWriter.Close())
@@ -506,11 +719,11 @@ func (provider *FakeProvider) createZipArchive(t *testing.T, providerDir string)
 func unmarshalFile(t *testing.T, filename string, dest any) {
 	t.Helper()
 
-	if !util.FileExists(filename) {
+	data, err := os.ReadFile(filename)
+	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
 
-	data, err := os.ReadFile(filename)
 	require.NoError(t, err)
 	err = json.Unmarshal(data, dest)
 	require.NoError(t, err)
@@ -525,107 +738,8 @@ func marshalFile(t *testing.T, filename string, dest any) {
 	require.NoError(t, err)
 }
 
-func certSetup(t *testing.T) (*tls.Config, *tls.Config) {
-	t.Helper()
-
-	// set up our CA certificate
-	serialNumber, err := strconv.ParseInt(time.Now().Format("20060102150405"), 10, 64)
-	require.NoError(t, err)
-
-	ca := &x509.Certificate{
-		SerialNumber: big.NewInt(serialNumber),
-		Subject: pkix.Name{
-			Organization:  []string{"Company, INC."},
-			Country:       []string{"US"},
-			Province:      []string{""},
-			Locality:      []string{"San Francisco"},
-			StreetAddress: []string{"Golden Gate Bridge"},
-			PostalCode:    []string{"94016"},
-		},
-		NotBefore:             time.Now(),
-		NotAfter:              time.Now().AddDate(10, 0, 0), //nolint:mnd
-		IsCA:                  true,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-	}
-
-	// create our private and public key
-	caPrivKey, err := rsa.GenerateKey(rand.Reader, caKeyBits)
-	require.NoError(t, err)
-
-	// create the CA
-	caBytes, err := x509.CreateCertificate(rand.Reader, ca, ca, &caPrivKey.PublicKey, caPrivKey)
-	require.NoError(t, err)
-
-	// pem encode
-	caPEM := new(bytes.Buffer)
-	require.NoError(t, pem.Encode(caPEM, &pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: caBytes,
-	}))
-
-	caPrivKeyPEM := new(bytes.Buffer)
-	require.NoError(t, pem.Encode(caPrivKeyPEM, &pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(caPrivKey),
-	}))
-
-	// set up our server certificate
-	cert := &x509.Certificate{
-		SerialNumber: big.NewInt(serialNumber),
-		Subject: pkix.Name{
-			Organization:  []string{"Company, INC."},
-			Country:       []string{"US"},
-			Province:      []string{""},
-			Locality:      []string{"San Francisco"},
-			StreetAddress: []string{"Golden Gate Bridge"},
-			PostalCode:    []string{"94016"},
-		},
-		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}, //nolint:mnd
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().AddDate(10, 0, 0), //nolint:mnd
-		SubjectKeyId: []byte{1, 2, 3, 4, 6},
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-	}
-
-	certPrivKey, err := rsa.GenerateKey(rand.Reader, caKeyBits)
-	require.NoError(t, err)
-
-	certBytes, err := x509.CreateCertificate(rand.Reader, cert, ca, &certPrivKey.PublicKey, caPrivKey)
-	require.NoError(t, err)
-
-	certPEM := new(bytes.Buffer)
-	require.NoError(t, pem.Encode(certPEM, &pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: certBytes,
-	}))
-
-	certPrivKeyPEM := new(bytes.Buffer)
-	require.NoError(t, pem.Encode(certPrivKeyPEM, &pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(certPrivKey),
-	}))
-
-	serverCert, err := tls.X509KeyPair(certPEM.Bytes(), certPrivKeyPEM.Bytes())
-	require.NoError(t, err)
-
-	serverTLSConf := &tls.Config{
-		Certificates: []tls.Certificate{serverCert},
-	}
-
-	certpool := x509.NewCertPool()
-	certpool.AppendCertsFromPEM(caPEM.Bytes())
-	clientTLSConf := &tls.Config{
-		RootCAs:            certpool,
-		InsecureSkipVerify: true,
-	}
-
-	return serverTLSConf, clientTLSConf
-}
-
-func ValidateOutput(t *testing.T, outputs map[string]TerraformOutput, key string, value interface{}) {
+// ValidateOutput asserts that outputs has an output named key whose value is value.
+func ValidateOutput(t *testing.T, outputs map[string]TerraformOutput, key string, value any) {
 	t.Helper()
 
 	output, hasPlatform := outputs[key]
@@ -634,34 +748,178 @@ func ValidateOutput(t *testing.T, outputs map[string]TerraformOutput, key string
 	assert.Equalf(t, output.Value, value, "Expected output %s to be %t", key, value)
 }
 
-// WrappedBinary - return which binary will be wrapped by Terragrunt, useful in CICD to run same tests against tofu and terraform
-func WrappedBinary() string {
-	value, found := os.LookupEnv("TG_TF_PATH")
-	if !found {
-		// if env variable is not defined, try to check through executing command
-		if util.IsCommandExecutable(TofuBinary, "-version") {
-			return TofuBinary
+// wrappedBinaryOnce memoizes the detected wrapped binary. The result is stable
+// for the lifetime of the process (env vars and installed binaries don't
+// change during a test run), so paying for detection once is enough.
+var (
+	wrappedBinaryOnce   sync.Once
+	wrappedBinaryCached string
+)
+
+// WrappedBinary returns which binary will be wrapped by Terragrunt. The
+// detection runs at most once per process; subsequent calls return the cached
+// value. The ctx is used only on the first call.
+func WrappedBinary(ctx context.Context) string {
+	wrappedBinaryOnce.Do(func() {
+		if value, found := os.LookupEnv("TG_TF_PATH"); found {
+			wrappedBinaryCached = filepath.Base(value)
+			return
 		}
 
-		return TerraformBinary
+		if util.IsCommandExecutable(vexec.NewOSExec(), ctx, TofuBinary, "-version") {
+			wrappedBinaryCached = TofuBinary
+			return
+		}
+
+		wrappedBinaryCached = TerraformBinary
+	})
+
+	return wrappedBinaryCached
+}
+
+// IsTerraform reports whether the wrapped binary is Terraform.
+func IsTerraform(ctx context.Context) bool {
+	return WrappedBinary(ctx) == TerraformBinary
+}
+
+// IsTerraform110OrHigher checks if the installed Terraform binary is version 1.10.0 or higher.
+func IsTerraform110OrHigher(t *testing.T) bool {
+	t.Helper()
+
+	const (
+		requiredMajor = 1
+		requiredMinor = 10
+	)
+
+	if !IsTerraform(t.Context()) {
+		return false
 	}
 
-	return filepath.Base(value)
+	output, err := exec.CommandContext(t.Context(), WrappedBinary(t.Context()), "-version").Output()
+	require.NoError(t, err)
+
+	matches := regexp.MustCompile(`Terraform v(\d+)\.(\d+)\.`).FindStringSubmatch(string(output))
+	require.Len(
+		t,
+		matches,
+		semverPartsLen,
+		"Expected Terraform version to be in the format 'Terraform v1.10.0'",
+	)
+
+	major, err := strconv.Atoi(matches[1])
+	require.NoError(t, err)
+
+	minor, err := strconv.Atoi(matches[2])
+	require.NoError(t, err)
+
+	return major > requiredMajor || (major == requiredMajor && minor >= requiredMinor)
 }
 
-// ExpectedWrongCommandErr - return expected error message for wrong command
-func ExpectedWrongCommandErr(command string) error {
-	if WrappedBinary() == TofuBinary {
-		return run.WrongTofuCommand(command)
+// IsOpenTofuInstalled checks if OpenTofu is installed.
+func IsOpenTofuInstalled(ctx context.Context) bool {
+	return util.IsCommandExecutable(vexec.NewOSExec(), ctx, TofuBinary, "-version")
+}
+
+// IsOpenTofu112OrHigher reports whether the wrapped binary is OpenTofu 1.12.0
+// or higher. The registry-side `packages` field that carries multi-platform
+// hashes is already live for all users, but the OpenTofu binary itself only
+// began consuming it in 1.12. Tests that invoke `tofu init` directly and
+// assert on multi-platform h1 hashes in `.terraform.lock.hcl` should gate on
+// this; tests that consume the field via Terragrunt's provider cache server
+// do not need to.
+func IsOpenTofu112OrHigher(t *testing.T) bool {
+	t.Helper()
+
+	const (
+		requiredMajor = 1
+		requiredMinor = 12
+	)
+
+	if IsTerraform(t.Context()) {
+		return false
 	}
 
-	return run.WrongTerraformCommand(command)
+	output, err := exec.CommandContext(t.Context(), TofuBinary, "-version").Output()
+	require.NoError(t, err)
+
+	matches := regexp.MustCompile(`OpenTofu v(\d+)\.(\d+)\.`).FindStringSubmatch(string(output))
+	require.Len(
+		t,
+		matches,
+		semverPartsLen,
+		"Expected OpenTofu version to be in the format 'OpenTofu v1.12.0'",
+	)
+
+	major, err := strconv.Atoi(matches[1])
+	require.NoError(t, err)
+
+	minor, err := strconv.Atoi(matches[2])
+	require.NoError(t, err)
+
+	return major > requiredMajor || (major == requiredMajor && minor >= requiredMinor)
 }
 
-func IsTerraform() bool {
-	return WrappedBinary() == TerraformBinary
+// IsTerraformInstalled checks if Terraform is installed.
+func IsTerraformInstalled(ctx context.Context) bool {
+	return util.IsCommandExecutable(vexec.NewOSExec(), ctx, TerraformBinary, "-version")
 }
 
+// IsNativeS3LockingSupported checks if the installed Terraform binary supports native S3 locking.
+// This is the case when using Terraform 1.11 or higher, or using OpenTofu 1.10 or higher.
+func IsNativeS3LockingSupported(t *testing.T) bool {
+	t.Helper()
+
+	const (
+		terraformRequiredMajor = 1
+		terraformRequiredMinor = 11
+		tofuRequiredMajor      = 1
+		tofuRequiredMinor      = 10
+	)
+
+	if IsTerraform(t.Context()) {
+		output, err := exec.CommandContext(t.Context(), TerraformBinary, "-version").Output()
+		require.NoError(t, err)
+
+		matches := regexp.MustCompile(`Terraform v(\d+)\.(\d+)\.`).
+			FindStringSubmatch(string(output))
+		require.Len(
+			t,
+			matches,
+			semverPartsLen,
+			"Expected Terraform version to be in the format 'Terraform v1.10.0'",
+		)
+
+		major, err := strconv.Atoi(matches[1])
+		require.NoError(t, err)
+
+		minor, err := strconv.Atoi(matches[2])
+		require.NoError(t, err)
+
+		return major > terraformRequiredMajor ||
+			(major == terraformRequiredMajor && minor >= terraformRequiredMinor)
+	}
+
+	output, err := exec.CommandContext(t.Context(), TofuBinary, "-version").Output()
+	require.NoError(t, err)
+
+	matches := regexp.MustCompile(`OpenTofu v(\d+)\.(\d+)\.`).FindStringSubmatch(string(output))
+	require.Len(
+		t,
+		matches,
+		semverPartsLen,
+		"Expected OpenTofu version to be in the format 'OpenTofu v1.10.0'",
+	)
+
+	major, err := strconv.Atoi(matches[1])
+	require.NoError(t, err)
+
+	minor, err := strconv.Atoi(matches[2])
+	require.NoError(t, err)
+
+	return major > tofuRequiredMajor || (major == tofuRequiredMajor && minor >= tofuRequiredMinor)
+}
+
+// FindFilesWithExtension returns the paths of the files under dir whose extension, dot included, is ext.
 func FindFilesWithExtension(dir string, ext string) ([]string, error) {
 	var files []string
 
@@ -680,47 +938,122 @@ func FindFilesWithExtension(dir string, ext string) ([]string, error) {
 	return files, err
 }
 
+// CleanupTerraformFolder removes the state file, its backup, terragrunt-debug.tfvars.json, and .terraform from
+// templatesPath.
 func CleanupTerraformFolder(t *testing.T, templatesPath string) {
 	t.Helper()
 
-	RemoveFile(t, util.JoinPath(templatesPath, TerraformState))
-	RemoveFile(t, util.JoinPath(templatesPath, TerraformStateBackup))
-	RemoveFile(t, util.JoinPath(templatesPath, TerragruntDebugFile))
-	RemoveFolder(t, util.JoinPath(templatesPath, TerraformFolder))
+	RemoveFile(t, filepath.Join(templatesPath, TerraformState))
+	RemoveFile(t, filepath.Join(templatesPath, TerraformStateBackup))
+	RemoveFile(t, filepath.Join(templatesPath, TerragruntDebugFile))
+	RemoveFolder(t, filepath.Join(templatesPath, TerraformFolder))
 }
 
+// CleanupTerragruntFolder removes .terragrunt-cache from templatesPath.
 func CleanupTerragruntFolder(t *testing.T, templatesPath string) {
 	t.Helper()
 
-	RemoveFolder(t, util.JoinPath(templatesPath, TerragruntCache))
+	RemoveFolder(t, filepath.Join(templatesPath, TerragruntCache))
 }
 
+// RemoveFile removes the file at path. A missing file is not an error.
 func RemoveFile(t *testing.T, path string) {
 	t.Helper()
 
-	if util.FileExists(path) {
-		if err := os.Remove(path); err != nil {
-			t.Fatalf("Error while removing %s: %v", path, err)
-		}
+	if err := os.Remove(path); !errors.Is(err, fs.ErrNotExist) {
+		require.NoError(t, err, "Error while removing %s", path)
 	}
 }
 
+// RemoveFolder removes path and everything under it.
 func RemoveFolder(t *testing.T, path string) {
 	t.Helper()
 
-	if util.FileExists(path) {
-		if err := os.RemoveAll(path); err != nil {
-			t.Fatalf("Error while removing %s: %v", path, err)
-		}
+	if err := os.RemoveAll(path); !errors.Is(err, fs.ErrNotExist) {
+		require.NoError(t, err, "Error while removing %s", path)
 	}
 }
 
-func RunTerragruntCommandWithContext(t *testing.T, ctx context.Context, command string, writer io.Writer, errwriter io.Writer) error {
+// RunVenv returns [venv.OSVenv] with the user configuration and cache
+// directories set to temporary directories of the test's own, so a run never
+// reads or writes the stores of the machine running the suite.
+//
+// Each call gets directories of its own. A test whose runs must share a store
+// builds one with RunVenv and passes it to each run.
+func RunVenv(t *testing.T) *venv.Venv {
 	t.Helper()
 
-	args := splitCommand(command)
+	configDir := t.TempDir()
+	cacheDir := t.TempDir()
 
-	if !strings.Contains(command, "-log-format") && !strings.Contains(command, "-log-custom-format") {
+	return venv.OSVenv().
+		WithUserConfigDir(func() (string, error) { return configDir, nil }).
+		WithUserCacheDir(func() (string, error) { return cacheDir, nil })
+}
+
+// RunTerragruntCommandWithContext runs the `terragrunt ...` command line in-process under ctx, writing stdout to
+// writer and stderr to errwriter. The run gets its own [RunVenv], and logs in key-value format unless command
+// sets a log format.
+func RunTerragruntCommandWithContext(
+	t *testing.T,
+	ctx context.Context,
+	command string,
+	writer,
+	errwriter io.Writer,
+) error {
+	t.Helper()
+
+	return runTerragruntCommand(t, ctx, version.GetVersion(), command, writer, errwriter)
+}
+
+// runTerragruntCommand runs command through an app reporting itself as ver, so a
+// test can pin the Terragrunt version a run sees without touching the process.
+func runTerragruntCommand(
+	t *testing.T,
+	ctx context.Context,
+	ver string,
+	command string,
+	writer,
+	errwriter io.Writer,
+) error {
+	t.Helper()
+
+	v := RunVenv(t)
+	v.Writers = &writerpkg.Writers{Writer: writer, ErrWriter: errwriter}
+
+	return runTerragruntCommandWithVenv(t, ctx, ver, v, command)
+}
+
+// RunTerragruntCommandWithVenv runs command in-process against v, writing
+// through v.Writers. Tests swap a handle on v, such as the exec, to observe or
+// fake what the command reaches.
+func RunTerragruntCommandWithVenv(
+	t *testing.T,
+	ctx context.Context,
+	v *venv.Venv,
+	command string,
+) error {
+	t.Helper()
+
+	return runTerragruntCommandWithVenv(t, ctx, version.GetVersion(), v, command)
+}
+
+// runTerragruntCommandWithVenv runs command against v through an app reporting
+// itself as ver.
+func runTerragruntCommandWithVenv(
+	t *testing.T,
+	ctx context.Context,
+	ver string,
+	v *venv.Venv,
+	command string,
+) error {
+	t.Helper()
+
+	args, err := split.Command(command)
+	require.NoError(t, err)
+
+	if !strings.Contains(command, "-log-format") &&
+		!strings.Contains(command, "-log-custom-format") {
 		var builtinCmd []string
 
 		for i := range args {
@@ -738,45 +1071,80 @@ func RunTerragruntCommandWithContext(t *testing.T, ctx context.Context, command 
 
 	t.Log(args)
 
-	opts := options.NewTerragruntOptionsWithWriters(writer, errwriter)
-	app := cli.NewApp(opts) //nolint:contextcheck
+	// Wrap writers with SyncWriter to prevent race conditions when multiple
+	// goroutines write concurrently (e.g., during "run --all" operations).
+	syncWriter := util.NewSyncWriter(v.Writers.Writer)
+	syncErrWriter := util.NewSyncWriter(v.Writers.ErrWriter)
 
-	ctx = log.ContextWithLogger(ctx, opts.Logger)
+	opts := options.NewTerragruntOptions()
 
-	return app.RunContext(ctx, args)
+	v = v.WithWriter(syncWriter).WithErrWriter(syncErrWriter)
+
+	l := log.New(
+		log.WithOutput(syncErrWriter),
+		log.WithLevel(options.DefaultLogLevel),
+		log.WithFormatter(format.NewFormatter(format.NewPrettyFormatPlaceholders())),
+	)
+
+	app := cli.NewApp(l, opts, v)
+	app.Version = ver
+
+	ctx = log.ContextWithLogger(ctx, l)
+
+	return app.RunContext(ctx, l, v, args)
 }
 
-func RunTerragruntCommand(t *testing.T, command string, writer io.Writer, errwriter io.Writer) error {
+// RunTerragruntCommand is [RunTerragruntCommandWithContext] under the test's context.
+func RunTerragruntCommand(
+	t *testing.T,
+	command string,
+	writer io.Writer,
+	errwriter io.Writer,
+) error {
 	t.Helper()
 
-	return RunTerragruntCommandWithContext(t, context.Background(), command, writer, errwriter)
+	return RunTerragruntCommandWithContext(t, t.Context(), command, writer, errwriter)
 }
 
-func RunTerragruntVersionCommand(t *testing.T, ver string, command string, writer io.Writer, errwriter io.Writer) error {
+// RunTerragruntVersionCommand runs command against an app that reports itself as
+// ver, which is what version constraints in the config are checked against.
+func RunTerragruntVersionCommand(
+	t *testing.T,
+	ver string,
+	command string,
+	writer io.Writer,
+	errwriter io.Writer,
+) error {
 	t.Helper()
 
-	version.Version = ver
-
-	return RunTerragruntCommand(t, command, writer, errwriter)
+	return runTerragruntCommand(t, t.Context(), ver, command, writer, errwriter)
 }
 
+// RunTerragrunt runs command with output on the process's stdout and stderr, and fails the test on error.
 func RunTerragrunt(t *testing.T, command string) {
 	t.Helper()
 
 	RunTerragruntRedirectOutput(t, command, os.Stdout, os.Stderr)
 }
 
+// LogBufferContentsLineByLine logs out one line at a time, under label.
 func LogBufferContentsLineByLine(t *testing.T, out bytes.Buffer, label string) {
 	t.Helper()
 	t.Logf("[%s] Full contents of %s:", t.Name(), label)
 
-	lines := strings.Split(out.String(), "\n")
-	for _, line := range lines {
+	lines := strings.SplitSeq(out.String(), "\n")
+	for line := range lines {
 		t.Logf("[%s] %s", t.Name(), line)
 	}
 }
 
-func RunTerragruntCommandWithOutputWithContext(t *testing.T, ctx context.Context, command string) (string, string, error) {
+// RunTerragruntCommandWithOutputWithContext runs command under ctx, logs its output, and returns its stdout and
+// stderr.
+func RunTerragruntCommandWithOutputWithContext(
+	t *testing.T,
+	ctx context.Context,
+	command string,
+) (string, string, error) {
 	t.Helper()
 
 	stdout := bytes.Buffer{}
@@ -788,13 +1156,40 @@ func RunTerragruntCommandWithOutputWithContext(t *testing.T, ctx context.Context
 	return stdout.String(), stderr.String(), err
 }
 
+// RunTerragruntCommandWithOutput is [RunTerragruntCommandWithOutputWithContext] under the test's context.
 func RunTerragruntCommandWithOutput(t *testing.T, command string) (string, string, error) {
 	t.Helper()
 
-	return RunTerragruntCommandWithOutputWithContext(t, context.Background(), command)
+	return RunTerragruntCommandWithOutputWithContext(t, t.Context(), command)
 }
 
-func RunTerragruntRedirectOutput(t *testing.T, command string, writer io.Writer, errwriter io.Writer) {
+// RunTerragruntCommandWithOutputWithVenv runs command in-process against a copy
+// of v whose writers capture output, and returns its stdout and stderr.
+func RunTerragruntCommandWithOutputWithVenv(
+	t *testing.T,
+	v *venv.Venv,
+	command string,
+) (string, string, error) {
+	t.Helper()
+
+	stdout := bytes.Buffer{}
+	stderr := bytes.Buffer{}
+
+	err := RunTerragruntCommandWithVenv(t, t.Context(), v.WithWriter(&stdout).WithErrWriter(&stderr), command)
+	LogBufferContentsLineByLine(t, stdout, "stdout")
+	LogBufferContentsLineByLine(t, stderr, "stderr")
+
+	return stdout.String(), stderr.String(), err
+}
+
+// RunTerragruntRedirectOutput runs command, writing stdout to writer and stderr to errwriter, and fails the test
+// on error. The failure message includes the output of whichever writers are [bytes.Buffer] values.
+func RunTerragruntRedirectOutput(
+	t *testing.T,
+	command string,
+	writer io.Writer,
+	errwriter io.Writer,
+) {
 	t.Helper()
 
 	if err := RunTerragruntCommand(t, command, writer, errwriter); err != nil {
@@ -808,29 +1203,53 @@ func RunTerragruntRedirectOutput(t *testing.T, command string, writer io.Writer,
 			stderr = stderrAsBuffer.String()
 		}
 
-		t.Fatalf("Failed to run Terragrunt command '%s' due to error: %s\n\nStdout: %s\n\nStderr: %s", command, errors.ErrorStack(err), stdout, stderr)
+		require.NoError(
+			t,
+			err,
+			"Failed to run Terragrunt command '%s'\n\nStdout: %s\n\nStderr: %s",
+			command,
+			stdout,
+			stderr,
+		)
 	}
 }
 
+// CreateEmptyStateFile creates an empty terraform.tfstate in testPath.
 func CreateEmptyStateFile(t *testing.T, testPath string) {
 	t.Helper()
 
 	// create empty terraform.tfstate file
-	file, err := os.Create(util.JoinPath(testPath, TerraformState))
+	file, err := os.Create(filepath.Join(testPath, TerraformState))
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 }
 
-func RunTerragruntValidateInputs(t *testing.T, moduleDir string, extraArgs []string, isSuccessTest bool) {
+// RunTerragruntValidateInputs runs `terragrunt hcl validate --inputs` with extraArgs on a copy of moduleDir, or
+// of its module subdirectory when it has one. It asserts the run succeeds when isSuccessTest is set and fails
+// otherwise.
+func RunTerragruntValidateInputs(
+	t *testing.T,
+	moduleDir string,
+	extraArgs []string,
+	isSuccessTest bool,
+) {
 	t.Helper()
 
+	// Terragrunt writes a .terragrunt-cache into whatever directory it runs in,
+	// so this runs against a copy rather than the fixture in the checked-out tree.
+	moduleDir = nestUnder(CopyEnvironment(t, moduleDir), moduleDir)
+
 	maybeNested := filepath.Join(moduleDir, "module")
-	if util.FileExists(maybeNested) {
+	if vfs.Exists(vfs.NewOSFS(), maybeNested) {
 		// Nested module test case with included file, so run terragrunt from the nested module.
 		moduleDir = maybeNested
 	}
 
-	cmd := fmt.Sprintf("terragrunt validate-inputs %s --terragrunt-log-level trace --terragrunt-non-interactive --terragrunt-working-dir %s", strings.Join(extraArgs, " "), moduleDir)
+	cmd := fmt.Sprintf(
+		"terragrunt hcl validate --inputs %s --non-interactive --working-dir %s",
+		strings.Join(extraArgs, " "),
+		moduleDir,
+	)
 	t.Logf("Command: %s", cmd)
 	_, _, err := RunTerragruntCommandWithOutput(t, cmd)
 
@@ -841,61 +1260,52 @@ func RunTerragruntValidateInputs(t *testing.T, moduleDir string, extraArgs []str
 	}
 }
 
-func CreateTmpTerragruntConfigWithParentAndChild(t *testing.T, parentPath string, childRelPath string, s3BucketName string, parentConfigFileName string, childConfigFileName string) string {
+// CreateTmpTerragruntConfigWithParentAndChild copies the parent config in parentPath and the child config at
+// childRelPath beneath it into a new temporary directory, filling in s3BucketName, and returns the path of the
+// child copy.
+func CreateTmpTerragruntConfigWithParentAndChild(
+	t *testing.T,
+	parentPath string,
+	childRelPath string,
+	s3BucketName string,
+	parentConfigFileName string,
+	childConfigFileName string,
+) string {
 	t.Helper()
 
-	tmpDir := t.TempDir()
+	tmpDir := TmpDirWOSymlinks(t)
 
-	childDestPath := util.JoinPath(tmpDir, childRelPath)
+	childDestPath := filepath.Join(tmpDir, childRelPath)
 
-	if err := os.MkdirAll(childDestPath, allPermissions); err != nil {
-		t.Fatalf("Failed to create temp dir %s due to error %v", childDestPath, err)
-	}
+	require.NoError(t, os.MkdirAll(childDestPath, allPermissions), "Failed to create temp dir %s", childDestPath)
 
-	parentTerragruntSrcPath := util.JoinPath(parentPath, parentConfigFileName)
-	parentTerragruntDestPath := util.JoinPath(tmpDir, parentConfigFileName)
-	CopyTerragruntConfigAndFillPlaceholders(t, parentTerragruntSrcPath, parentTerragruntDestPath, s3BucketName, "not-used", "not-used")
+	parentTerragruntSrcPath := filepath.Join(parentPath, parentConfigFileName)
+	parentTerragruntDestPath := filepath.Join(tmpDir, parentConfigFileName)
+	CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		parentTerragruntSrcPath,
+		parentTerragruntDestPath,
+		s3BucketName,
+		"not-used",
+		"not-used",
+	)
 
-	childTerragruntSrcPath := util.JoinPath(util.JoinPath(parentPath, childRelPath), childConfigFileName)
-	childTerragruntDestPath := util.JoinPath(childDestPath, childConfigFileName)
-	CopyTerragruntConfigAndFillPlaceholders(t, childTerragruntSrcPath, childTerragruntDestPath, s3BucketName, "not-used", "not-used")
+	childTerragruntSrcPath := filepath.Join(parentPath, childRelPath, childConfigFileName)
+	childTerragruntDestPath := filepath.Join(childDestPath, childConfigFileName)
+	CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		childTerragruntSrcPath,
+		childTerragruntDestPath,
+		s3BucketName,
+		"not-used",
+		"not-used",
+	)
 
 	return childTerragruntDestPath
 }
 
-func splitCommand(command string) []string {
-	var (
-		next   int
-		quoted byte
-		args   []string
-	)
-
-	for index := range len(command) {
-		char := command[index]
-
-		if char == '"' || char == '\'' {
-			if quoted == 0 {
-				quoted = char
-			} else if quoted == char && index > 0 && command[index-1] != '\\' {
-				quoted = 0
-			}
-		}
-
-		if quoted != 0 || char != ' ' {
-			continue
-		}
-
-		arg := strings.TrimSpace(command[next:index])
-		next = index + 1
-
-		if arg != "" {
-			args = append(args, arg)
-		}
-	}
-
-	return append(args, command[next:])
-}
-
+// IsTerragruntProviderCacheEnabled reports whether TG_PROVIDER_CACHE or TERRAGRUNT_PROVIDER_CACHE is set to
+// true. It fails the test when either holds a value that is not a boolean.
 func IsTerragruntProviderCacheEnabled(t *testing.T) bool {
 	t.Helper()
 
@@ -913,9 +1323,153 @@ func IsTerragruntProviderCacheEnabled(t *testing.T) bool {
 	return false
 }
 
-func CreateGitRepo(t *testing.T, dir string) {
+// HCLFilesInDir returns a list of all HCL files in a directory.
+func HCLFilesInDir(t *testing.T, dir string) []string {
 	t.Helper()
 
-	commandOutput, err := exec.Command("git", "init", dir).CombinedOutput()
-	require.NoErrorf(t, err, "Error initializing git repo: %v\n%s", err, string(commandOutput))
+	files := []string{}
+
+	walkFn := func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if d.IsDir() {
+			return nil
+		}
+
+		if strings.HasSuffix(path, ".hcl") {
+			files = append(files, path)
+		}
+
+		return nil
+	}
+
+	err := filepath.WalkDir(dir, walkFn)
+	require.NoError(t, err)
+
+	return files
+}
+
+// CopyDir copies the contents of the directory at src to dst.
+func CopyDir(t *testing.T, src, dst string) {
+	t.Helper()
+
+	// First, ensure the destination directory exists
+	require.NoError(t, os.MkdirAll(dst, allPermissions))
+
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		require.NoError(t, err)
+
+		relPath, err := filepath.Rel(src, path)
+		require.NoError(t, err)
+
+		dstPath := filepath.Join(dst, relPath)
+
+		if d.IsDir() {
+			// Get the source directory info to preserve permissions
+			srcInfo, err := os.Stat(path)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(dstPath, srcInfo.Mode()))
+		} else {
+			// Ensure parent directory exists
+			parentDir := filepath.Dir(dstPath)
+			require.NoError(t, os.MkdirAll(parentDir, allPermissions))
+			CopyFile(t, path, dstPath)
+		}
+
+		return nil
+	})
+
+	require.NoError(t, err)
+}
+
+// CopyFile copies a single file from src to dst and preserves permissions.
+func CopyFile(t *testing.T, src, dst string) {
+	t.Helper()
+
+	sourceFile, err := os.Open(src)
+	require.NoError(t, err)
+
+	defer func() {
+		require.NoError(t, sourceFile.Close())
+	}()
+
+	destFile, err := os.Create(dst)
+	require.NoError(t, err)
+
+	_, err = io.Copy(destFile, sourceFile)
+	require.NoError(t, errors.Join(err, destFile.Close()))
+
+	sourceInfo, err := os.Stat(src)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Chmod(dst, sourceInfo.Mode()))
+}
+
+// isAWSResourceNotFoundError checks if an error indicates that an AWS resource (S3 bucket, DynamoDB table, etc.) was not found
+func isAWSResourceNotFoundError(err error) bool {
+	var apiErr smithy.APIError
+
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NoSuchBucket" ||
+		apiErr.ErrorCode() == "NotFound" ||
+		apiErr.ErrorCode() == "ResourceNotFoundException")
+}
+
+// GzipHandler gzip-compresses responses when the client accepts gzip encoding.
+func GzipHandler(l log.Logger, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
+		if !strings.Contains(req.Header.Get("Accept-Encoding"), "gzip") {
+			h.ServeHTTP(resp, req)
+			return
+		}
+
+		gz := gzip.NewWriter(resp)
+
+		defer func() {
+			if err := gz.Close(); err != nil {
+				l.Debugf("Failed to finish gzip response for %s: %v", req.URL.Path, err)
+			}
+		}()
+
+		h.ServeHTTP(&gzipResponseWriter{ResponseWriter: resp, gz: gz}, req)
+	})
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+}
+
+func (w *gzipResponseWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+
+	w.wroteHeader = true
+
+	// length no longer matches once the body is compressed
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+
+	return w.gz.Write(b)
+}
+
+// logS3DeleteErrors reports every object a DeleteObjects call refused to delete, so a bucket that stays
+// non-empty names its leftover versions in the test log.
+func logS3DeleteErrors(t *testing.T, bucketName string, errs []s3types.Error) {
+	t.Helper()
+
+	for _, e := range errs {
+		t.Logf("S3 bucket %s: could not delete %s version %s: %s: %s",
+			bucketName, aws.ToString(e.Key), aws.ToString(e.VersionId), aws.ToString(e.Code), aws.ToString(e.Message))
+	}
 }

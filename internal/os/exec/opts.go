@@ -3,21 +3,12 @@ package exec
 import (
 	"time"
 
-	"github.com/gruntwork-io/go-commons/collections"
-	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/internal/os/signal"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 )
-
-const envVarsListFormat = "%s=%s"
 
 // Option is type for passing options to the Cmd.
 type Option func(*Cmd)
-
-// WithLogger sets Logger to the Cmd.
-func WithLogger(logger log.Logger) Option {
-	return func(cmd *Cmd) {
-		cmd.logger = logger
-	}
-}
 
 // WithUsePTY enables a pty for the Cmd.
 func WithUsePTY(state bool) Option {
@@ -26,10 +17,10 @@ func WithUsePTY(state bool) Option {
 	}
 }
 
-// WithEnv sets envs to the Cmd.
+// WithEnv overrides the environment [Command] took from the venv.
 func WithEnv(env map[string]string) Option {
 	return func(cmd *Cmd) {
-		cmd.Env = collections.KeyValueStringSliceWithFormat(env, envVarsListFormat)
+		cmd.SetEnv(venv.Environ(env))
 	}
 }
 
@@ -37,5 +28,22 @@ func WithEnv(env map[string]string) Option {
 func WithForwardSignalDelay(delay time.Duration) Option {
 	return func(cmd *Cmd) {
 		cmd.forwardSignalDelay = delay
+	}
+}
+
+// WithSignalNotifier sets the source [Cmd.ForwardSignal] watches for a repeat of the
+// signal it is holding. The default watches the OS.
+func WithSignalNotifier(notifier signal.NotifierFunc) Option {
+	return func(cmd *Cmd) {
+		cmd.notifier = notifier
+	}
+}
+
+// WithGracefulShutdownDelay sets the time to wait for a process to exit gracefully
+// after sending an interrupt signal before escalating to SIGKILL.
+// This allows processes like Terraform to clean up child processes (e.g., provider plugins).
+func WithGracefulShutdownDelay(delay time.Duration) Option {
+	return func(cmd *Cmd) {
+		cmd.vc.SetWaitDelay(delay)
 	}
 }

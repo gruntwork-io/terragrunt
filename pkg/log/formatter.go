@@ -1,7 +1,8 @@
 package log
 
 import (
-	"github.com/gruntwork-io/terragrunt/internal/errors"
+	"errors"
+
 	"github.com/sirupsen/logrus"
 )
 
@@ -39,8 +40,8 @@ type Formatter interface {
 // Entry is the final logging entry.
 type Entry struct {
 	*logrus.Entry
-	Level  Level
 	Fields Fields
+	Level  Level
 }
 
 // fromLogrusFormatter converts call from logrus.Formatter interface to our long.Formatter interface.
@@ -50,7 +51,7 @@ type fromLogrusFormatter struct {
 
 func (f *fromLogrusFormatter) Format(parent *logrus.Entry) ([]byte, error) {
 	if parent == nil {
-		return nil, errors.Errorf("nil entry provided")
+		return nil, errors.New("nil entry provided")
 	}
 
 	entry := &Entry{

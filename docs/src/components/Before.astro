@@ -1,0 +1,35 @@
+---
+/**
+ * Conditionally renders its children only when the latest Terragrunt release
+ * is older than the specified semver version (i.e., the version has NOT been
+ * released yet).
+ *
+ * In dev mode, the version is always treated as released so that Before content
+ * is hidden during local development (mirroring how Since shows new content).
+ *
+ * `version` must have the form vX.Y.Z; any other form fails the build.
+ *
+ * Usage in .mdx files:
+ *   <Before version="v1.1.0">
+ *     Content shown only when the latest release is < v1.1.0
+ *   </Before>
+ *
+ * IMPORTANT: Do not use markdown headings (##, ###, etc.) inside <Before>.
+ * Starlight extracts headings at build time before the component renders,
+ * so hidden headings will still appear in the Table of Contents.
+ */
+import { isPublished } from '@lib/release';
+import { assertReleaseVersion } from '@lib/versions';
+
+interface Props {
+  version: string;
+}
+
+const { version } = Astro.props;
+
+assertReleaseVersion(version);
+
+const published = await isPublished(version);
+---
+
+{!published && <slot />}

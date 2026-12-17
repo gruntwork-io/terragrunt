@@ -1,0 +1,14 @@
+---
+name: no-hooks
+description: Disable Terragrunt hooks during run.
+lookup: true
+type: bool
+env:
+  - TG_NO_HOOKS
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Skip Terragrunt hooks during a run.
+
+When enabled, Terragrunt does not execute configured `before_hook`, `after_hook`, or `error_hook` blocks for the run.

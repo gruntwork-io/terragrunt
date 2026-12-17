@@ -1,158 +1,485 @@
+//go:build tf
+
 package test_test
 
 import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gruntwork-io/terragrunt/internal/report"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
-	"github.com/gruntwork-io/terragrunt/util"
+	"github.com/hashicorp/hcl/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"testing"
 )
 
 const (
-	testExcludeByDefault       = "fixtures/exclude/default"
-	testExcludeDisabled        = "fixtures/exclude/disabled"
-	testExcludeByAction        = "fixtures/exclude/action"
-	testExcludeByFlags         = "fixtures/exclude/feature-flags"
-	testExcludeDependencies    = "fixtures/exclude/dependencies"
-	testExcludeAllExceptOutput = "fixtures/exclude/all-except-output"
+	testExcludeComprehensive                     = "fixtures/exclude/comprehensive"
+	testExcludeNullString                        = "fixtures/exclude/null-string"
+	testExcludeDependencyOutput                  = "fixtures/exclude/dependency-output"
+	testExcludeExposedIncludeMissingDependencies = "fixtures/exclude/exposed-include-missing-dependencies"
 )
 
-func TestExcludeByDefault(t *testing.T) {
-	t.Parallel()
-
-	cleanupTerraformFolder(t, testExcludeByDefault)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeByDefault)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeByDefault)
-
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
-
-	require.NoError(t, err)
-
-	assert.Contains(t, stderr, "app1")
-	assert.NotContains(t, stderr, "app2")
+// expectedResult defines the expected outcome for a unit in a test case.
+type expectedResult struct {
+	result string
+	reason string
 }
 
-func TestExcludeDisabled(t *testing.T) {
-	t.Parallel()
-
-	cleanupTerraformFolder(t, testExcludeDisabled)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeDisabled)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeDisabled)
-
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
-
-	require.NoError(t, err)
-
-	assert.Contains(t, stderr, "app1")
-	assert.Contains(t, stderr, "app2")
+// excludeTestCase defines a single test case for the exclude block behavior.
+type excludeTestCase struct {
+	expectedUnits   map[string]expectedResult
+	name            string
+	command         string
+	workingDir      string
+	featureFlags    []string
+	runAll          bool
+	expectEarlyExit bool
+	expectRuns      bool
 }
 
-func TestExcludeApply(t *testing.T) {
+func TestTFExcludeBlockBehavior(t *testing.T) {
 	t.Parallel()
 
-	cleanupTerraformFolder(t, testExcludeByAction)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeByAction)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeByAction)
+	testCases := []*excludeTestCase{
+		// ========== Run --all Mode Tests ==========
+		{
+			name:    "run_all_basic_exclusion",
+			command: "plan",
+			runAll:  true,
+			expectedUnits: map[string]expectedResult{
+				"always-excluded": {result: "excluded", reason: "exclude block"},
+				"never-excluded":  {result: "succeeded"},
+				"normal-unit":     {result: "succeeded"},
+			},
+		},
+		{
+			name:    "run_all_action_specific_plan",
+			command: "plan",
+			runAll:  true,
+			expectedUnits: map[string]expectedResult{
+				"exclude-plan-only":  {result: "excluded", reason: "exclude block"},
+				"exclude-apply-only": {result: "succeeded"},
+			},
+		},
+		{
+			name:    "run_all_action_specific_apply",
+			command: "apply -auto-approve",
+			runAll:  true,
+			expectedUnits: map[string]expectedResult{
+				"exclude-plan-only":  {result: "succeeded"},
+				"exclude-apply-only": {result: "excluded", reason: "exclude block"},
+			},
+		},
+		{
+			name:    "run_all_all_except_output_apply",
+			command: "apply -auto-approve",
+			runAll:  true,
+			expectedUnits: map[string]expectedResult{
+				"exclude-all-except-output": {result: "excluded", reason: "exclude block"},
+			},
+		},
+		{
+			name:    "run_all_all_except_output_cmd",
+			command: "output",
+			runAll:  true,
+			expectedUnits: map[string]expectedResult{
+				"exclude-all-except-output": {result: "succeeded"},
+			},
+		},
+		{
+			name:    "run_all_ignores_no_run",
+			command: "plan",
+			runAll:  true,
+			expectedUnits: map[string]expectedResult{
+				"no-run-true":  {result: "excluded", reason: "exclude block"},
+				"no-run-false": {result: "excluded", reason: "exclude block"},
+				"normal-unit":  {result: "succeeded"},
+			},
+		},
+		{
+			name:         "run_all_feature_flag_true",
+			command:      "plan",
+			runAll:       true,
+			featureFlags: []string{"exclude=true"},
+			expectedUnits: map[string]expectedResult{
+				"conditional-flag": {result: "excluded", reason: "exclude block"},
+			},
+		},
+		{
+			name:         "run_all_feature_flag_false",
+			command:      "plan",
+			runAll:       true,
+			featureFlags: []string{"exclude=false"},
+			expectedUnits: map[string]expectedResult{
+				"conditional-flag": {result: "succeeded"},
+			},
+		},
+		{
+			name:         "run_all_exclude_dependencies_true",
+			command:      "plan",
+			runAll:       true,
+			featureFlags: []string{"exclude=true", "exclude_deps=true"},
+			expectedUnits: map[string]expectedResult{
+				"with-dep": {result: "excluded", reason: "exclude block"},
+				"dep-unit": {result: "excluded", reason: "exclude block"},
+			},
+		},
+		{
+			name:         "run_all_exclude_dependencies_false",
+			command:      "plan",
+			runAll:       true,
+			featureFlags: []string{"exclude=true", "exclude_deps=false"},
+			expectedUnits: map[string]expectedResult{
+				"with-dep": {result: "excluded", reason: "exclude block"},
+				"dep-unit": {result: "succeeded"},
+			},
+		},
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all plan --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+		// ========== Single Unit Mode Tests ==========
+		// Single-unit mode uses stderr to verify behavior since reports are not generated
+		{
+			name:            "single_no_run_true_early_exit",
+			command:         "plan",
+			runAll:          false,
+			workingDir:      "no-run-true",
+			expectEarlyExit: true,
+		},
+		{
+			name:       "single_no_run_false_runs",
+			command:    "plan",
+			runAll:     false,
+			workingDir: "no-run-false",
+			expectRuns: true,
+		},
+		{
+			name:       "single_no_run_not_set_runs",
+			command:    "plan",
+			runAll:     false,
+			workingDir: "no-run-not-set",
+			expectRuns: true,
+		},
+		{
+			name:       "single_action_mismatch_runs",
+			command:    "apply -auto-approve",
+			runAll:     false,
+			workingDir: "action-mismatch",
+			expectRuns: true,
+		},
+		{
+			name:            "single_conditional_no_run_excluded",
+			command:         "plan",
+			runAll:          false,
+			workingDir:      "conditional-no-run",
+			expectEarlyExit: true,
+		},
+		{
+			name:         "single_conditional_no_run_runs",
+			command:      "plan",
+			runAll:       false,
+			workingDir:   "conditional-no-run",
+			featureFlags: []string{"enable_unit=true"},
+			expectRuns:   true,
+		},
+	}
 
-	require.NoError(t, err)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Contains(t, stderr, "exclude-apply")
-	assert.NotContains(t, stderr, "exclude-plan")
+			helpers.CleanupTerraformFolder(t, testExcludeComprehensive)
+			tmpEnvPath := helpers.CopyEnvironment(t, testExcludeComprehensive)
 
-	_, stderr, err = helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+			var rootPath string
+			if tc.runAll {
+				rootPath = filepath.Join(tmpEnvPath, testExcludeComprehensive)
+			} else {
+				rootPath = filepath.Join(tmpEnvPath, testExcludeComprehensive, tc.workingDir)
+			}
 
-	require.NoError(t, err)
+			reportFile := filepath.Join(t.TempDir(), "report.json")
 
-	// should be applied only exclude-plan
-	assert.Contains(t, stderr, "exclude-plan")
-	assert.NotContains(t, stderr, "exclude-apply")
+			cmd := buildExcludeTestCommand(tc, rootPath, reportFile)
+
+			_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+			require.NoError(t, err)
+
+			if !tc.runAll {
+				if tc.expectEarlyExit {
+					assert.Contains(t, stderr, "Early exit in terragrunt unit")
+					assert.Contains(t, stderr, "due to exclude block with no_run = true")
+				}
+
+				if tc.expectRuns {
+					assert.NotContains(t, stderr, "Early exit in terragrunt unit")
+					assert.NotContains(t, stderr, "due to exclude block with no_run = true")
+				}
+
+				return
+			}
+
+			runs, err := report.ParseJSONRunsFromFile(vfs.NewOSFS(), reportFile)
+			require.NoError(t, err, "Failed to parse report file")
+
+			for unitName, expected := range tc.expectedUnits {
+				run := runs.FindByName(unitName)
+				require.NotNil(
+					t,
+					run,
+					"unit %s not found in report. Found: %v",
+					unitName,
+					runs.Names(),
+				)
+				assert.Equal(
+					t,
+					expected.result,
+					run.Result,
+					"unit %s: expected result %q, got %q",
+					unitName,
+					expected.result,
+					run.Result,
+				)
+
+				switch expected.result {
+				case "excluded":
+					require.NotEmpty(
+						t,
+						expected.reason,
+						"test bug: excluded unit %s must specify expected reason",
+						unitName,
+					)
+					require.NotNil(
+						t,
+						run.Reason,
+						"unit %s: expected reason %q but got nil",
+						unitName,
+						expected.reason,
+					)
+					assert.Equal(
+						t,
+						expected.reason,
+						*run.Reason,
+						"unit %s: expected reason %q, got %q",
+						unitName,
+						expected.reason,
+						*run.Reason,
+					)
+				case "succeeded":
+					assert.Nil(
+						t,
+						run.Reason,
+						"unit %s: succeeded units should not have a reason, got %v",
+						unitName,
+						run.Reason,
+					)
+				default:
+					require.FailNowf(t, "unexpected result", "Unexpected result %q for unit %s", expected.result, unitName)
+				}
+			}
+		})
+	}
 }
 
-func TestExcludeByFeatureFlagDefault(t *testing.T) {
-	t.Parallel()
+// buildExcludeTestCommand constructs the terragrunt command for a test case.
+func buildExcludeTestCommand(tc *excludeTestCase, rootPath, reportFile string) string {
+	if tc.runAll {
+		cmd := fmt.Sprintf(
+			"terragrunt run --all --non-interactive --working-dir %s "+
+				"--report-file %s --report-format json",
+			rootPath,
+			reportFile,
+		)
 
-	cleanupTerraformFolder(t, testExcludeByFlags)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeByFlags)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeByFlags)
+		var cmdSB strings.Builder
+		for _, flag := range tc.featureFlags {
+			cmdSB.WriteString(" --feature " + flag)
+		}
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+		cmd += cmdSB.String()
 
-	require.NoError(t, err)
+		cmd += " -- " + tc.command
 
-	assert.Contains(t, stderr, "app1")
-	assert.NotContains(t, stderr, "app2")
+		return cmd
+	}
+
+	cmd := fmt.Sprintf(
+		"terragrunt %s --non-interactive --working-dir %s",
+		tc.command,
+		rootPath,
+	)
+
+	var cmdSB strings.Builder
+	for _, flag := range tc.featureFlags {
+		cmdSB.WriteString(" --feature " + flag)
+	}
+
+	cmd += cmdSB.String()
+
+	return cmd
 }
 
-func TestExcludeByFeatureFlag(t *testing.T) {
+// TestTFExcludeBlockFeatureFlagDefaultInDependency tests that when a dependency unit
+// defines feature flags with defaults and uses them in an exclude block, the dependent
+// unit can still parse the dependency's config without errors.
+// This reproduces https://github.com/gruntwork-io/terragrunt/issues/4395
+func TestTFExcludeBlockFeatureFlagDefaultInDependency(t *testing.T) {
 	t.Parallel()
 
-	cleanupTerraformFolder(t, testExcludeByFlags)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeByFlags)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeByFlags)
+	testFixturePath := "fixtures/exclude/dependency-feature-flags"
+	helpers.CleanupTerraformFolder(t, testFixturePath)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, testFixturePath, "dependent-unit")
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply --feature exclude2=false --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	cmd := "terragrunt plan --non-interactive --working-dir " + rootPath
 
-	require.NoError(t, err)
-
-	assert.Contains(t, stderr, "app1")
-	assert.Contains(t, stderr, "app2")
+	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+	// The bug causes: "Error: Attempt to get attribute from null value"
+	// when parsing the dependency's exclude block that uses feature flags
+	assert.NotContains(t, stderr, "Attempt to get attribute from null value",
+		"Feature flag defaults should be available when parsing dependency configs")
+	require.NoError(
+		t,
+		err,
+		"terragrunt plan should succeed when dependency has feature flags in exclude block",
+	)
 }
 
-func TestExcludeAllByFeatureFlag(t *testing.T) {
+// TestTFExcludeBlockFeatureFlagDefaultRunAll tests the run-all scenario where
+// all units are parsed and one has feature flags with defaults in exclude blocks.
+func TestTFExcludeBlockFeatureFlagDefaultRunAll(t *testing.T) {
 	t.Parallel()
 
-	cleanupTerraformFolder(t, testExcludeByFlags)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeByFlags)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeByFlags)
+	testFixturePath := "fixtures/exclude/dependency-feature-flags"
+	helpers.CleanupTerraformFolder(t, testFixturePath)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, testFixturePath)
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply --feature exclude1=true --feature exclude2=true --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	reportFile := filepath.Join(t.TempDir(), "report.json")
 
-	require.NoError(t, err)
+	cmd := fmt.Sprintf(
+		"terragrunt run --all --non-interactive --working-dir %s --report-file %s --report-format json -- plan",
+		rootPath,
+		reportFile,
+	)
 
-	assert.NotContains(t, stderr, "app1")
-	assert.NotContains(t, stderr, "app2")
+	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+	assert.NotContains(t, stderr, "Attempt to get attribute from null value",
+		"Feature flag defaults should be available when parsing configs in run-all mode")
+	require.NoError(
+		t,
+		err,
+		"terragrunt run-all plan should succeed with feature flags in exclude blocks",
+	)
 }
 
-func TestExcludeDependencies(t *testing.T) {
+// TestTFExcludeBlockNullStringDiscovery tests that find and list keep units whose exclude block reads a null string, where they used to panic.
+func TestTFExcludeBlockNullStringDiscovery(t *testing.T) {
 	t.Parallel()
 
-	cleanupTerraformFolder(t, testExcludeDependencies)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeDependencies)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeDependencies)
+	for _, command := range []string{"find --dag", "list --dag"} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply -auto-approve --feature exclude=false --feature exclude_dependencies=false --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
-	require.NoError(t, err)
+			tmpEnvPath := helpers.CopyEnvironment(t, testExcludeNullString)
+			rootPath := filepath.Join(tmpEnvPath, testExcludeNullString)
 
-	assert.Contains(t, stderr, "dep")
-	assert.Contains(t, stderr, "app1")
-
-	_, stderr, err = helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply -auto-approve --feature exclude=true --feature exclude_dependencies=false --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
-
-	require.NoError(t, err)
-
-	assert.Contains(t, stderr, "dep")
-	assert.NotContains(t, stderr, "app1")
+			stdout, _, err := helpers.RunTerragruntCommandWithOutput(
+				t,
+				"terragrunt "+command+" --no-color --working-dir "+rootPath,
+			)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{"dep", "null-string"}, strings.Fields(stdout))
+		})
+	}
 }
 
-func TestExcludeAllExceptOutput(t *testing.T) {
+// TestTFExcludeBlockNullStringRunAll tests that run --all with a null string unit fails before any unit runs.
+func TestTFExcludeBlockNullStringRunAll(t *testing.T) {
 	t.Parallel()
 
-	cleanupTerraformFolder(t, testExcludeAllExceptOutput)
-	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeAllExceptOutput)
-	rootPath := util.JoinPath(tmpEnvPath, testExcludeAllExceptOutput)
+	helpers.CleanupTerraformFolder(t, testExcludeNullString)
+	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeNullString)
+	rootPath := filepath.Join(tmpEnvPath, testExcludeNullString)
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	reportFile := filepath.Join(t.TempDir(), "report.json")
+
+	cmd := fmt.Sprintf(
+		"terragrunt run --all --non-interactive --working-dir %s --report-file %s --report-format json -- plan",
+		rootPath,
+		reportFile,
+	)
+
+	_, _, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+
+	var diags hcl.Diagnostics
+
+	require.ErrorAs(t, err, &diags)
+	require.Len(t, diags, 1)
+	assert.Equal(t, "Unsuitable value: null value is not allowed", diags[0].Detail)
+
+	runs, err := report.ParseJSONRunsFromFile(vfs.NewOSFS(), reportFile)
+	require.NoError(t, err)
+	assert.Empty(t, runs, "Found: %v", runs.Names())
+}
+
+func TestTFExcludeBlockReadsExposedIncludeWithMissingDependenciesDir(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testExcludeExposedIncludeMissingDependencies)
+	tmpEnvPath := helpers.CopyEnvironment(t, testExcludeExposedIncludeMissingDependencies)
+	rootPath := filepath.Join(tmpEnvPath, testExcludeExposedIncludeMissingDependencies)
+
+	reportFile := filepath.Join(t.TempDir(), "report.json")
+
+	cmd := fmt.Sprintf(
+		"terragrunt run --all --non-interactive --working-dir %s --report-file %s --report-format json -- plan",
+		rootPath,
+		reportFile,
+	)
+
+	_, _, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
 	require.NoError(t, err)
 
-	assert.NotContains(t, stderr, "app1")
-	assert.Contains(t, stderr, "app2")
-
-	_, stderr, err = helpers.RunTerragruntCommandWithOutput(t, "terragrunt run-all output --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	runs, err := report.ParseJSONRunsFromFile(vfs.NewOSFS(), reportFile)
 	require.NoError(t, err)
 
-	assert.Contains(t, stderr, "app1")
-	assert.Contains(t, stderr, "app2")
+	run := runs.FindByName("unit")
+	require.NotNil(t, run, "Found: %v", runs.Names())
+	assert.Equal(t, string(report.ResultExcluded), run.Result)
+}
+
+// TestTFExcludeBlockDependencyOutputErrors tests that run --all and single unit runs reject an exclude block that reads a dependency output.
+func TestTFExcludeBlockDependencyOutputErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		command string
+		dir     string
+	}{
+		{name: "run all", command: "run --all"},
+		{name: "run", command: "run", dir: "unit"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tmpEnvPath := helpers.CopyEnvironment(t, testExcludeDependencyOutput)
+			rootPath := filepath.Join(tmpEnvPath, testExcludeDependencyOutput)
+
+			_, _, err := helpers.RunTerragruntCommandWithOutput(
+				t,
+				"terragrunt "+tt.command+" --non-interactive --working-dir "+filepath.Join(rootPath, tt.dir)+" -- plan",
+			)
+
+			var excludeErr config.ExcludeReferencesDependencyError
+			require.ErrorAs(t, err, &excludeErr)
+			assert.Equal(t, filepath.Join(rootPath, "unit", "terragrunt.hcl"), excludeErr.ConfigPath)
+		})
+	}
 }

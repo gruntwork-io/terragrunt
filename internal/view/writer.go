@@ -3,12 +3,12 @@ package view
 import (
 	"fmt"
 	"io"
+	"slices"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
 	"github.com/gruntwork-io/terragrunt/internal/view/diagnostic"
-	"github.com/gruntwork-io/terragrunt/util"
 )
 
+// Render formats diagnostics and configuration paths for a [Writer].
 type Render interface {
 	// Diagnostics renders early diagnostics, resulting from argument parsing.
 	Diagnostics(diags diagnostic.Diagnostics) (string, error)
@@ -23,6 +23,7 @@ type Writer struct {
 	render Render
 }
 
+// NewWriter returns a [Writer] that formats output with render and writes it to writer.
 func NewWriter(writer io.Writer, render Render) *Writer {
 	return &Writer{
 		Writer: writer,
@@ -30,6 +31,7 @@ func NewWriter(writer io.Writer, render Render) *Writer {
 	}
 }
 
+// Diagnostics writes diags as the [Render] formats them.
 func (writer *Writer) Diagnostics(diags diagnostic.Diagnostics) error {
 	output, err := writer.render.Diagnostics(diags)
 	if err != nil {
@@ -39,11 +41,13 @@ func (writer *Writer) Diagnostics(diags diagnostic.Diagnostics) error {
 	return writer.output(output)
 }
 
+// ShowConfigPath writes each distinct file that diags point into, in order of first appearance.
 func (writer *Writer) ShowConfigPath(diags diagnostic.Diagnostics) error {
-	var filenames []string
+	filenames := []string{}
 
 	for _, diag := range diags {
-		if diag.Range != nil && diag.Range.Filename != "" && !util.ListContainsElement(filenames, diag.Range.Filename) {
+		if diag.Range != nil && diag.Range.Filename != "" &&
+			!slices.Contains(filenames, diag.Range.Filename) {
 			filenames = append(filenames, diag.Range.Filename)
 		}
 	}
@@ -58,7 +62,7 @@ func (writer *Writer) ShowConfigPath(diags diagnostic.Diagnostics) error {
 
 func (writer *Writer) output(output string) error {
 	if _, err := fmt.Fprint(writer, output); err != nil {
-		return errors.New(err)
+		return err
 	}
 
 	return nil

@@ -6,12 +6,12 @@ package strict_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
+	"errors"
+
 	"github.com/gruntwork-io/terragrunt/internal/strict"
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
@@ -103,7 +103,11 @@ var (
 func newTestLogger() (log.Logger, *bytes.Buffer) {
 	formatter := format.NewFormatter(placeholders.Placeholders{placeholders.Message()})
 	output := new(bytes.Buffer)
-	logger := log.New(log.WithOutput(output), log.WithLevel(log.InfoLevel), log.WithFormatter(formatter))
+	logger := log.New(
+		log.WithOutput(output),
+		log.WithLevel(log.InfoLevel),
+		log.WithFormatter(formatter),
+	)
 
 	return logger, output
 }
@@ -124,80 +128,85 @@ func TestEnableControl(t *testing.T) {
 	t.Parallel()
 
 	type testEnableControl struct {
-		controlName string
 		expectedErr error
+		controlName string
 	}
 
 	testCases := []struct {
+		expectedCompletedMsg    string
 		enableControls          []testEnableControl
 		expectedEnabledControls []string
-		expectedCompletedMsg    string
 	}{
 		{
-			[]testEnableControl{
+			enableControls: []testEnableControl{
 				{
-					testOngoingAName,
-					nil,
+					controlName: testOngoingAName,
 				},
 				{
-					testOngoingCName,
-					nil,
+					controlName: testOngoingCName,
 				},
 				{
-					testCompletedAName,
-					nil,
+					controlName: testCompletedAName,
 				},
 				{
-					testCompletedCName,
-					nil,
+					controlName: testCompletedCName,
 				},
 				{
-					"invalid",
-					strict.NewInvalidControlNameError([]string{testOngoingAName, testOngoingBName, testOngoingCName, testParentAName}),
-				},
-			},
-			[]string{testOngoingAName, testOngoingSubAName, testOngoingCName, testCompletedAName, testCompletedCName},
-			fmt.Sprintf(strict.CompletedControlsFmt, strict.ControlNames([]string{testCompletedAName, testCompletedCName})),
-		},
-		{
-			[]testEnableControl{
-				{
-					testOngoingBName,
-					nil,
-				},
-				{
-					testCompletedBName,
-					nil,
+					controlName: "invalid",
+					expectedErr: strict.NewInvalidControlNameError(
+						[]string{
+							testOngoingAName,
+							testOngoingBName,
+							testOngoingCName,
+							testParentAName,
+						},
+					),
 				},
 			},
-			[]string{testOngoingBName, testCompletedBName},
-			fmt.Sprintf(strict.CompletedControlsFmt, strict.ControlNames([]string{testCompletedBName})),
+			expectedEnabledControls: []string{
+				testOngoingAName,
+				testOngoingSubAName,
+				testOngoingCName,
+				testCompletedAName,
+				testCompletedCName,
+			},
+			expectedCompletedMsg: strict.NewCompletedControlsWarning([]string{testCompletedAName, testCompletedCName}).
+				String(),
 		},
 		{
-			[]testEnableControl{},
-			[]string{},
-			"",
-		},
-		{
-			[]testEnableControl{
+			enableControls: []testEnableControl{
 				{
-					testParentAName,
-					nil,
+					controlName: testOngoingBName,
+				},
+				{
+					controlName: testCompletedBName,
 				},
 			},
-			[]string{testParentAName, testOngoingSubAName},
-			"",
+			expectedEnabledControls: []string{testOngoingBName, testCompletedBName},
+			expectedCompletedMsg: strict.NewCompletedControlsWarning([]string{testCompletedBName}).
+				String(),
+		},
+		{
+			enableControls:          []testEnableControl{},
+			expectedEnabledControls: []string{},
+		},
+		{
+			enableControls: []testEnableControl{
+				{
+					controlName: testParentAName,
+				},
+			},
+			expectedEnabledControls: []string{testParentAName, testOngoingSubAName},
 		},
 	}
 
-	for i, testCase := range testCases {
+	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("testCase-%d", i), func(t *testing.T) {
 			t.Parallel()
 
 			controls := newTestControls()
 
-			for _, testEnableControl := range testCase.enableControls {
-
+			for _, testEnableControl := range tc.enableControls {
 				err := controls.EnableControl(testEnableControl.controlName)
 
 				if testEnableControl.expectedErr != nil {
@@ -215,27 +224,36 @@ func TestEnableControl(t *testing.T) {
 				if control.GetEnabled() {
 					actualEnabledControls = append(actualEnabledControls, control.GetName())
 				}
+
 				for _, subcontrol := range control.GetSubcontrols() {
 					if subcontrol.GetEnabled() {
 						actualEnabledControls = append(actualEnabledControls, subcontrol.GetName())
 					}
 				}
-
 			}
 
-			assert.ElementsMatch(t, testCase.expectedEnabledControls, actualEnabledControls)
+			assert.ElementsMatch(t, tc.expectedEnabledControls, actualEnabledControls)
 
 			logger, output := newTestLogger()
 
-			controls.LogEnabled(logger)
+			requestedNames := make([]string, 0, len(tc.enableControls))
 
-			if testCase.expectedCompletedMsg == "" {
+			for _, ec := range tc.enableControls {
+				if ec.expectedErr == nil {
+					requestedNames = append(requestedNames, ec.controlName)
+				}
+			}
+
+			controls.LogEnabled(logger)
+			controls.LogCompletedControls(logger, requestedNames)
+
+			if tc.expectedCompletedMsg == "" {
 				assert.Empty(t, output.String())
 
 				return
 			}
 
-			assert.Contains(t, strings.TrimSpace(output.String()), testCase.expectedCompletedMsg)
+			assert.Contains(t, strings.TrimSpace(output.String()), tc.expectedCompletedMsg)
 		})
 	}
 }
@@ -244,26 +262,33 @@ func TestEnableStrictMode(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		enableStrictMode        bool
 		expectedEnabledControls []string
+		enableStrictMode        bool
 	}{
 		{
-			true,
-			[]string{testParentAName, testOngoingSubAName, testOngoingAName, testOngoingSubAName, testOngoingBName, testOngoingCName},
+			enableStrictMode: true,
+			expectedEnabledControls: []string{
+				testParentAName,
+				testOngoingSubAName,
+				testOngoingAName,
+				testOngoingSubAName,
+				testOngoingBName,
+				testOngoingCName,
+			},
 		},
 		{
-			false,
-			[]string{},
+			enableStrictMode:        false,
+			expectedEnabledControls: []string{},
 		},
 	}
 
-	for i, testCase := range testCases {
+	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("testCase-%d", i), func(t *testing.T) {
 			t.Parallel()
 
 			controls := newTestControls()
 
-			if testCase.enableStrictMode {
+			if tc.enableStrictMode {
 				controls.FilterByStatus(strict.ActiveStatus).Enable()
 			}
 
@@ -273,6 +298,7 @@ func TestEnableStrictMode(t *testing.T) {
 				if control.GetEnabled() {
 					actualEnabledControls = append(actualEnabledControls, control.GetName())
 				}
+
 				for _, subcontrol := range control.GetSubcontrols() {
 					if subcontrol.GetEnabled() {
 						actualEnabledControls = append(actualEnabledControls, subcontrol.GetName())
@@ -280,7 +306,7 @@ func TestEnableStrictMode(t *testing.T) {
 				}
 			}
 
-			assert.ElementsMatch(t, testCase.expectedEnabledControls, actualEnabledControls)
+			assert.ElementsMatch(t, tc.expectedEnabledControls, actualEnabledControls)
 
 			logger, output := newTestLogger()
 
@@ -290,12 +316,82 @@ func TestEnableStrictMode(t *testing.T) {
 	}
 }
 
+// TestLogCompletedControlsWithParentAndCompletedSubcontrol tests that LogCompletedControls
+// only warns about explicitly requested controls, not implicitly enabled subcontrols.
+// This is a regression test for https://github.com/gruntwork-io/terragrunt/issues/5293
+func TestLogCompletedControlsWithParentAndCompletedSubcontrol(t *testing.T) {
+	t.Parallel()
+
+	completedSubControl := &controls.Control{
+		Name:    "completed-sub",
+		Status:  strict.CompletedStatus,
+		Error:   errors.New("completed error"),
+		Warning: "completed warning",
+	}
+
+	parentControl := &controls.Control{
+		Name: "parent-control",
+		Subcontrols: strict.Controls{
+			completedSubControl,
+		},
+	}
+
+	testControls := strict.Controls{
+		parentControl,
+		completedSubControl,
+	}
+
+	err := testControls.EnableControl("parent-control")
+	require.NoError(t, err)
+
+	assert.True(t, completedSubControl.GetEnabled(), "subcontrol should be enabled")
+
+	logger, output := newTestLogger()
+	testControls.LogCompletedControls(logger, []string{"parent-control"})
+
+	assert.Empty(
+		t,
+		output.String(),
+		"should not warn about implicitly enabled completed subcontrols",
+	)
+}
+
+// TestLogCompletedControlsWithExplicitlyRequestedCompletedControl tests that LogCompletedControls
+// DOES warn when a completed control is explicitly requested.
+func TestLogCompletedControlsWithExplicitlyRequestedCompletedControl(t *testing.T) {
+	t.Parallel()
+
+	completedControl := &controls.Control{
+		Name:    "completed-control",
+		Status:  strict.CompletedStatus,
+		Error:   errors.New("completed error"),
+		Warning: "completed warning",
+	}
+
+	testControls := strict.Controls{
+		completedControl,
+	}
+
+	err := testControls.EnableControl("completed-control")
+	require.NoError(t, err)
+
+	logger, output := newTestLogger()
+	testControls.LogCompletedControls(logger, []string{"completed-control"})
+
+	assert.Contains(
+		t,
+		output.String(),
+		"completed-control",
+		"should warn about explicitly requested completed control",
+	)
+}
+
 func TestEvaluateControl(t *testing.T) {
 	t.Parallel()
 
 	type testEvaluateControl struct {
-		name        string
 		expectedErr error
+		name        string
 	}
 
 	testCases := []struct {
@@ -304,78 +400,74 @@ func TestEvaluateControl(t *testing.T) {
 		expectedWarns    []string
 	}{
 		{
-			[]string{testOngoingAName, testOngoingBName},
-			[]testEvaluateControl{
+			enableControls: []string{testOngoingAName, testOngoingBName},
+			evaluateControls: []testEvaluateControl{
 				{
-					testOngoingAName,
-					testOngoingA().Error,
+					name:        testOngoingAName,
+					expectedErr: testOngoingA().Error,
 				},
 			},
-			[]string{""},
+			expectedWarns: []string{""},
 		},
 		{
-			[]string{testOngoingBName},
-			[]testEvaluateControl{
+			enableControls: []string{testOngoingBName},
+			evaluateControls: []testEvaluateControl{
 				{
-					testOngoingBName,
-					testOngoingB().Error,
+					name:        testOngoingBName,
+					expectedErr: testOngoingB().Error,
 				},
 			},
-			[]string{""},
+			expectedWarns: []string{""},
 		},
 		{
 			// Testing output warning message once.
-			[]string{testOngoingBName},
-			[]testEvaluateControl{
+			enableControls: []string{testOngoingBName},
+			evaluateControls: []testEvaluateControl{
 				{
-					testOngoingAName,
-					nil,
+					name: testOngoingAName,
 				},
 				{
-					testOngoingAName,
-					nil,
+					name: testOngoingAName,
 				},
 			},
-			[]string{testOngoingA().Warning, testOngoingSubA().Warning},
+			expectedWarns: []string{testOngoingA().Warning, testOngoingSubA().Warning},
 		},
 		{
-			[]string{testCompletedAName},
-			[]testEvaluateControl{
+			enableControls: []string{testCompletedAName},
+			evaluateControls: []testEvaluateControl{
 				{
-					testOngoingAName,
-					nil,
+					name: testOngoingAName,
 				},
 			},
-			[]string{testOngoingA().Warning, testOngoingSubA().Warning},
+			expectedWarns: []string{testOngoingA().Warning, testOngoingSubA().Warning},
 		},
 		{
-			[]string{testCompletedAName},
-			[]testEvaluateControl{
+			enableControls: []string{testCompletedAName},
+			evaluateControls: []testEvaluateControl{
 				{
-					testCompletedAName,
-					nil,
+					name: testCompletedAName,
 				},
 			},
-			[]string{""},
+			expectedWarns: []string{""},
 		},
 	}
 
-	for i, testCase := range testCases {
+	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("testCase-%d", i), func(t *testing.T) {
 			t.Parallel()
 
 			logger, output := newTestLogger()
 			controls := newTestControls()
 
-			ctx := context.Background()
+			ctx := t.Context()
 			ctx = log.ContextWithLogger(ctx, logger)
 
-			for _, name := range testCase.enableControls {
+			for _, name := range tc.enableControls {
 				err := controls.EnableControl(name)
 				require.NoError(t, err)
 			}
 
-			for _, control := range testCase.evaluateControls {
+			for _, control := range tc.evaluateControls {
 				err := controls.Find(control.name).Evaluate(ctx)
 				if control.expectedErr != nil {
 					require.EqualError(t, err, control.expectedErr.Error())
@@ -387,14 +479,14 @@ func TestEvaluateControl(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			if len(testCase.expectedWarns) == 0 {
+			if len(tc.expectedWarns) == 0 {
 				assert.Empty(t, output.String())
 
 				return
 			}
 
 			actualWarns := strings.Split(strings.TrimSpace(output.String()), "\n")
-			assert.ElementsMatch(t, actualWarns, testCase.expectedWarns)
+			assert.ElementsMatch(t, actualWarns, tc.expectedWarns)
 		})
 	}
 }

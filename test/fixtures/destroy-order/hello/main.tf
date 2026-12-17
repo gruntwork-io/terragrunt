@@ -1,15 +1,29 @@
-data "template_file" "test" {
-  template = "${module.hello.hello}, ${var.name}"
+terraform {
+  required_version = ">= 1.5.7"
+
+  required_providers {
+    null = {
+      source  = "registry.opentofu.org/hashicorp/null"
+      version = "3.2.4"
+    }
+  }
 }
 
 variable "name" {
   description = "Specify a name"
-}
-
-output "test" {
-  value = data.template_file.test.rendered
+  type        = string
 }
 
 module "hello" {
   source = "./hello"
+}
+
+resource "null_resource" "test" {
+  provisioner "local-exec" {
+    command = "echo '${module.hello.hello}, ${var.name}'"
+  }
+}
+
+output "test" {
+  value = "${module.hello.hello}, ${var.name}"
 }

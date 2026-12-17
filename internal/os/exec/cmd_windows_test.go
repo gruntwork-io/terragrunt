@@ -1,5 +1,4 @@
 //go:build windows
-// +build windows
 
 package exec_test
 
@@ -11,11 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gruntwork-io/terragrunt/pkg/log"
-	"github.com/gruntwork-io/terragrunt/util"
-
 	"github.com/gruntwork-io/terragrunt/internal/os/exec"
-	"github.com/gruntwork-io/terragrunt/options"
+	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/vexec"
+	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -23,22 +23,30 @@ func TestWindowsConsolePrepare(t *testing.T) {
 	t.Parallel()
 
 	stdout := bytes.Buffer{}
-	stderr := bytes.Buffer{}
 
-	testOptions := options.NewTerragruntOptionsWithWriters(&stdout, &stderr)
-	testOptions.Logger = log.New(log.WithOutput(&stdout), log.WithLevel(log.DebugLevel))
+	l := log.New(log.WithOutput(&stdout), log.WithLevel(log.DebugLevel))
 
-	exec.PrepareConsole(testOptions.Logger)
+	// In a test environment, handles are not real console handles,
+	// so PrepareConsole should return false.
+	result := exec.PrepareConsole(l)
+	assert.False(t, result, "PrepareConsole should return false when handles are invalid")
 
-	assert.Contains(t, stdout.String(), "msg=\"failed to get console mode: The handle is invalid.")
+	assert.Contains(t, stdout.String(), "failed to get console mode")
 }
 
 func TestWindowsExitCode(t *testing.T) {
 	t.Parallel()
 
+	l := logger.CreateLogger()
+
 	for i := 0; i <= 255; i++ {
-		cmd := exec.Command(`testdata\test_exit_code.bat`, strconv.Itoa(i))
-		err := cmd.Run()
+		cmd := exec.Command(
+			t.Context(),
+			venv.MemVenv().WithExec(vexec.NewOSExec()),
+			`testdata\test_exit_code.bat`,
+			strconv.Itoa(i),
+		)
+		err := cmd.Run(l)
 
 		if i == 0 {
 			assert.NoError(t, err)
@@ -63,20 +71,25 @@ func TestWindowsNewSignalsForwarderWait(t *testing.T) {
 
 	expectedWait := 5
 
-	cmd := exec.Command(`testdata\test_sigint_wait.bat`, strconv.Itoa(expectedWait))
+	l := logger.CreateLogger()
 
-	runChannel := make(chan error)
+	cmd := exec.Command(
+		t.Context(),
+		venv.MemVenv().WithExec(vexec.NewOSExec()),
+		`testdata\test_sigint_wait.bat`,
+		strconv.Itoa(expectedWait),
+	)
+
+	runChannel := make(chan error, 1)
 
 	go func() {
-		runChannel <- cmd.Run()
+		runChannel <- cmd.Run(l)
 	}()
 
 	time.Sleep(time.Second)
 	// start := time.Now()
 	// Note: sending interrupt on Windows is not supported by Windows and not implemented in Go
-	if cmd.Process != nil { // on some Go versions(Go 1.23, Windows), cmd.Process is nil
-		cmd.Process.Signal(os.Kill)
-	}
+	cmd.SendSignal(l, os.Kill)
 
 	err := <-runChannel
 

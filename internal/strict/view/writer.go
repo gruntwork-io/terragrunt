@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
 	"github.com/gruntwork-io/terragrunt/internal/strict"
 )
 
@@ -33,9 +32,9 @@ func (writer *Writer) List(controls strict.Controls) error {
 	return writer.output(output)
 }
 
-// DetailControl renders the detailed information about the control, including its subcontrols.
-func (writer *Writer) DetailControl(control strict.Control) error {
-	output, err := writer.render.DetailControl(control)
+// DetailSubcontrols renders the given subcontrols of a single control.
+func (writer *Writer) DetailSubcontrols(subcontrols strict.Controls) error {
+	output, err := writer.render.DetailSubcontrols(subcontrols)
 	if err != nil {
 		return err
 	}
@@ -45,7 +44,7 @@ func (writer *Writer) DetailControl(control strict.Control) error {
 
 func (writer *Writer) output(output string) error {
 	if _, err := fmt.Fprint(writer, output); err != nil {
-		return errors.Errorf("failed to write output: %w", err)
+		return fmt.Errorf("failed to write output: %w", err)
 	}
 
 	return nil

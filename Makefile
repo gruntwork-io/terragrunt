@@ -1,56 +1,77 @@
-# Some of the targets in this file were taken from the terraform project:
-# https://github.com/hashicorp/terraform/blob/master/scripts/gofmtcheck.sh
-
 GOFMT_FILES?=$$(find . -name '*.go' | grep -v vendor)
 
 help:
 	@echo "Various utilities for managing the terragrunt repository"
 
-fmtcheck:
-	@sh -c "'$(CURDIR)/scripts/gofmtcheck.sh'"
-
 fmt:
 	@echo "Running source files through gofmt..."
 	gofmt -w $(GOFMT_FILES)
 
-install-pre-commit-hook:
-	@if [ -f .git/hooks/pre-commit -o -L .git/hooks/pre-commit ]; then \
-       echo ""; \
-       echo "There is already a pre-commit hook installed. Remove it and run 'make"; \
-       echo "install-pre-commit-hook again, or manually alter it to add the contents"; \
-       echo "of 'scripts/pre-commit'."; \
-       echo ""; \
-       exit 1; \
-   fi
-	@ln -s scripts/pre-commit .git/hooks/pre-commit
-	@echo "pre-commit hook installed."
+fmtcheck:
+	pre-commit run goimports --all-files
 
+install-pre-commit-hook:
+	pre-commit install
 
 # This build target just for convenience for those building directly from
-# source. See also: .circleci/config.yml
+# source. See also: .github/workflows/build.yml
 build: terragrunt
 terragrunt: $(shell find . \( -type d -name 'vendor' -prune \) \
-                        -o \( -type f -name '*.go'   -print \) ) install-mockery generate-mocks
+                        -o \( -type f -name '*.go'   -print \) )
 	set -xe ;\
 	vtag_maybe_extra=$$(git describe --tags --abbrev=12 --dirty --broken) ;\
-	go build -o $@ -ldflags "-X github.com/gruntwork-io/go-commons/version.Version=$${vtag_maybe_extra} -extldflags '-static'" .
+	CGO_ENABLED=0 go build -o $@ -ldflags "-s -w -X github.com/gruntwork-io/terragrunt/internal/version.Version=$${vtag_maybe_extra}" .
 
 clean:
 	rm -f terragrunt
 
-install-lint:
-	go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.63.4
+IGNORE_TAGS := windows|linux|darwin|freebsd|openbsd|netbsd|dragonfly|solaris|plan9|js|wasip1|aix|android|illumos|ios|386|amd64|arm|arm64|mips|mips64|mips64le|mipsle|ppc64|ppc64le|riscv64|s390x|wasm
+
+LINT_TAGS := $(shell grep -rh --include='*.go' 'go:build' . | \
+	sed 's/.*go:build\s*//' | \
+	tr -cs '[:alnum:]_' '\n' | \
+	grep -vE '^($(IGNORE_TAGS))$$' | \
+	sed '/^$$/d' | \
+	sort -u | \
+	paste -sd, -)
+
+print-lint-tags:
+	@echo '$(LINT_TAGS)'
 
 run-lint:
-	golangci-lint run -v --timeout=10m ./...
+	@echo "Linting with feature flags: [$(LINT_TAGS)]"
+	GOFLAGS="-tags=$(LINT_TAGS)" mise x golangci-lint -- golangci-lint run -v --timeout=30m ./...
 
-run-strict-lint:
-	golangci-lint run -v --timeout=10m -c .strict.golangci.yml --new-from-rev origin/main ./...
+run-lint-incremental:
+	@echo "Incremental lint (new issues only) with feature flags: [$(LINT_TAGS)]"
+	GOFLAGS="-tags=$(LINT_TAGS)" mise x golangci-lint -- golangci-lint run -v --timeout=30m --new-from-merge-base=main ./...
 
-install-mockery:
-	go install github.com/vektra/mockery/v2@v2.44.1
+run-lint-fix:
+	@echo "Linting with feature flags: [$(LINT_TAGS)]"
+	GOFLAGS="-tags=$(LINT_TAGS)" mise x golangci-lint -- golangci-lint run -v --timeout=30m --fix ./...
+
+# go fix only analyzes files whose build tags are satisfied, so a bare `go fix ./...`
+# skips every tagged package without reporting it.
+run-go-fix:
+	@echo "Running go fix with feature flags: [$(LINT_TAGS)]"
+	mise x go -- go fix -tags=$(LINT_TAGS) ./...
+	@echo "Reformatting, since go fix does not gofmt the code it rewrites..."
+	mise x go -- gofmt -w $(GOFMT_FILES)
+
+run-go-fix-check:
+	@echo "Checking go fix with feature flags: [$(LINT_TAGS)]"
+	mise x go -- go fix -diff -tags=$(LINT_TAGS) ./...
 
 generate-mocks:
 	go generate ./...
 
-.PHONY: help fmtcheck fmt install-fmt-hook clean install-lint run-lint run-strict-lint
+license-check:
+	go mod vendor
+	licensei cache --debug
+	licensei check --debug
+	licensei header --debug
+
+fuzz:
+	./.github/scripts/ci/run-fuzz.sh
+
+.PHONY: help fmt fmtcheck install-pre-commit-hook clean run-lint run-lint-fix run-go-fix run-go-fix-check fuzz print-lint-tags

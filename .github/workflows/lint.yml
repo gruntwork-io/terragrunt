@@ -1,0 +1,64 @@
+name: Lint
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    env:
+      # Reduce GC frequency (default 100) to speed up builds/tests at cost of higher memory
+      GOGC: "400"
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      with:
+        fetch-depth: 0
+
+    - name: Set up mise
+      uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+      with:
+        version: 2026.11.0
+        cache_save: ${{ github.ref == 'refs/heads/main' }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Restore Go caches
+      uses: $/.github/actions/go-cache-restore
+      with:
+        gocache-name: lint
+
+    - name: golangci-lint Cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+      with:
+        path: ~/.cache/golangci-lint
+        key: ${{ runner.os }}-golangci-lint-${{ hashFiles('**/go.sum') }}-${{ runner.arch }}
+        restore-keys: |
+          ${{ runner.os }}-golangci-lint-${{ hashFiles('**/go.sum') }}-
+          ${{ runner.os }}-golangci-lint-
+
+    # fetch-depth: 0 fetches current branch history; origin/main ref must be fetched separately.
+    # Use refspec main:main to create a local branch (required for git merge-base main HEAD).
+    - name: Fetch main branch
+      if: startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main'
+      run: git fetch origin main:main
+
+    - name: Set memory limits
+      run: ./.github/scripts/ci/set-go-memory-limits.sh
+
+    - name: Lint
+      run: ./.github/scripts/ci/run-lint.sh
+      env:
+        GITHUB_REF: ${{ github.ref }}
+
+    - name: Check go mod tidy
+      if: ${{ !cancelled() }}
+      run: ./.github/scripts/ci/check-go-mod-tidy.sh
+
+    - name: Save Go caches
+      if: ${{ !cancelled() }}
+      uses: $/.github/actions/go-cache-save

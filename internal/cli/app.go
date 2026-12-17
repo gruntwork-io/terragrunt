@@ -1,243 +1,213 @@
-// Package cli provides functionality for the Terragrunt CLI.
+// Package cli configures the Terragrunt CLI app and its commands.
 package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
-	"github.com/urfave/cli/v2"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run"
+	"github.com/gruntwork-io/terragrunt/pkg/log"
+
+	"github.com/gruntwork-io/terragrunt/internal/engine"
+	"github.com/gruntwork-io/terragrunt/internal/os/signal"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
+
+	"github.com/gruntwork-io/terragrunt/internal/cli/commands"
+	"github.com/gruntwork-io/terragrunt/internal/cli/flags"
+	"github.com/gruntwork-io/terragrunt/internal/cli/flags/global"
+
+	"errors"
+
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/version"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
+
+	"github.com/gruntwork-io/terragrunt/internal/clihelper"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 )
 
-// App is a wrapper for `urfave`'s `cli.App` struct. It should be created with the cli.NewApp() function.
-// The main purpose of this wrapper is to parse commands and flags in the way we need, namely,
-// if during parsing we find undefined commands or flags, instead of returning an error, we consider them as arguments,
-// regardless of their position among the others registered commands and flags.
-//
-// For example, CLI command:
-// `terragrunt run-all apply --terragrunt-log-level trace --auto-approve --terragrunt-non-interactive`
-// The `App` will runs the registered command `run-all`, define the registered flags `--terragrunt-log-level`,
-// `--terragrunt-non-interactive`, and define args `apply --auto-approve` which can be obtained from the App context,
-// ctx.Args().Slice()
+const (
+	// AppName is the program name shown in help and version output.
+	AppName = "terragrunt"
+)
+
+func init() {
+	clihelper.AppVersionTemplate = AppVersionTemplate
+	clihelper.AppHelpTemplate = AppHelpTemplate
+	clihelper.CommandHelpTemplate = CommandHelpTemplate
+}
+
+// App is the Terragrunt CLI app, built by [NewApp].
 type App struct {
-	*cli.App
-	// Examples is list of examples of using the App in the help.
-	Examples []string
-	// List of commands to execute
-	Commands Commands
-	// List of flags to parse
-	Flags Flags
-	// CustomAppVersionTemplate text template for app version topic.
-	CustomAppVersionTemplate string
-	// Contributor
-	Author string
-	// The function to call when checking for command completions
-	Complete CompleteFunc
-	// An action to execute before any subcommands are run, but after the context is ready
-	// If a non-nil error is returned, no subcommands are run
-	Before ActionFunc
-	// An action to execute after any subcommands are run, but after the subcommand has finished
-	After ActionFunc
-	// The action to execute when no subcommands are specified
-	Action ActionFunc
-	// OsExiter is the function used when the app exits. If not set defaults to os.Exit.
-	OsExiter func(code int)
-
-	// ExitErrHandler processes any error encountered while running an App before
-	// it is returned to the caller. If no function is provided, HandleExitCoder
-	// is used as the default behavior.
-	ExitErrHandler ExitErrHandlerFunc
-
-	// Autocomplete enables or disables subcommand auto-completion support.
-	// This is enabled by default when NewApp is called. Otherwise, this
-	// must enabled explicitly.
-	//
-	// Autocomplete requires the "Name" option to be set on CLI. This name
-	// should be set exactly to the binary name that is autocompleted.
-	Autocomplete bool
-
-	// AutocompleteInstallFlag and AutocompleteUninstallFlag are the global flag
-	// names for installing and uninstalling the autocompletion handlers
-	// for the user's shell. The flag should omit the hyphen(s) in front of
-	// the value. Both single and double hyphens will automatically be supported
-	// for the flag name. These default to `autocomplete-install` and
-	// `autocomplete-uninstall` respectively.
-	AutocompleteInstallFlag   string
-	AutocompleteUninstallFlag string
-
-	// Autocompletion is supported via the github.com/posener/complete
-	// library. This library supports bash, zsh and fish. To add support
-	// for other shells, please see that library.
-	AutocompleteInstaller AutocompleteInstaller
+	*clihelper.App
+	opts *options.TerragruntOptions
 }
 
-// NewApp returns app new App instance.
-func NewApp() *App {
-	cliApp := cli.NewApp()
-	cliApp.ExitErrHandler = func(_ *cli.Context, _ error) {}
-	cliApp.HideHelp = true
-	cliApp.HideHelpCommand = true
+// NewApp creates the Terragrunt CLI App. The supplied [venv.Venv] is the
+// root virtualized environment; it is threaded through to the command
+// constructors and captured by their Action closures rather than held on
+// the App, so virtualized handlers stay function parameters. Its environment
+// map is what env-var-backed flags resolve against.
+//
+// Every command of the App shares one [config.Store], so a file parsed for one discovery is not parsed again for
+// the next.
+func NewApp(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) *App {
+	terragruntCommands := commands.New(l, opts, v, new(config.Store))
 
-	return &App{
-		App:          cliApp,
-		OsExiter:     os.Exit,
-		Autocomplete: true,
-	}
+	app := clihelper.NewApp(v.Env)
+	app.Name = AppName
+	app.Usage = "Terragrunt is a flexible orchestration tool that allows Infrastructure as Code written in OpenTofu/Terraform to scale.\nFor documentation, see https://docs.terragrunt.com/."
+	app.Author = "Gruntwork <www.gruntwork.io>"
+	app.Version = version.GetVersion()
+	app.Writer = v.Writers.Writer
+	app.ErrWriter = v.Writers.ErrWriter
+	app.Flags = global.NewFlags(l, opts, nil)
+	app.Commands = terragruntCommands.
+		WrapAction(commands.WrapWithTelemetry(l, opts, v)).
+		WrapAction(commands.WrapWithProfiling(l, opts, v))
+	app.Before = beforeAction(opts)
+	app.OsExiter = OSExiter
+	app.ExitErrHandler = ExitErrHandler
+	app.FlagErrHandler = flags.ErrorHandler(terragruntCommands)
+	app.Action = clihelper.ShowAppHelp
+
+	return &App{app, opts}
 }
 
-// AddFlags adds new flags.
-func (app *App) AddFlags(flags ...Flag) {
-	app.Flags = append(app.Flags, flags...)
+// Run runs [App.RunContext] with a background context.
+func (app *App) Run(l log.Logger, v *venv.Venv, args []string) error {
+	return app.RunContext(context.Background(), l, v, args)
 }
 
-// AddCommands adds new commands.
-func (app *App) AddCommands(cmds ...*Command) {
-	app.Commands = append(app.Commands, cmds...)
-}
+func (app *App) registerGracefullyShutdown(ctx context.Context, l log.Logger, v *venv.Venv) context.Context {
+	v.RequireSignals()
 
-// Run is the entry point to the cli app. Parses the arguments slice and routes to the proper flag/args combination.
-func (app *App) Run(arguments []string) error {
-	return app.RunContext(context.Background(), arguments)
-}
+	ctx, cancel := context.WithCancelCause(ctx)
 
-// RunContext is like Run except it takes a Context that will be
-// passed to its commands and sub-commands. Through this, you can
-// propagate timeouts and cancellation requests
-func (app *App) RunContext(ctx context.Context, arguments []string) (err error) {
-	// remove empty args
-	filteredArguments := []string{}
-
-	for _, arg := range arguments {
-		if trimmedArg := strings.TrimSpace(arg); len(trimmedArg) > 0 {
-			filteredArguments = append(filteredArguments, trimmedArg)
-		}
-	}
-
-	arguments = filteredArguments
-
-	app.SkipFlagParsing = true
-	app.Authors = []*cli.Author{{Name: app.Author}}
-	app.App.Action = func(parentCtx *cli.Context) error {
-		cmd := app.newRootCommand()
-
-		args := Args(parentCtx.Args().Slice())
-		ctx := NewAppContext(parentCtx.Context, app, args)
-
-		if app.Autocomplete {
-			if err := app.setupAutocomplete(args); err != nil {
-				return app.handleExitCoder(ctx, err)
-			}
-
-			if compLine := os.Getenv(envCompleteLine); compLine != "" {
-				args = strings.Fields(compLine)
-				if args[0] == app.Name {
-					args = args[1:]
-				}
-
-				ctx.shellComplete = true
-			}
+	v.Signals(ctx, func(sig os.Signal) {
+		// Carriage return helps prevent "^C" from being printed
+		if _, err := fmt.Fprint(app.Writer, "\r"); err != nil {
+			l.Debugf("Failed to write to the output on %s: %v", sig, err)
 		}
 
-		return cmd.Run(ctx, args)
-	}
+		l.Infof(
+			"%s signal received. Gracefully shutting down...",
+			cases.Title(language.English).String(sig.String()),
+		)
 
-	return app.App.RunContext(ctx, arguments)
+		cancel(signal.NewContextCanceledError(sig))
+	}, signal.InterruptSignals...)
+
+	return ctx
 }
 
-// VisibleFlags returns a slice of the Flags used for help.
-func (app *App) VisibleFlags() Flags {
-	return app.Flags.VisibleFlags()
-}
+// RunContext parses args and runs the matching command under ctx, with the
+// config caches, engine state, and module version resolver attached. An
+// interrupt signal cancels ctx.
+//
+// Returns nil when the run ends in [context.Canceled].
+func (app *App) RunContext(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	args []string,
+) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-// VisibleCommands returns a slice of the Commands used for help.
-func (app *App) VisibleCommands() Commands {
-	if app.Commands == nil {
-		return nil
-	}
+	ctx = app.registerGracefullyShutdown(ctx, l, v)
 
-	return app.Commands.Sort().VisibleCommands()
-}
+	ctx = config.WithCaches(ctx)
+	// configure engine context
+	ctx = engine.WithEngineValues(ctx)
 
-func (app *App) newRootCommand() *Command {
-	return &Command{
-		Name:                 app.Name,
-		Before:               app.Before,
-		After:                app.After,
-		Action:               app.Action,
-		Usage:                app.Usage,
-		UsageText:            app.UsageText,
-		Description:          app.Description,
-		Examples:             app.Examples,
-		Flags:                app.Flags,
-		Subcommands:          app.Commands,
-		Complete:             app.Complete,
-		IsRoot:               true,
-		ErrorOnUndefinedFlag: true,
-	}
-}
+	ctx = run.WithModuleVersionResolver(ctx, v)
 
-func (app *App) setupAutocomplete(arguments []string) error {
-	var (
-		isAutocompleteInstall   bool
-		isAutocompleteUninstall bool
-	)
+	args = RemoveNoColorFlagDuplicates(args)
 
-	if app.AutocompleteInstallFlag == "" {
-		app.AutocompleteInstallFlag = defaultAutocompleteInstallFlag
-	}
-
-	if app.AutocompleteUninstallFlag == "" {
-		app.AutocompleteUninstallFlag = defaultAutocompleteUninstallFlag
-	}
-
-	if app.AutocompleteInstaller == nil {
-		app.AutocompleteInstaller = &autocompleteInstaller{}
-	}
-
-	for _, arg := range arguments {
-		switch {
-		// Check for autocomplete flags
-		case arg == "-"+app.AutocompleteInstallFlag || arg == "--"+app.AutocompleteInstallFlag:
-			isAutocompleteInstall = true
-
-		case arg == "-"+app.AutocompleteUninstallFlag || arg == "--"+app.AutocompleteUninstallFlag:
-			isAutocompleteUninstall = true
-		}
-	}
-
-	// Autocomplete requires the "Name" to be set so that we know what command to setup the autocomplete on.
-	if app.Name == "" {
-		return errors.Errorf("internal error: App.Name must be specified for autocomplete to work")
-	}
-
-	// If both install and uninstall flags are specified, then error
-	if isAutocompleteInstall && isAutocompleteUninstall {
-		return errors.Errorf("either the autocomplete install or uninstall flag may be specified, but not both")
-	}
-
-	// If the install flag is specified, perform the install or uninstall and exit
-	if isAutocompleteInstall {
-		err := app.AutocompleteInstaller.Install(app.Name)
-		return NewExitError(err, 0)
-	}
-
-	if isAutocompleteUninstall {
-		err := app.AutocompleteInstaller.Uninstall(app.Name)
-		return NewExitError(err, 0)
+	if err := app.App.RunContext(ctx, args); err != nil && !errors.Is(err, context.Canceled) {
+		return err
 	}
 
 	return nil
 }
 
-func (app *App) handleExitCoder(ctx *Context, err error) error {
-	if err == nil || err.Error() == "" {
+// RemoveNoColorFlagDuplicates keeps only the first `--no-color` argument, since the parser rejects
+// a flag that is set more than once. Arguments from the `--` terminator onward belong to tofu and
+// pass through as written.
+func RemoveNoColorFlagDuplicates(args []string) []string {
+	var (
+		foundNoColor bool
+		filteredArgs = make([]string, 0, len(args))
+	)
+
+	for i, arg := range args {
+		if arg == "--" {
+			return append(filteredArgs, args[i:]...)
+		}
+
+		if isNoColorFlag(arg) {
+			if foundNoColor {
+				continue
+			}
+
+			foundNoColor = true
+		}
+
+		filteredArgs = append(filteredArgs, arg)
+	}
+
+	return filteredArgs
+}
+
+func isNoColorFlag(arg string) bool {
+	if !strings.HasPrefix(arg, "-") {
+		return false
+	}
+
+	name, _, _ := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
+
+	return name == global.NoColorFlagName
+}
+
+func beforeAction(_ *options.TerragruntOptions) clihelper.ActionFunc {
+	return func(ctx context.Context, cliCtx *clihelper.Context) error {
+		// setting current context to the options
+		// show help if the args are not specified.
+		if !cliCtx.Args().Present() {
+			err := clihelper.ShowAppHelp(ctx, cliCtx)
+			// exit the app
+			return clihelper.NewExitError(err, 0)
+		}
+
+		// If args are present but the first non-flag token is not a known
+		// top-level command, fail fast with guidance to use `run --`.
+		// This removes the legacy behavior of implicitly forwarding unknown
+		// commands to OpenTofu/Terraform.
+		cmdName := cliCtx.Args().CommandName()
+		if cmdName != "" {
+			if cliCtx.Command == nil || cliCtx.Command.Subcommand(cmdName) == nil {
+				return clihelper.NewExitError(
+					UnknownCommandError(cmdName),
+					clihelper.ExitCodeGeneralError,
+				)
+			}
+		}
+
 		return nil
 	}
+}
 
-	if app.ExitErrHandler != nil {
-		return app.ExitErrHandler(ctx, err)
-	}
+// OSExiter is an empty function that overrides the default behavior.
+func OSExiter(exitCode int) {
+	// Do nothing. We just need to override this function, as the default value calls os.Exit, which
+	// kills the app (or any automated test) dead in its tracks.
+}
 
-	return handleExitCoder(ctx, err, app.OsExiter)
+// ExitErrHandler is an empty function that overrides the default behavior.
+func ExitErrHandler(_ *clihelper.Context, err error) error {
+	return err
 }

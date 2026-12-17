@@ -1,0 +1,37 @@
+---
+name: catalog
+path: catalog
+category: catalog
+sidebar:
+  order: 500
+description: Launch a Terminal User Interface (TUI) to browse and use OpenTofu/Terraform modules.
+usage: |
+  Launch a Terminal User Interface (TUI) to browse and use OpenTofu/Terraform modules.
+examples:
+  - description: Start up a catalog using the configurations discovered in a parent Terragrunt configuration.
+    code: |
+      terragrunt catalog
+  - description: Explicitly indicate the name of the root configuration being discovered.
+    code: |
+      terragrunt catalog --root-file-name root.hcl
+flags:
+  - catalog-format
+  - catalog-no-include-root
+  - catalog-root-file-name
+  - catalog-no-shell
+  - catalog-no-hooks
+  - no-cas
+  - cas-clone-depth
+  - cas-offline
+  - cas-refresh
+  - cas-probe-ttl
+---
+
+import Since from '@components/Since.astro';
+import PortalCatalogBeta from '@components/PortalCatalogBeta.astro';
+
+```bash
+terragrunt catalog [repo-url] [options]
+```
+
+For more information on how the catalog works, see the dedicated [catalog documentation](/features/catalog).

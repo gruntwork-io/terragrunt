@@ -1,0 +1,1270 @@
+package filter_test
+
+import (
+	"testing"
+
+	"github.com/gruntwork-io/terragrunt/internal/filter"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParser_SimpleExpressions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:     "simple name filter",
+			input:    "foo",
+			expected: mustAttr(t, "name", "foo"),
+		},
+		{
+			name:     "attribute filter",
+			input:    "name=bar",
+			expected: mustAttr(t, "name", "bar"),
+		},
+		{
+			name:     "type attribute filter",
+			input:    "type=unit",
+			expected: mustAttr(t, "type", "unit"),
+		},
+		{
+			name:     "path filter relative",
+			input:    "./apps/foo",
+			expected: mustPath(t, "./apps/foo"),
+		},
+		{
+			name:     "bare dot is working directory path",
+			input:    ".",
+			expected: mustPath(t, "."),
+		},
+		{
+			name:     "path filter absolute",
+			input:    "/absolute/path",
+			expected: mustPath(t, "/absolute/path"),
+		},
+		{
+			name:     "path filter with wildcard",
+			input:    "./apps/*",
+			expected: mustPath(t, "./apps/*"),
+		},
+		{
+			name:     "path filter with recursive wildcard",
+			input:    "./apps/**/foo",
+			expected: mustPath(t, "./apps/**/foo"),
+		},
+		{
+			name:     "braced path filter",
+			input:    "{./apps/*}",
+			expected: mustPath(t, "./apps/*"),
+		},
+		{
+			name:     "braced path without prefix",
+			input:    "{apps}",
+			expected: mustPath(t, "apps"),
+		},
+		{
+			name:     "braced path with spaces",
+			input:    "{my path/file}",
+			expected: mustPath(t, "my path/file"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr)
+		})
+	}
+}
+
+func TestParser_BareDotRestrictedToStacks(t *testing.T) {
+	t.Parallel()
+
+	f, err := filter.Parse(". | type=stack")
+	require.NoError(t, err)
+	assert.True(t, f.Expression().IsRestrictedToStacks())
+}
+
+func TestParser_PrefixExpressions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:  "negated name filter",
+			input: "!foo",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    mustAttr(t, "name", "foo"),
+			},
+		},
+		{
+			name:  "negated attribute filter",
+			input: "!name=bar",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    mustAttr(t, "name", "bar"),
+			},
+		},
+		{
+			name:  "negated path filter",
+			input: "!./apps/legacy",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    mustPath(t, "./apps/legacy"),
+			},
+		},
+		{
+			name:  "negated bare dot",
+			input: "!.",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    mustPath(t, "."),
+			},
+		},
+		{
+			name:  "negated braced path filter",
+			input: "!{./apps/legacy}",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    mustPath(t, "./apps/legacy"),
+			},
+		},
+		{
+			name:  "negated braced path filter with absolute path",
+			input: "!{/absolute/path}",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    mustPath(t, "/absolute/path"),
+			},
+		},
+		{
+			name:     "double negation collapses to positive",
+			input:    "!!foo",
+			expected: mustAttr(t, "name", "foo"),
+		},
+		{
+			name:  "triple negation collapses to single negative",
+			input: "!!!foo",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    mustAttr(t, "name", "foo"),
+			},
+		},
+		{
+			name:     "quadruple negation collapses to positive",
+			input:    "!!!!foo",
+			expected: mustAttr(t, "name", "foo"),
+		},
+		{
+			name:     "double negation with attribute filter",
+			input:    "!!name=bar",
+			expected: mustAttr(t, "name", "bar"),
+		},
+		{
+			name:     "double negation with path filter",
+			input:    "!!./apps/foo",
+			expected: mustPath(t, "./apps/foo"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr)
+		})
+	}
+}
+
+func TestParser_InfixExpressions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:  "union of two name filters",
+			input: "foo | bar",
+			expected: &filter.InfixExpression{
+				Left:     mustAttr(t, "name", "foo"),
+				Operator: "|",
+				Right:    mustAttr(t, "name", "bar"),
+			},
+		},
+		{
+			name:  "union of attribute filters",
+			input: "name=foo | name=bar",
+			expected: &filter.InfixExpression{
+				Left:     mustAttr(t, "name", "foo"),
+				Operator: "|",
+				Right:    mustAttr(t, "name", "bar"),
+			},
+		},
+		{
+			name:  "union of path and name filter",
+			input: "./apps/* | name=bar",
+			expected: &filter.InfixExpression{
+				Left:     mustPath(t, "./apps/*"),
+				Operator: "|",
+				Right:    mustAttr(t, "name", "bar"),
+			},
+		},
+		{
+			name:  "bare dot restricted to stacks",
+			input: ". | type=stack",
+			expected: &filter.InfixExpression{
+				Left:     mustPath(t, "."),
+				Operator: "|",
+				Right:    mustAttr(t, "type", "stack"),
+			},
+		},
+		{
+			name:  "union of three filters",
+			input: "foo | bar | baz",
+			expected: &filter.InfixExpression{
+				Left: &filter.InfixExpression{
+					Left:     mustAttr(t, "name", "foo"),
+					Operator: "|",
+					Right:    mustAttr(t, "name", "bar"),
+				},
+				Operator: "|",
+				Right:    mustAttr(t, "name", "baz"),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr)
+		})
+	}
+}
+
+func TestParser_ComplexExpressions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:  "negated filter in union",
+			input: "!foo | bar",
+			expected: &filter.InfixExpression{
+				Left: &filter.PrefixExpression{
+					Operator: "!",
+					Right:    mustAttr(t, "name", "foo"),
+				},
+				Operator: "|",
+				Right:    mustAttr(t, "name", "bar"),
+			},
+		},
+		{
+			name:  "union with negated second operand",
+			input: "foo | !bar",
+			expected: &filter.InfixExpression{
+				Left:     mustAttr(t, "name", "foo"),
+				Operator: "|",
+				Right: &filter.PrefixExpression{
+					Operator: "!",
+					Right:    mustAttr(t, "name", "bar"),
+				},
+			},
+		},
+		{
+			name:  "complex mix of paths and attributes",
+			input: "./apps/* | !./legacy | name=foo",
+			expected: &filter.InfixExpression{
+				Left: &filter.InfixExpression{
+					Left:     mustPath(t, "./apps/*"),
+					Operator: "|",
+					Right: &filter.PrefixExpression{
+						Operator: "!",
+						Right:    mustPath(t, "./legacy"),
+					},
+				},
+				Operator: "|",
+				Right:    mustAttr(t, "name", "foo"),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr)
+		})
+	}
+}
+
+func TestParser_ErrorCases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		input       string
+		expectError bool
+	}{
+		{
+			name:        "empty input",
+			input:       "",
+			expectError: true,
+		},
+		{
+			name:        "only operator",
+			input:       "!",
+			expectError: true,
+		},
+		{
+			name:        "missing value after equal",
+			input:       "name=",
+			expectError: true,
+		},
+		{
+			name:        "missing right side of union",
+			input:       "foo |",
+			expectError: true,
+		},
+		{
+			name:        "invalid token",
+			input:       "foo|",
+			expectError: true,
+		},
+		{
+			name:        "trailing pipe",
+			input:       "foo | bar |",
+			expectError: true,
+		},
+		{
+			name:        "empty operand between pipes",
+			input:       "foo | | bar",
+			expectError: true,
+		},
+		{
+			name:        "double pipe",
+			input:       "foo || bar",
+			expectError: true,
+		},
+		{
+			name:        "braced path with an unclosed brace group",
+			input:       "{./a{}",
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			if tt.expectError {
+				require.Error(t, err)
+				assert.Nil(t, expr)
+			} else {
+				require.NoError(t, err)
+				assert.NotNil(t, expr)
+			}
+		})
+	}
+}
+
+func TestParser_StringRepresentation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "simple name filter",
+			input:    "foo",
+			expected: "name=foo",
+		},
+		{
+			name:     "path filter",
+			input:    "./apps/*",
+			expected: "./apps/*",
+		},
+		{
+			name:     "negated filter",
+			input:    "!foo",
+			expected: "!name=foo",
+		},
+		{
+			name:     "union filter",
+			input:    "foo | bar",
+			expected: "name=foo | name=bar",
+		},
+		{
+			name:     "graph expression with dependents",
+			input:    "...foo",
+			expected: "...name=foo",
+		},
+		{
+			name:     "graph expression with dependencies",
+			input:    "foo...",
+			expected: "name=foo...",
+		},
+		{
+			name:     "graph expression with dependent depth",
+			input:    "1...foo",
+			expected: "1...name=foo",
+		},
+		{
+			name:     "graph expression with dependency depth",
+			input:    "foo...1",
+			expected: "name=foo...1",
+		},
+		{
+			name:     "graph expression with both depths",
+			input:    "2...foo...3",
+			expected: "2...name=foo...3",
+		},
+		{
+			name:     "graph expression with caret",
+			input:    "...^foo...",
+			expected: "...^name=foo...",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr.String())
+		})
+	}
+}
+
+func TestParser_GraphExpressions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:  "prefix ellipsis - dependents only",
+			input: "...foo",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "foo"),
+				Dependents: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "postfix ellipsis - dependencies only",
+			input: "foo...",
+			expected: &filter.GraphExpression{
+				Target:       mustAttr(t, "name", "foo"),
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "both prefix and postfix ellipsis",
+			input: "...foo...",
+			expected: &filter.GraphExpression{
+				Target:       mustAttr(t, "name", "foo"),
+				Dependents:   filter.GraphBound{Include: true},
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "caret - exclude target only",
+			input: "^foo",
+			expected: &filter.GraphExpression{
+				Target:        mustAttr(t, "name", "foo"),
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "caret with prefix ellipsis",
+			input: "...^foo",
+			expected: &filter.GraphExpression{
+				Target:        mustAttr(t, "name", "foo"),
+				Dependents:    filter.GraphBound{Include: true},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "caret with postfix ellipsis",
+			input: "^foo...",
+			expected: &filter.GraphExpression{
+				Target:        mustAttr(t, "name", "foo"),
+				Dependencies:  filter.GraphBound{Include: true},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "caret with both ellipsis",
+			input: "...^foo...",
+			expected: &filter.GraphExpression{
+				Target:        mustAttr(t, "name", "foo"),
+				Dependents:    filter.GraphBound{Include: true},
+				Dependencies:  filter.GraphBound{Include: true},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "graph expression with path filter",
+			input: "...{./apps/foo}",
+			expected: &filter.GraphExpression{
+				Target:     mustPath(t, "./apps/foo"),
+				Dependents: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "graph expression with path filter and postfix ellipsis",
+			input: "./apps/foo...",
+			expected: &filter.GraphExpression{
+				Target:       mustPath(t, "./apps/foo"),
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "graph expression with attribute filter",
+			input: "...name=bar",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "bar"),
+				Dependents: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "graph expression with braced path and postfix ellipsis",
+			input: "{./apps/foo}...",
+			expected: &filter.GraphExpression{
+				Target:       mustPath(t, "./apps/foo"),
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "graph expression with braced path and both ellipsis",
+			input: "...{./apps/foo}...",
+			expected: &filter.GraphExpression{
+				Target:       mustPath(t, "./apps/foo"),
+				Dependents:   filter.GraphBound{Include: true},
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "graph expression with braced path, caret, and both ellipsis",
+			input: "...^{./apps/foo}...",
+			expected: &filter.GraphExpression{
+				Target:        mustPath(t, "./apps/foo"),
+				Dependents:    filter.GraphBound{Include: true},
+				Dependencies:  filter.GraphBound{Include: true},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "depth-limited prefix - direct dependents only",
+			input: "1...foo",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "foo"),
+				Dependents: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "depth-limited postfix - direct dependencies only",
+			input: "foo...1",
+			expected: &filter.GraphExpression{
+				Target:       mustAttr(t, "name", "foo"),
+				Dependencies: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "depth-limited both directions",
+			input: "2...foo...3",
+			expected: &filter.GraphExpression{
+				Target:       mustAttr(t, "name", "foo"),
+				Dependents:   filter.GraphBound{Include: true, Depth: 2},
+				Dependencies: filter.GraphBound{Include: true, Depth: 3},
+			},
+		},
+		{
+			name:  "depth-limited with caret",
+			input: "1...^foo...2",
+			expected: &filter.GraphExpression{
+				Target:        mustAttr(t, "name", "foo"),
+				Dependents:    filter.GraphBound{Include: true, Depth: 1},
+				Dependencies:  filter.GraphBound{Include: true, Depth: 2},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "depth-limited with multi-digit depth",
+			input: "10...foo...25",
+			expected: &filter.GraphExpression{
+				Target:       mustAttr(t, "name", "foo"),
+				Dependents:   filter.GraphBound{Include: true, Depth: 10},
+				Dependencies: filter.GraphBound{Include: true, Depth: 25},
+			},
+		},
+		{
+			name:  "very large depth clamps to max",
+			input: "999999999...foo",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "foo"),
+				Dependents: filter.GraphBound{Include: true, Depth: filter.MaxTraversalDepth},
+			},
+		},
+		{
+			name:  "overflow depth falls back to unlimited",
+			input: "99999999999999999999999...foo",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "foo"),
+				Dependents: filter.GraphBound{Include: true},
+			},
+		},
+		// Numeric directory edge cases - testing disambiguation
+		{
+			name:  "numeric dir with depth - number before ellipsis is depth",
+			input: "1...1",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "1"),
+				Dependents: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "numeric dir escape hatch - braced path for target with dependency depth",
+			input: "{1}...1",
+			expected: &filter.GraphExpression{
+				Target:       mustPath(t, "1"),
+				Dependencies: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "numeric dir escape hatch - braced path for target with dependent depth",
+			input: "1...{1}",
+			expected: &filter.GraphExpression{
+				Target:     mustPath(t, "1"),
+				Dependents: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "numeric dir escape hatch - explicit name attribute with dependency depth",
+			input: "name=1...1",
+			expected: &filter.GraphExpression{
+				Target:       mustAttr(t, "name", "1"),
+				Dependencies: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "numeric dir escape hatch - explicit name attribute with dependent depth",
+			input: "1...name=1",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "1"),
+				Dependents: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "numeric dir full escape - both directions with braces",
+			input: "1...{1}...1",
+			expected: &filter.GraphExpression{
+				Target:       mustPath(t, "1"),
+				Dependents:   filter.GraphBound{Include: true, Depth: 1},
+				Dependencies: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "alphanumeric dir not confused with depth",
+			input: "1...1foo",
+			expected: &filter.GraphExpression{
+				Target:     mustAttr(t, "name", "1foo"),
+				Dependents: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+		{
+			name:  "alphanumeric dir not confused with depth - postfix",
+			input: "foo1...1",
+			expected: &filter.GraphExpression{
+				Target:       mustAttr(t, "name", "foo1"),
+				Dependencies: filter.GraphBound{Include: true, Depth: 1},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+
+			graphExpr, ok := expr.(*filter.GraphExpression)
+			require.True(t, ok, "Expected GraphExpression, got %T", expr)
+
+			expected := tt.expected.(*filter.GraphExpression)
+
+			assert.Equal(t, expected.Target, graphExpr.Target)
+			assert.Equal(t, expected.Dependents, graphExpr.Dependents)
+			assert.Equal(t, expected.Dependencies, graphExpr.Dependencies)
+			assert.Equal(t, expected.ExcludeTarget, graphExpr.ExcludeTarget)
+		})
+	}
+}
+
+func TestParser_GraphExpressionCombinations(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:  "graph expression in union - left side",
+			input: "...foo | bar",
+			expected: &filter.InfixExpression{
+				Left: &filter.GraphExpression{
+					Target:     mustAttr(t, "name", "foo"),
+					Dependents: filter.GraphBound{Include: true},
+				},
+				Operator: "|",
+				Right:    mustAttr(t, "name", "bar"),
+			},
+		},
+		{
+			name:  "graph expression in union - right side",
+			input: "foo | bar...",
+			expected: &filter.InfixExpression{
+				Left:     mustAttr(t, "name", "foo"),
+				Operator: "|",
+				Right: &filter.GraphExpression{
+					Target:       mustAttr(t, "name", "bar"),
+					Dependencies: filter.GraphBound{Include: true},
+				},
+			},
+		},
+		{
+			name:  "negated graph expression",
+			input: "!...foo",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right: &filter.GraphExpression{
+					Target:     mustAttr(t, "name", "foo"),
+					Dependents: filter.GraphBound{Include: true},
+				},
+			},
+		},
+		{
+			name:  "graph expression with negation inside",
+			input: "...!foo",
+			expected: &filter.GraphExpression{
+				Target: &filter.PrefixExpression{
+					Operator: "!",
+					Right:    mustAttr(t, "name", "foo"),
+				},
+				Dependents: filter.GraphBound{Include: true},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr)
+		})
+	}
+}
+
+func TestParser_GraphExpressionErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		input       string
+		expectError bool
+	}{
+		{
+			name:        "ellipsis only",
+			input:       "...",
+			expectError: true,
+		},
+		{
+			name:        "caret only",
+			input:       "^",
+			expectError: true,
+		},
+		{
+			name:        "ellipsis followed by operator",
+			input:       "... |",
+			expectError: true,
+		},
+		{
+			name:        "caret followed by operator",
+			input:       "^ |",
+			expectError: true,
+		},
+		{
+			name:        "incomplete ellipsis",
+			input:       "..foo",
+			expectError: false, // This parses as name filter "..foo", not an error
+		},
+		{
+			name:        "depth without target",
+			input:       "1...",
+			expectError: true,
+		},
+		{
+			name:        "depth without target and trailing space",
+			input:       "1... ",
+			expectError: true,
+		},
+		{
+			name:        "double depth no target",
+			input:       "1......2",
+			expectError: true, // 1... then ...2 with no target between
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			if tt.expectError {
+				require.Error(t, err)
+				assert.Nil(t, expr)
+
+				return
+			}
+
+			// For non-error cases, just verify it parses
+			if err != nil {
+				t.Logf("Unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestParser_GitFilterExpressions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:     "single Git reference",
+			input:    "[main]",
+			expected: filter.NewGitExpression("main", "HEAD"),
+		},
+		{
+			name:     "two Git references with ellipsis",
+			input:    "[main...HEAD]",
+			expected: filter.NewGitExpression("main", "HEAD"),
+		},
+		{
+			name:     "Git reference with branch name",
+			input:    "[feature-branch]",
+			expected: filter.NewGitExpression("feature-branch", "HEAD"),
+		},
+		{
+			name:     "Git reference with commit SHA",
+			input:    "[abc123...def456]",
+			expected: filter.NewGitExpression("abc123", "def456"),
+		},
+		{
+			name:     "Git reference with tag",
+			input:    "[v1.0.0...v2.0.0]",
+			expected: filter.NewGitExpression("v1.0.0", "v2.0.0"),
+		},
+		{
+			name:     "Git reference with relative ref",
+			input:    "[HEAD~1...HEAD]",
+			expected: filter.NewGitExpression("HEAD~1", "HEAD"),
+		},
+		{
+			name:     "Git reference with underscore in branch name",
+			input:    "[feature_branch]",
+			expected: filter.NewGitExpression("feature_branch", "HEAD"),
+		},
+		{
+			name:     "Git reference with slash in branch name",
+			input:    "[feature/name]",
+			expected: filter.NewGitExpression("feature/name", "HEAD"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr)
+		})
+	}
+}
+
+func TestParser_GitFilterWithOtherExpressions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:  "Git filter with negation",
+			input: "![main...HEAD]",
+			expected: &filter.PrefixExpression{
+				Operator: "!",
+				Right:    filter.NewGitExpression("main", "HEAD"),
+			},
+		},
+		{
+			name:  "Git filter with path filter intersection",
+			input: "[main...HEAD] | ./apps/*",
+			expected: &filter.InfixExpression{
+				Left:     filter.NewGitExpression("main", "HEAD"),
+				Operator: "|",
+				Right:    mustPath(t, "./apps/*"),
+			},
+		},
+		{
+			name:  "path filter with Git filter intersection",
+			input: "./apps/* | [main...HEAD]",
+			expected: &filter.InfixExpression{
+				Left:     mustPath(t, "./apps/*"),
+				Operator: "|",
+				Right:    filter.NewGitExpression("main", "HEAD"),
+			},
+		},
+		{
+			name:  "Git filter with name filter intersection",
+			input: "[main...HEAD] | name=app",
+			expected: &filter.InfixExpression{
+				Left:     filter.NewGitExpression("main", "HEAD"),
+				Operator: "|",
+				Right:    mustAttr(t, "name", "app"),
+			},
+		},
+		{
+			name:  "Git filter with graph expression",
+			input: "[main...HEAD] | app...",
+			expected: &filter.InfixExpression{
+				Left:     filter.NewGitExpression("main", "HEAD"),
+				Operator: "|",
+				Right: &filter.GraphExpression{
+					Target:       mustAttr(t, "name", "app"),
+					Dependencies: filter.GraphBound{Include: true},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr)
+		})
+	}
+}
+
+func TestParser_GitFilterErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		input       string
+		expectError bool
+	}{
+		{
+			name:        "empty Git filter",
+			input:       "[]",
+			expectError: true,
+		},
+		{
+			name:        "unclosed Git filter",
+			input:       "[main",
+			expectError: true,
+		},
+		{
+			name:        "Git filter with only ellipsis",
+			input:       "[...]",
+			expectError: true,
+		},
+		{
+			name:        "Git filter with ellipsis but no second ref",
+			input:       "[main...]",
+			expectError: true,
+		},
+		{
+			name:        "Git filter with only closing bracket",
+			input:       "]",
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			if tt.expectError {
+				require.Error(t, err)
+				assert.Nil(t, expr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// TestParser_GitFilterAsGraphExpressionTarget tests parsing of combined git + graph expressions
+// where a GitExpression is used as the target of a GraphExpression.
+func TestParser_GitFilterAsGraphExpressionTarget(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		expected filter.Expression
+		name     string
+		input    string
+	}{
+		{
+			name:  "dependencies of git changes - postfix ellipsis",
+			input: "[main...HEAD]...",
+			expected: &filter.GraphExpression{
+				Target:       filter.NewGitExpression("main", "HEAD"),
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "dependents of git changes - prefix ellipsis",
+			input: "...[main...HEAD]",
+			expected: &filter.GraphExpression{
+				Target:     filter.NewGitExpression("main", "HEAD"),
+				Dependents: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "both directions of git changes - issue #5307 pattern",
+			input: "...[main...HEAD]...",
+			expected: &filter.GraphExpression{
+				Target:       filter.NewGitExpression("main", "HEAD"),
+				Dependents:   filter.GraphBound{Include: true},
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "exclude target with dependencies of git changes",
+			input: "^[main...HEAD]...",
+			expected: &filter.GraphExpression{
+				Target:        filter.NewGitExpression("main", "HEAD"),
+				Dependencies:  filter.GraphBound{Include: true},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "exclude target with dependents of git changes",
+			input: "...^[main...HEAD]",
+			expected: &filter.GraphExpression{
+				Target:        filter.NewGitExpression("main", "HEAD"),
+				Dependents:    filter.GraphBound{Include: true},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "exclude target with both directions of git changes",
+			input: "...^[main...HEAD]...",
+			expected: &filter.GraphExpression{
+				Target:        filter.NewGitExpression("main", "HEAD"),
+				Dependents:    filter.GraphBound{Include: true},
+				Dependencies:  filter.GraphBound{Include: true},
+				ExcludeTarget: true,
+			},
+		},
+		{
+			name:  "single git ref with dependencies",
+			input: "[main]...",
+			expected: &filter.GraphExpression{
+				Target:       filter.NewGitExpression("main", "HEAD"),
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "single git ref with dependents",
+			input: "...[main]",
+			expected: &filter.GraphExpression{
+				Target:     filter.NewGitExpression("main", "HEAD"),
+				Dependents: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "git ref with commit SHA and both directions",
+			input: "...[abc123...def456]...",
+			expected: &filter.GraphExpression{
+				Target:       filter.NewGitExpression("abc123", "def456"),
+				Dependents:   filter.GraphBound{Include: true},
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+		{
+			name:  "git ref with relative ref (HEAD~1) and dependencies",
+			input: "[HEAD~1...HEAD]...",
+			expected: &filter.GraphExpression{
+				Target:       filter.NewGitExpression("HEAD~1", "HEAD"),
+				Dependencies: filter.GraphBound{Include: true},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+
+			graphExpr, ok := expr.(*filter.GraphExpression)
+			require.True(t, ok, "Expected GraphExpression, got %T", expr)
+
+			expectedGraph := tt.expected.(*filter.GraphExpression)
+			assert.Equal(t, expectedGraph.Dependents, graphExpr.Dependents, "Dependents mismatch")
+			assert.Equal(
+				t,
+				expectedGraph.Dependencies,
+				graphExpr.Dependencies,
+				"Dependencies mismatch",
+			)
+			assert.Equal(
+				t,
+				expectedGraph.ExcludeTarget,
+				graphExpr.ExcludeTarget,
+				"ExcludeTarget mismatch",
+			)
+
+			gitExpr, ok := graphExpr.Target.(*filter.GitExpression)
+			require.True(t, ok, "Expected GitExpression as target, got %T", graphExpr.Target)
+
+			expectedGit := expectedGraph.Target.(*filter.GitExpression)
+			assert.Equal(t, expectedGit.FromRef, gitExpr.FromRef, "FromRef mismatch")
+			assert.Equal(t, expectedGit.ToRef, gitExpr.ToRef, "ToRef mismatch")
+		})
+	}
+}
+
+// TestParser_GitFilterAsGraphExpressionTarget_StringRepresentation tests that
+// combined git + graph expressions produce correct string representations.
+func TestParser_GitFilterAsGraphExpressionTarget_StringRepresentation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "dependencies of git changes",
+			input:    "[main...HEAD]...",
+			expected: "[main...HEAD]...",
+		},
+		{
+			name:     "dependents of git changes",
+			input:    "...[main...HEAD]",
+			expected: "...[main...HEAD]",
+		},
+		{
+			name:     "both directions of git changes",
+			input:    "...[main...HEAD]...",
+			expected: "...[main...HEAD]...",
+		},
+		{
+			name:     "exclude target with both directions",
+			input:    "...^[main...HEAD]...",
+			expected: "...^[main...HEAD]...",
+		},
+		{
+			name:     "single ref defaults to HEAD",
+			input:    "[main]...",
+			expected: "[main...HEAD]...",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lexer := filter.NewLexer(tt.input)
+			parser := filter.NewParser(lexer)
+			expr, err := parser.ParseExpression()
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, expr.String())
+		})
+	}
+}

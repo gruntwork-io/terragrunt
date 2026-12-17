@@ -1,4 +1,4 @@
-//go:build aws
+//go:build aws || awsgcp
 
 package test_test
 
@@ -6,154 +6,926 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
-	"github.com/aws/aws-sdk-go/service/iam"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/sts"
-	"github.com/gruntwork-io/go-commons/files"
-	"github.com/gruntwork-io/terragrunt/awshelper"
-	"github.com/gruntwork-io/terragrunt/config"
-	terragruntDynamoDb "github.com/gruntwork-io/terragrunt/dynamodb"
-	"github.com/gruntwork-io/terragrunt/options"
-	"github.com/gruntwork-io/terragrunt/remote"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
+
+	"github.com/gruntwork-io/terragrunt/internal/awshelper"
+	"github.com/gruntwork-io/terragrunt/internal/git"
+	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
+	"github.com/gruntwork-io/terragrunt/internal/shell"
+	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
-	"github.com/gruntwork-io/terragrunt/util"
-	terraws "github.com/gruntwork-io/terratest/modules/aws"
-	"github.com/gruntwork-io/terratest/modules/git"
+	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"errors"
+
+	s3backend "github.com/gruntwork-io/terragrunt/internal/remotestate/backend/s3"
 )
 
 const (
-	testFixtureAwsProviderPatch          = "fixtures/aws-provider-patch"
-	testFixtureAwsAccountAlias           = "fixtures/get-aws-account-alias"
-	testFixtureAwsGetCallerIdentity      = "fixtures/get-aws-caller-identity"
-	testFixtureS3Errors                  = "fixtures/s3-errors/"
-	testFixtureAssumeRole                = "fixtures/assume-role/external-id"
-	testFixtureAssumeRoleDuration        = "fixtures/assume-role/duration"
-	testFixtureAssumeRoleWebIdentityEnv  = "fixtures/assume-role-web-identity/env-var"
-	testFixtureAssumeRoleWebIdentityFile = "fixtures/assume-role-web-identity/file-path"
-	testFixtureReadIamRole               = "fixtures/read-config/iam_role_in_file"
-	testFixtureOutputFromRemoteState     = "fixtures/output-from-remote-state"
-	testFixtureOutputFromDependency      = "fixtures/output-from-dependency"
+	testFixtureAwsProviderPatch                  = "fixtures/aws-provider-patch"
+	testFixtureAwsAccountAlias                   = "fixtures/get-aws-account-alias"
+	testFixtureAwsGetCallerIdentity              = "fixtures/get-aws-caller-identity"
+	testFixtureS3Errors                          = "fixtures/s3-errors/"
+	testFixtureAssumeRole                        = "fixtures/assume-role/external-id"
+	testFixtureAssumeRoleDuration                = "fixtures/assume-role/duration"
+	testFixtureReadIamRole                       = "fixtures/read-config/iam_role_in_file"
+	testFixtureOutputFromRemoteState             = "fixtures/output-from-remote-state"
+	testFixtureS3Backend                         = "fixtures/s3-backend"
+	testFixtureS3BackendDualLocking              = "fixtures/s3-backend/dual-locking"
+	testFixtureS3BackendUseLockfile              = "fixtures/s3-backend/use-lockfile"
+	testFixtureAssumeRoleWithExternalIDWithComma = "fixtures/assume-role/external-id-with-comma"
+	testFixtureIamRoleAttrEnvCreds               = "fixtures/assume-role/iam-role-attr-env-creds"
+	testFixtureIamRoleFlagEnvCreds               = "fixtures/assume-role/flag-env-creds"
 
-	qaMyAppRelPath = "qa/my-app"
+	// Fixtures referenced only by AWS-gated tests. They live here, rather than in
+	// their untagged sibling files, so the unused check does not flag them when
+	// building without the aws tag.
+	testFixtureLocalWithBackend  = "fixtures/download/local-with-backend"
+	testFixtureRemoteWithBackend = "fixtures/download/remote-with-backend"
+	includeFixturePath           = "fixtures/include/"
+	includeShallowFixturePath    = "stage/my-app"
+	includeNoMergeFixturePath    = "qa/my-app"
 )
 
-func TestAwsInitHookNoSourceWithBackend(t *testing.T) {
+func TestAWSBootstrapBackend(t *testing.T) {
 	t.Parallel()
 
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
+	testCases := []struct {
+		checkExpectedResultFn func(t *testing.T, output string, s3BucketName, dynamoDBName string, err error)
+		name                  string
+		args                  string
+	}{
+		{
+			name: "no bootstrap s3 backend without flag",
+			args: "run apply",
+			checkExpectedResultFn: func(t *testing.T, output string, s3BucketName, dynamoDBName string, err error) {
+				t.Helper()
 
-	helpers.CleanupTerraformFolder(t, testFixtureHooksInitOnceNoSourceWithBackend)
-	tmpEnvPath := helpers.CopyEnvironment(t, "fixtures/hooks/init-once")
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureHooksInitOnceNoSourceWithBackend)
+				assert.Regexp(
+					t,
+					"(S3 bucket must have been previously created)|(S3 bucket does not exist)",
+					output,
+				)
+				require.Error(t, err)
+			},
+		},
+		{
+			name: "bootstrap s3 backend with flag",
+			args: "run apply --backend-bootstrap",
+			checkExpectedResultFn: func(t *testing.T, output string, s3BucketName, dynamoDBName string, err error) {
+				t.Helper()
 
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+				validateS3BucketExistsAndIsTaggedAndVersioning(
+					t,
+					helpers.TerraformRemoteStateS3Region,
+					s3BucketName,
+					true,
+					nil,
+				)
+				validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+					t,
+					helpers.TerraformRemoteStateS3Region,
+					dynamoDBName,
+					nil,
+					false,
+				)
 
-	rootTerragruntConfigPath := util.JoinPath(rootPath, "terragrunt.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", helpers.TerraformRemoteStateS3Region)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "bootstrap s3 backend with lock table ssencryption",
+			args: "run apply --backend-bootstrap --feature enable_lock_table_ssencryption=true",
+			checkExpectedResultFn: func(t *testing.T, output string, s3BucketName, dynamoDBName string, err error) {
+				t.Helper()
 
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
-	)
+				validateS3BucketExistsAndIsTaggedAndVersioning(
+					t,
+					helpers.TerraformRemoteStateS3Region,
+					s3BucketName,
+					true,
+					nil,
+				)
+				validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+					t,
+					helpers.TerraformRemoteStateS3Region,
+					dynamoDBName,
+					nil,
+					true,
+				)
 
-	err := helpers.RunTerragruntCommand(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath, &stdout, &stderr)
-	output := stdout.String()
-	if err != nil {
-		t.Errorf("Did not expect to get error: %s", err.Error())
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "bootstrap s3 backend by backend command",
+			args: "backend bootstrap",
+			checkExpectedResultFn: func(t *testing.T, output string, s3BucketName, dynamoDBName string, err error) {
+				t.Helper()
+
+				validateS3BucketExistsAndIsTaggedAndVersioning(
+					t,
+					helpers.TerraformRemoteStateS3Region,
+					s3BucketName,
+					true,
+					nil,
+				)
+				validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+					t,
+					helpers.TerraformRemoteStateS3Region,
+					dynamoDBName,
+					nil,
+					false,
+				)
+
+				require.NoError(t, err)
+			},
+		},
 	}
 
-	assert.Equal(t, 1, strings.Count(output, "AFTER_INIT_ONLY_ONCE"), "Hooks on init command executed more than once")
-	// With no source, `init-from-module` should not execute
-	assert.NotContains(t, output, "AFTER_INIT_FROM_MODULE_ONLY_ONCE", "Hooks on init-from-module command executed when no source was specified")
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			helpers.CleanupTerraformFolder(t, testFixtureS3Backend)
+			tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Backend)
+			rootPath := filepath.Join(tmpEnvPath, testFixtureS3Backend)
+
+			testID := strings.ToLower(helpers.UniqueID())
+
+			s3BucketName := "terragrunt-test-bucket-" + testID
+			dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+			if tc.name != "no bootstrap s3 backend without flag" {
+				defer func() {
+					deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+					cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+				}()
+			}
+
+			commonConfigPath := filepath.Join(rootPath, "common.hcl")
+			helpers.CopyTerragruntConfigAndFillPlaceholders(
+				t,
+				commonConfigPath,
+				commonConfigPath,
+				s3BucketName,
+				dynamoDBName,
+				helpers.TerraformRemoteStateS3Region,
+			)
+
+			// Also replace placeholders in subdirectory config files that are discovered by --all
+			dualLockingConfigPath := filepath.Join(rootPath, "dual-locking", "terragrunt.hcl")
+			require.FileExists(t, dualLockingConfigPath)
+
+			helpers.CopyTerragruntConfigAndFillPlaceholders(
+				t,
+				dualLockingConfigPath,
+				dualLockingConfigPath,
+				s3BucketName,
+				dynamoDBName,
+				helpers.TerraformRemoteStateS3Region,
+			)
+
+			useLockfileConfigPath := filepath.Join(rootPath, "use-lockfile", "terragrunt.hcl")
+			require.FileExists(t, useLockfileConfigPath)
+
+			helpers.CopyTerragruntConfigAndFillPlaceholders(
+				t,
+				useLockfileConfigPath,
+				useLockfileConfigPath,
+				s3BucketName,
+				dynamoDBName,
+				helpers.TerraformRemoteStateS3Region,
+			)
+
+			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
+				t,
+				"terragrunt "+tc.args+" --all --non-interactive --log-level debug --working-dir "+rootPath,
+			)
+
+			tc.checkExpectedResultFn(t, stdout+stderr, s3BucketName, dynamoDBName, err)
+		})
+	}
 }
 
-func TestAwsInitHookWithSourceWithBackend(t *testing.T) {
+func TestAWSDualLockingBackend(t *testing.T) {
 	t.Parallel()
 
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-
-	helpers.CleanupTerraformFolder(t, testFixtureHooksInitOnceWithSourceWithBackend)
-	tmpEnvPath := helpers.CopyEnvironment(t, "fixtures/hooks/init-once")
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureHooksInitOnceWithSourceWithBackend)
-
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-
-	rootTerragruntConfigPath := util.JoinPath(rootPath, "terragrunt.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", helpers.TerraformRemoteStateS3Region)
-
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
-	)
-
-	err := helpers.RunTerragruntCommand(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath, &stdout, &stderr)
-	output := stdout.String()
-
-	if err != nil {
-		t.Errorf("Did not expect to get error: %s", err.Error())
+	if !helpers.IsNativeS3LockingSupported(t) {
+		t.Skip("Wrapped binary does not support native S3 locking")
+		return
 	}
 
-	// `init` hook should execute only once
-	assert.Equal(t, 1, strings.Count(output, "AFTER_INIT_ONLY_ONCE"), "Hooks on init command executed more than once")
-	// `init-from-module` hook should execute only once
-	assert.Equal(t, 1, strings.Count(output, "AFTER_INIT_FROM_MODULE_ONLY_ONCE"), "Hooks on init-from-module command executed more than once")
+	helpers.CleanupTerraformFolder(t, testFixtureS3BackendDualLocking)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3BackendDualLocking)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3BackendDualLocking)
+
+	testID := strings.ToLower(helpers.UniqueID())
+
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+	}()
+
+	terragruntConfigPath := filepath.Join(rootPath, "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		terragruntConfigPath,
+		terragruntConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	// Test backend bootstrap with dual locking
+	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run apply --backend-bootstrap --non-interactive --log-level debug --working-dir "+rootPath+" -- -auto-approve",
+	)
+	require.NoError(t, err)
+
+	// Validate both S3 bucket and DynamoDB table are created
+	validateS3BucketExistsAndIsTaggedAndVersioning(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+		true,
+		nil,
+	)
+	validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		dynamoDBName,
+		nil,
+		false,
+	)
+
+	t.Logf("Dual locking test completed successfully. Output: %s, Errors: %s", stdout, stderr)
+
+	// Test that subsequent runs work with dual locking (both locks should be acquired)
+	stdout2, stderr2, err2 := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run plan --non-interactive --log-level debug --working-dir "+rootPath,
+	)
+	require.NoError(t, err2)
+
+	t.Logf(
+		"Dual locking plan test completed successfully. Output: %s, Errors: %s",
+		stdout2,
+		stderr2,
+	)
 }
 
-func TestAwsBeforeAfterAndErrorMergeHook(t *testing.T) {
+func TestAWSNativeS3LockingBackend(t *testing.T) {
 	t.Parallel()
 
-	childPath := util.JoinPath(testFixtureHooksBeforeAfterAndErrorMergePath, qaMyAppRelPath)
-	helpers.CleanupTerraformFolder(t, childPath)
+	if !helpers.IsNativeS3LockingSupported(t) {
+		t.Skip("Wrapped binary does not support native S3 locking")
+		return
+	}
 
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-	t.Logf("bucketName: %s", s3BucketName)
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+	helpers.CleanupTerraformFolder(t, testFixtureS3BackendUseLockfile)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3BackendUseLockfile)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3BackendUseLockfile)
 
-	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfigWithParentAndChild(t, testFixtureHooksBeforeAfterAndErrorMergePath, qaMyAppRelPath, s3BucketName, "root.hcl", config.DefaultTerragruntConfigPath)
+	testID := strings.ToLower(helpers.UniqueID())
 
-	stdout := bytes.Buffer{}
-	stderr := bytes.Buffer{}
-	err := helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigPath, childPath), &stdout, &stderr)
-	require.ErrorContains(t, err, "executable file not found in $PATH")
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	// Note: No DynamoDB table needed for native S3 locking
 
-	_, beforeException := os.ReadFile(childPath + "/before.out")
-	_, beforeChildException := os.ReadFile(childPath + "/before-child.out")
-	_, beforeOverriddenParentException := os.ReadFile(childPath + "/before-parent.out")
-	_, afterException := os.ReadFile(childPath + "/after.out")
-	_, afterParentException := os.ReadFile(childPath + "/after-parent.out")
-	_, errorHookParentException := os.ReadFile(childPath + "/error-hook-parent.out")
-	_, errorHookChildException := os.ReadFile(childPath + "/error-hook-child.out")
-	_, errorHookOverridenParentException := os.ReadFile(childPath + "/error-hook-merge-parent.out")
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		// Note: No DynamoDB cleanup needed for S3 native locking
+	}()
 
-	require.NoError(t, beforeException)
-	require.NoError(t, beforeChildException)
-	require.NoError(t, afterException)
-	require.NoError(t, afterParentException)
-	require.NoError(t, errorHookParentException)
-	require.NoError(t, errorHookChildException)
+	terragruntConfigPath := filepath.Join(rootPath, "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		terragruntConfigPath,
+		terragruntConfigPath,
+		s3BucketName,
+		"unused-dynamodb-name",
+		helpers.TerraformRemoteStateS3Region,
+	)
 
-	// PathError because no file found
-	require.Error(t, beforeOverriddenParentException)
-	require.Error(t, errorHookOverridenParentException)
+	// Test backend bootstrap with S3 native locking only
+	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run apply --backend-bootstrap --non-interactive --log-level debug --working-dir "+rootPath+" -- -auto-approve",
+	)
+	require.NoError(t, err)
+
+	// Validate S3 bucket is created and versioned
+	validateS3BucketExistsAndIsTaggedAndVersioning(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+		true,
+		nil,
+	)
+
+	// Note: No DynamoDB table validation - S3 native locking doesn't use DynamoDB
+
+	t.Logf("S3 native locking test completed successfully. Output: %s, Errors: %s", stdout, stderr)
+
+	// Test that subsequent runs work with S3 native locking only
+	stdout2, stderr2, err2 := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run plan --non-interactive --log-level debug --working-dir "+rootPath,
+	)
+	require.NoError(t, err2)
+
+	t.Logf(
+		"S3 native locking plan test completed successfully. Output: %s, Errors: %s",
+		stdout2,
+		stderr2,
+	)
 }
 
-func TestAwsWorksWithLocalTerraformVersion(t *testing.T) {
+func TestAWSBootstrapBackendWithoutVersioning(t *testing.T) {
 	t.Parallel()
 
-	helpers.CleanupTerraformFolder(t, testFixturePath)
+	helpers.CleanupTerraformFolder(t, testFixtureS3Backend)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Backend)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Backend)
+
+	testID := strings.ToLower(helpers.UniqueID())
+
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+	}()
+
+	commonConfigPath := filepath.Join(rootPath, "common.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		commonConfigPath,
+		commonConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	// Also replace placeholders in subdirectory config files that are discovered by --all
+	dualLockingConfigPath := filepath.Join(rootPath, "dual-locking", "terragrunt.hcl")
+	require.FileExists(t, dualLockingConfigPath)
+
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		dualLockingConfigPath,
+		dualLockingConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+	// Add skip_bucket_versioning to disable_versioning feature
+	contents, err := vfs.ReadFileAsString(vfs.NewOSFS(), dualLockingConfigPath)
+	require.NoError(t, err)
+
+	anchorText := "    enable_lock_table_ssencryption = feature.enable_lock_table_ssencryption.value"
+	require.Contains(
+		t,
+		contents,
+		anchorText,
+		"Expected anchor text not found in %s",
+		dualLockingConfigPath,
+	)
+	newContents := strings.ReplaceAll(
+		contents,
+		anchorText,
+		anchorText+"\n    skip_bucket_versioning         = true",
+	)
+	require.NotEqual(
+		t,
+		contents,
+		newContents,
+		"strings.ReplaceAll did not modify contents of %s",
+		dualLockingConfigPath,
+	)
+	err = os.WriteFile(dualLockingConfigPath, []byte(newContents), 0644)
+	require.NoError(t, err)
+
+	useLockfileConfigPath := filepath.Join(rootPath, "use-lockfile", "terragrunt.hcl")
+	require.FileExists(t, useLockfileConfigPath)
+
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		useLockfileConfigPath,
+		useLockfileConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+	// Add skip_bucket_versioning for disable_versioning feature
+	contents, err = vfs.ReadFileAsString(vfs.NewOSFS(), useLockfileConfigPath)
+	require.NoError(t, err)
+
+	// Use regex to match use_lockfile with any amount of whitespace before the equals sign
+	useLockfileRegex := regexp.MustCompile(`([ \t]+use_lockfile\s*=\s*true)`)
+	require.Regexp(
+		t,
+		useLockfileRegex,
+		contents,
+		"Expected use_lockfile pattern not found in %s",
+		useLockfileConfigPath,
+	)
+	newContents = useLockfileRegex.ReplaceAllString(
+		contents,
+		"$1\n    skip_bucket_versioning = true",
+	)
+	require.NotEqual(
+		t,
+		contents,
+		newContents,
+		"regex replacement did not modify contents of %s",
+		useLockfileConfigPath,
+	)
+	err = os.WriteFile(useLockfileConfigPath, []byte(newContents), 0644)
+	require.NoError(t, err)
+
+	_, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run --all --non-interactive --log-level debug --working-dir "+rootPath+" apply --backend-bootstrap --feature disable_versioning=true",
+	)
+	require.NoError(t, err)
+
+	validateS3BucketExistsAndIsTaggedAndVersioning(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+		false,
+		nil,
+	)
+	validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		dynamoDBName,
+		nil,
+		false,
+	)
+
+	_, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt --non-interactive --log-level debug --working-dir "+rootPath+" backend delete --backend-bootstrap --feature disable_versioning=true --all",
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "backend delete for unit")
+
+	_, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt --non-interactive --log-level debug --working-dir "+rootPath+" backend delete --backend-bootstrap --feature disable_versioning=true --all --force",
+	)
+	require.NoError(t, err)
+}
+
+func TestAWSBootstrapBackendWithAccessLogging(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testFixtureS3Backend)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Backend)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Backend)
+
+	testID := strings.ToLower(helpers.UniqueID())
+
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	s3AccessLogsBucketName := "terragrunt-test-bucket-" + testID + "-access-logs"
+	dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3AccessLogsBucketName)
+		cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+	}()
+
+	commonConfigPath := filepath.Join(rootPath, "common.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		commonConfigPath,
+		commonConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	// Fill placeholders in use-lockfile and dual-locking configs (they have their own remote_state blocks)
+	useLockfilePath := filepath.Join(rootPath, "use-lockfile", "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		useLockfilePath,
+		useLockfilePath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	dualLockingPath := filepath.Join(rootPath, "dual-locking", "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		dualLockingPath,
+		dualLockingPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	_, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run --all --non-interactive --log-level debug --working-dir "+
+			rootPath+" --feature access_logging_bucket="+s3AccessLogsBucketName+
+			" apply --backend-bootstrap",
+	)
+	require.NoError(t, err)
+
+	validateS3BucketExistsAndIsTaggedAndVersioning(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+		true,
+		nil,
+	)
+	validateS3BucketExistsAndIsTaggedAndVersioning(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3AccessLogsBucketName,
+		true,
+		nil,
+	)
+	validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		dynamoDBName,
+		nil,
+		false,
+	)
+}
+
+func TestAWSMigrateBackendWithoutVersioning(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testFixtureS3Backend)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Backend)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Backend)
+	unitPath := filepath.Join(rootPath, "unit1")
+
+	testID := strings.ToLower(helpers.UniqueID())
+
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+	}()
+
+	commonConfigPath := filepath.Join(rootPath, "common.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		commonConfigPath,
+		commonConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	_, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run --non-interactive --log-level debug --working-dir "+unitPath+" --feature disable_versioning=true apply --backend-bootstrap -- -auto-approve",
+	)
+	require.NoError(t, err)
+
+	validateS3BucketExistsAndIsTaggedAndVersioning(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+		false,
+		nil,
+	)
+	validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		dynamoDBName,
+		nil,
+		false,
+	)
+
+	_, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt --non-interactive --log-level debug --working-dir "+rootPath+" backend migrate --backend-bootstrap --feature disable_versioning=true unit1 unit2",
+	)
+	require.Error(t, err)
+
+	_, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt --non-interactive --log-level debug --working-dir "+rootPath+" backend migrate --backend-bootstrap --feature disable_versioning=true --force unit1 unit2",
+	)
+	require.NoError(t, err)
+}
+
+func TestAWSDeleteBackend(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testFixtureS3Backend)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Backend)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Backend)
+
+	testID := strings.ToLower(helpers.UniqueID())
+
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+	}()
+
+	commonConfigPath := filepath.Join(rootPath, "common.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		commonConfigPath,
+		commonConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	// Also replace placeholders in subdirectory config files that are discovered by --all
+	dualLockingConfigPath := filepath.Join(rootPath, "dual-locking", "terragrunt.hcl")
+	require.FileExists(t, dualLockingConfigPath)
+
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		dualLockingConfigPath,
+		dualLockingConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	useLockfileConfigPath := filepath.Join(rootPath, "use-lockfile", "terragrunt.hcl")
+	require.FileExists(t, useLockfileConfigPath)
+
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		useLockfileConfigPath,
+		useLockfileConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	_, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run apply --backend-bootstrap --all --non-interactive --log-level debug --working-dir "+rootPath,
+	)
+	require.NoError(t, err)
+
+	remoteStateKeys := []string{
+		"unit1/tofu.tfstate",
+		"unit2/tofu.tfstate",
+	}
+
+	for _, key := range remoteStateKeys {
+		tableKey := path.Join(s3BucketName, key+"-md5")
+
+		assert.True(
+			t,
+			doesS3BucketKeyExist(t, helpers.TerraformRemoteStateS3Region, s3BucketName, key),
+			"S3 bucket key %s must exist",
+			key,
+		)
+		assert.True(
+			t,
+			doesDynamoDBTableItemExist(
+				t,
+				helpers.TerraformRemoteStateS3Region,
+				dynamoDBName,
+				tableKey,
+			),
+			"DynamoDB table key %s must exist",
+			tableKey,
+		)
+	}
+
+	_, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt backend delete --all --non-interactive --log-level debug --working-dir "+rootPath,
+	)
+	require.NoError(t, err)
+
+	for _, key := range remoteStateKeys {
+		tableKey := path.Join(s3BucketName, key+"-md5")
+
+		assert.False(
+			t,
+			doesS3BucketKeyExist(t, helpers.TerraformRemoteStateS3Region, s3BucketName, key),
+			"S3 bucket key %s must not exist",
+			key,
+		)
+		assert.False(
+			t,
+			doesDynamoDBTableItemExist(
+				t,
+				helpers.TerraformRemoteStateS3Region,
+				dynamoDBName,
+				tableKey,
+			),
+			"DynamoDB table key %s must not exist",
+			tableKey,
+		)
+	}
+}
+
+func TestAWSMigrateBackend(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testFixtureS3Backend)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Backend)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Backend)
+
+	testID := strings.ToLower(helpers.UniqueID())
+
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+	unit1Path := filepath.Join(rootPath, "unit1")
+	unit2Path := filepath.Join(rootPath, "unit2")
+
+	unit1BackendKey := "unit1/tofu.tfstate"
+	unit2BackendKey := "unit2/tofu.tfstate"
+
+	unit1TableKey := path.Join(s3BucketName, unit1BackendKey+"-md5")
+	unit2TableKey := path.Join(s3BucketName, unit2BackendKey+"-md5")
+
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+	}()
+
+	commonConfigPath := filepath.Join(rootPath, "common.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		commonConfigPath,
+		commonConfigPath,
+		s3BucketName,
+		dynamoDBName,
+		helpers.TerraformRemoteStateS3Region,
+	)
+
+	// Bootstrap backend and create remote state for unit1.
+
+	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run apply --backend-bootstrap --non-interactive --log-level debug --working-dir "+unit1Path+" -- -auto-approve",
+	)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "Changes to Outputs")
+
+	// Check for remote states.
+
+	assert.True(
+		t,
+		doesS3BucketKeyExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			s3BucketName,
+			unit1BackendKey,
+		),
+		"S3 bucket key %s must exist",
+		unit1BackendKey,
+	)
+	assert.True(
+		t,
+		doesDynamoDBTableItemExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			dynamoDBName,
+			unit1TableKey,
+		),
+		"DynamoDB table key %s must exist",
+		unit1TableKey,
+	)
+	assert.False(
+		t,
+		doesS3BucketKeyExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			s3BucketName,
+			unit2BackendKey,
+		),
+		"S3 bucket key %s must not exist",
+		unit2BackendKey,
+	)
+	assert.False(
+		t,
+		doesDynamoDBTableItemExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			dynamoDBName,
+			unit2TableKey,
+		),
+		"DynamoDB table key %s must not exist",
+		unit2TableKey,
+	)
+
+	// Migrate remote state from unit1 to unit2.
+	_, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt backend migrate --log-level debug --working-dir "+rootPath+" unit1 unit2",
+	)
+	require.NoError(t, err)
+
+	// Check for remote states after migration.
+	assert.False(
+		t,
+		doesS3BucketKeyExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			s3BucketName,
+			unit1BackendKey,
+		),
+		"S3 bucket key %s must not exist",
+		unit1BackendKey,
+	)
+	assert.False(
+		t,
+		doesDynamoDBTableItemExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			dynamoDBName,
+			unit1TableKey,
+		),
+		"DynamoDB table key %s must not exist",
+		unit1TableKey,
+	)
+	assert.True(
+		t,
+		doesS3BucketKeyExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			s3BucketName,
+			unit2BackendKey,
+		),
+		"S3 bucket key %s must exist",
+		unit2BackendKey,
+	)
+	assert.True(
+		t,
+		doesDynamoDBTableItemExist(
+			t,
+			helpers.TerraformRemoteStateS3Region,
+			dynamoDBName,
+			unit2TableKey,
+		),
+		"DynamoDB table key %s must exist",
+		unit2TableKey,
+	)
+
+	// Run `tofu apply` for unit2 with migrated remote state from unit1.
+
+	stdout, _, err = helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run apply --backend-bootstrap --non-interactive --log-level debug --working-dir "+unit2Path+" -- -auto-approve",
+	)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "No changes")
+}
+
+func TestAWSWorksWithLocalTerraformVersion(t *testing.T) {
+	t.Parallel()
+
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, testFixturePath)
+	helpers.CleanupTerraformFolder(t, rootPath)
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 	lockTableName := "terragrunt-test-locks-" + strings.ToLower(helpers.UniqueID())
@@ -161,28 +933,60 @@ func TestAwsWorksWithLocalTerraformVersion(t *testing.T) {
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
 
-	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(t, testFixturePath, s3BucketName, lockTableName, config.DefaultTerragruntConfigPath)
+	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(
+		t,
+		rootPath,
+		s3BucketName,
+		lockTableName,
+		config.DefaultTerragruntConfigPath,
+	)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigPath, testFixturePath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --config %s --working-dir %s",
+			tmpTerragruntConfigPath,
+			rootPath,
+		),
+	)
 
 	var expectedS3Tags = map[string]string{
 		"owner": "terragrunt integration test",
 		"name":  "Terraform state storage"}
-	validateS3BucketExistsAndIsTagged(t, helpers.TerraformRemoteStateS3Region, s3BucketName, expectedS3Tags)
+	validateS3BucketExistsAndIsTaggedAndVersioning(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+		true,
+		expectedS3Tags,
+	)
 
 	var expectedDynamoDBTableTags = map[string]string{
 		"owner": "terragrunt integration test",
 		"name":  "Terraform lock table"}
-	validateDynamoDBTableExistsAndIsTagged(t, helpers.TerraformRemoteStateS3Region, lockTableName, expectedDynamoDBTableTags)
+	validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		lockTableName,
+		expectedDynamoDBTableTags,
+		true,
+	)
 }
 
 // Regression test to ensure that `accesslogging_bucket_name` and `accesslogging_target_prefix` are taken into account
 // & the TargetLogs bucket is set to a new S3 bucket, different from the origin S3 bucket
 // & the logs objects are prefixed with the `accesslogging_target_prefix` value
-func TestAwsSetsAccessLoggingForTfSTateS3BuckeToADifferentBucketWithGivenTargetPrefix(t *testing.T) {
+func TestAWSSetsAccessLoggingForTFStateS3BucketToADifferentBucketWithGivenTargetPrefix(
+	t *testing.T,
+) {
 	t.Parallel()
 
-	examplePath := filepath.Join(testFixtureRegressions, "accesslogging-bucket/with-target-prefix-input")
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureRegressions)
+	examplePath := filepath.Join(
+		tmpEnvPath,
+		testFixtureRegressions,
+		"accesslogging-bucket/with-target-prefix-input",
+	)
 	helpers.CleanupTerraformFolder(t, examplePath)
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
@@ -201,23 +1005,45 @@ func TestAwsSetsAccessLoggingForTfSTateS3BuckeToADifferentBucketWithGivenTargetP
 		"remote_terragrunt.hcl",
 	)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt validate --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigPath, examplePath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt validate --non-interactive --backend-bootstrap --config %s --working-dir %s",
+			tmpTerragruntConfigPath,
+			examplePath,
+		),
+	)
 
-	targetLoggingBucket := terraws.GetS3BucketLoggingTarget(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-	targetLoggingBucketPrefix := terraws.GetS3BucketLoggingTargetPrefix(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+	targetLoggingBucket := helpers.GetS3BucketLoggingTarget(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+	)
+	targetLoggingBucketPrefix := helpers.GetS3BucketLoggingTargetPrefix(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+	)
 
 	assert.Equal(t, s3BucketLogsName, targetLoggingBucket)
 	assert.Equal(t, s3BucketLogsTargetPrefix, targetLoggingBucketPrefix)
 
-	encryptionConfig, err := bucketEncryption(t, helpers.TerraformRemoteStateS3Region, targetLoggingBucket)
+	encryptionConfig, err := bucketEncryption(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		targetLoggingBucket,
+	)
 	require.NoError(t, err)
 	assert.NotNil(t, encryptionConfig)
 	assert.NotNil(t, encryptionConfig.ServerSideEncryptionConfiguration)
+
 	for _, rule := range encryptionConfig.ServerSideEncryptionConfiguration.Rules {
 		if rule.ApplyServerSideEncryptionByDefault != nil {
-			if rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm != nil {
-				assert.Equal(t, s3.ServerSideEncryptionAes256, *rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm)
-			}
+			assert.Equal(
+				t,
+				s3types.ServerSideEncryptionAes256,
+				rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm,
+			)
 		}
 	}
 
@@ -227,21 +1053,93 @@ func TestAwsSetsAccessLoggingForTfSTateS3BuckeToADifferentBucketWithGivenTargetP
 
 	policyInBucket, err := awshelper.UnmarshalPolicy(*policy.Policy)
 	require.NoError(t, err)
-	enforceSSE := false
+
+	sids := make([]string, 0, len(policyInBucket.Statement))
 	for _, statement := range policyInBucket.Statement {
-		if statement.Sid == remote.SidEnforcedTLSPolicy {
-			enforceSSE = true
-		}
+		sids = append(sids, statement.Sid)
 	}
-	assert.True(t, enforceSSE)
+
+	assert.Contains(t, sids, s3backend.SidEnforcedTLSPolicy)
+	assert.Contains(t, sids, s3backend.SidAccessLogDelivery)
+}
+
+// TestAWSBootstrapBackendLeavesExistingAccessLoggingBucketPolicyAlone pins that a logs bucket
+// that predates the run keeps whatever permissions it has, so bootstrapping never rewrites the
+// policy of a bucket someone else set up.
+func TestAWSBootstrapBackendLeavesExistingAccessLoggingBucketPolicyAlone(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testFixtureS3Backend)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Backend)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Backend)
+
+	testID := strings.ToLower(helpers.UniqueID())
+
+	s3BucketName := "terragrunt-test-bucket-" + testID
+	s3AccessLogsBucketName := "terragrunt-test-bucket-" + testID + "-access-logs"
+	dynamoDBName := "terragrunt-test-dynamodb-" + testID
+
+	createS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3AccessLogsBucketName)
+
+	defer func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3AccessLogsBucketName)
+		cleanupTableForTest(t, dynamoDBName, helpers.TerraformRemoteStateS3Region)
+	}()
+
+	for _, name := range []string{
+		"common.hcl",
+		filepath.Join("use-lockfile", "terragrunt.hcl"),
+		filepath.Join("dual-locking", "terragrunt.hcl"),
+	} {
+		path := filepath.Join(rootPath, name)
+		helpers.CopyTerragruntConfigAndFillPlaceholders(
+			t,
+			path,
+			path,
+			s3BucketName,
+			dynamoDBName,
+			helpers.TerraformRemoteStateS3Region,
+		)
+	}
+
+	_, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run --all --non-interactive --log-level debug --working-dir "+
+			rootPath+" --feature access_logging_bucket="+s3AccessLogsBucketName+
+			" apply --backend-bootstrap",
+	)
+	require.NoError(t, err)
+
+	// Terragrunt still enforces TLS on the logs bucket, so it does have a policy to read here.
+	policy, err := bucketPolicy(t, helpers.TerraformRemoteStateS3Region, s3AccessLogsBucketName)
+	require.NoError(t, err)
+	require.NotNil(t, policy.Policy)
+
+	policyInBucket, err := awshelper.UnmarshalPolicy(*policy.Policy)
+	require.NoError(t, err)
+
+	sids := make([]string, 0, len(policyInBucket.Statement))
+	for _, statement := range policyInBucket.Statement {
+		sids = append(sids, statement.Sid)
+	}
+
+	assert.NotContains(t, sids, s3backend.SidAccessLogDelivery)
 }
 
 // Regression test to ensure that `accesslogging_bucket_name` is taken into account
 // & when no `accesslogging_target_prefix` provided, then **default** value is used for TargetPrefix
-func TestAwsSetsAccessLoggingForTfSTateS3BuckeToADifferentBucketWithDefaultTargetPrefix(t *testing.T) {
+func TestAWSSetsAccessLoggingForTFStateS3BucketToADifferentBucketWithDefaultTargetPrefix(
+	t *testing.T,
+) {
 	t.Parallel()
 
-	examplePath := filepath.Join(testFixtureRegressions, "accesslogging-bucket/no-target-prefix-input")
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureRegressions)
+	examplePath := filepath.Join(
+		tmpEnvPath,
+		testFixtureRegressions,
+		"accesslogging-bucket/no-target-prefix-input",
+	)
 	helpers.CleanupTerraformFolder(t, examplePath)
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
@@ -259,148 +1157,52 @@ func TestAwsSetsAccessLoggingForTfSTateS3BuckeToADifferentBucketWithDefaultTarge
 		"remote_terragrunt.hcl",
 	)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt validate --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigPath, examplePath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt validate --non-interactive --backend-bootstrap --config %s "+
+				"--working-dir %s",
+			tmpTerragruntConfigPath,
+			examplePath,
+		),
+	)
 
-	targetLoggingBucket := terraws.GetS3BucketLoggingTarget(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-	targetLoggingBucketPrefix := terraws.GetS3BucketLoggingTargetPrefix(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+	targetLoggingBucket := helpers.GetS3BucketLoggingTarget(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+	)
+	targetLoggingBucketPrefix := helpers.GetS3BucketLoggingTargetPrefix(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		s3BucketName,
+	)
 
-	encryptionConfig, err := bucketEncryption(t, helpers.TerraformRemoteStateS3Region, targetLoggingBucket)
+	encryptionConfig, err := bucketEncryption(
+		t,
+		helpers.TerraformRemoteStateS3Region,
+		targetLoggingBucket,
+	)
 	require.NoError(t, err)
 	assert.NotNil(t, encryptionConfig)
 	assert.NotNil(t, encryptionConfig.ServerSideEncryptionConfiguration)
+
 	for _, rule := range encryptionConfig.ServerSideEncryptionConfiguration.Rules {
 		if rule.ApplyServerSideEncryptionByDefault != nil {
-			if rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm != nil {
-				assert.Equal(t, s3.ServerSideEncryptionAes256, *rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm)
-			}
+			assert.Equal(
+				t,
+				s3types.ServerSideEncryptionAes256,
+				rule.ApplyServerSideEncryptionByDefault.SSEAlgorithm,
+			)
 		}
 	}
 
 	assert.Equal(t, s3BucketLogsName, targetLoggingBucket)
-	assert.Equal(t, remote.DefaultS3BucketAccessLoggingTargetPrefix, targetLoggingBucketPrefix)
+	assert.Equal(t, s3backend.DefaultS3BucketAccessLoggingTargetPrefix, targetLoggingBucketPrefix)
 }
 
-func TestAwsRunAllCommand(t *testing.T) {
+func TestAWSStackCommands(t *testing.T) {
 	t.Parallel()
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputAll)
-
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputAll, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
-
-	environmentPath := fmt.Sprintf("%s/%s/env1", tmpEnvPath, testFixtureOutputAll)
-
-	helpers.RunTerragrunt(t, "terragrunt run-all init --terragrunt-non-interactive --terragrunt-working-dir "+environmentPath)
-}
-
-func TestAwsOutputAllCommand(t *testing.T) {
-	t.Parallel()
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputAll)
-
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputAll, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
-
-	environmentPath := fmt.Sprintf("%s/%s/env1", tmpEnvPath, testFixtureOutputAll)
-
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-non-interactive --terragrunt-working-dir "+environmentPath)
-
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
-	)
-	helpers.RunTerragruntRedirectOutput(t, "terragrunt output-all --terragrunt-non-interactive --terragrunt-working-dir "+environmentPath, &stdout, &stderr)
-	output := stdout.String()
-
-	assert.True(t, strings.Contains(output, "app1 output"))
-	assert.True(t, strings.Contains(output, "app2 output"))
-	assert.True(t, strings.Contains(output, "app3 output"))
-
-	assert.True(t, (strings.Index(output, "app3 output") < strings.Index(output, "app1 output")) && (strings.Index(output, "app1 output") < strings.Index(output, "app2 output")))
-}
-
-func TestAwsOutputFromDependency(t *testing.T) {
-	// t.Parallel() cannot be used together with t.Setenv()
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputFromDependency)
-
-	rootTerragruntPath := util.JoinPath(tmpEnvPath, testFixtureOutputFromDependency)
-	depTerragruntConfigPath := util.JoinPath(rootTerragruntPath, "dependency", config.DefaultTerragruntConfigPath)
-
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, depTerragruntConfigPath, depTerragruntConfigPath, s3BucketName, "not-used", helpers.TerraformRemoteStateS3Region)
-
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
-	)
-
-	t.Setenv("AWS_CSM_ENABLED", "true")
-
-	err := helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s --terragrunt-log-level trace", rootTerragruntPath), &stdout, &stderr)
-	require.NoError(t, err)
-
-	output := stderr.String()
-	assert.NotContains(t, output, "invalid character")
-}
-
-func TestAwsValidateAllCommand(t *testing.T) {
-	t.Parallel()
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputAll)
-
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputAll, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
-
-	environmentPath := fmt.Sprintf("%s/%s/env1", tmpEnvPath, testFixtureOutputAll)
-
-	helpers.RunTerragrunt(t, "terragrunt validate-all --terragrunt-non-interactive --terragrunt-working-dir "+environmentPath)
-}
-
-func TestAwsOutputAllCommandSpecificVariableIgnoreDependencyErrors(t *testing.T) {
-	t.Parallel()
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputAll)
-
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputAll, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
-
-	environmentPath := fmt.Sprintf("%s/%s/env1", tmpEnvPath, testFixtureOutputAll)
-
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-non-interactive --terragrunt-working-dir "+environmentPath)
-
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
-	)
-	// Call helpers.RunTerragruntCommand directly because this command contains failures (which causes helpers.RunTerragruntRedirectOutput to abort) but we don't care.
-	helpers.RunTerragruntCommand(t, "terragrunt output-all app2_text --terragrunt-ignore-dependency-errors --terragrunt-non-interactive --terragrunt-working-dir "+environmentPath, &stdout, &stderr)
-	output := stdout.String()
-
-	helpers.LogBufferContentsLineByLine(t, stdout, "output-all stdout")
-	helpers.LogBufferContentsLineByLine(t, stderr, "output-all stderr")
-
-	// Without --terragrunt-ignore-dependency-errors, app2 never runs because its dependencies have "errors" since they don't have the output "app2_text".
-	assert.True(t, strings.Contains(output, "app2 output"))
-}
-
-func TestAwsStackCommands(t *testing.T) { //nolint paralleltest
-	// It seems that disabling parallel test execution helps avoid the CircleCi error: “NoSuchBucket Policy: The bucket policy does not exist.”
-	// t.Parallel()
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 	lockTableName := "terragrunt-test-locks-" + strings.ToLower(helpers.UniqueID())
@@ -413,23 +1215,48 @@ func TestAwsStackCommands(t *testing.T) { //nolint paralleltest
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureStack)
 
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureStack, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, lockTableName, "not-used")
+	rootTerragruntConfigPath := filepath.Join(tmpEnvPath, testFixtureStack, "root.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		rootTerragruntConfigPath,
+		rootTerragruntConfigPath,
+		s3BucketName,
+		lockTableName,
+		"not-used",
+	)
 
-	mgmtEnvironmentPath := util.JoinPath(tmpEnvPath, testFixtureStack, "mgmt")
-	stageEnvironmentPath := util.JoinPath(tmpEnvPath, testFixtureStack, "stage")
+	mgmtEnvironmentPath := filepath.Join(tmpEnvPath, testFixtureStack, "mgmt")
+	stageEnvironmentPath := filepath.Join(tmpEnvPath, testFixtureStack, "stage")
 
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-non-interactive --terragrunt-working-dir "+mgmtEnvironmentPath)
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-non-interactive --terragrunt-working-dir "+stageEnvironmentPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --backend-bootstrap --all apply --non-interactive --working-dir "+mgmtEnvironmentPath,
+	)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --backend-bootstrap --all apply --non-interactive --working-dir "+stageEnvironmentPath,
+	)
 
-	helpers.RunTerragrunt(t, "terragrunt output-all --terragrunt-non-interactive --terragrunt-working-dir "+mgmtEnvironmentPath)
-	helpers.RunTerragrunt(t, "terragrunt output-all --terragrunt-non-interactive --terragrunt-working-dir "+stageEnvironmentPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --backend-bootstrap --all output --non-interactive --working-dir "+mgmtEnvironmentPath,
+	)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --backend-bootstrap --all output --non-interactive --working-dir "+stageEnvironmentPath,
+	)
 
-	helpers.RunTerragrunt(t, "terragrunt destroy-all --terragrunt-non-interactive --terragrunt-working-dir "+stageEnvironmentPath)
-	helpers.RunTerragrunt(t, "terragrunt destroy-all --terragrunt-non-interactive --terragrunt-working-dir "+mgmtEnvironmentPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --backend-bootstrap --all destroy --non-interactive --working-dir "+stageEnvironmentPath,
+	)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --backend-bootstrap --all destroy --non-interactive --working-dir "+mgmtEnvironmentPath,
+	)
 }
 
-func TestAwsRemoteWithBackend(t *testing.T) {
+func TestAWSRemoteWithBackend(t *testing.T) {
 	t.Parallel()
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
@@ -438,19 +1265,33 @@ func TestAwsRemoteWithBackend(t *testing.T) {
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
 
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureRemoteWithBackend)
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureRemoteWithBackend)
+	mirror := helpers.NewGitServer(t)
+	tmpEnvPath := mirror.RenderFixture(testFixtureRemoteWithBackend)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureRemoteWithBackend)
 
-	rootTerragruntConfigPath := util.JoinPath(rootPath, "terragrunt.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, lockTableName, "not-used")
+	rootTerragruntConfigPath := filepath.Join(rootPath, "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		rootTerragruntConfigPath,
+		rootTerragruntConfigPath,
+		s3BucketName,
+		lockTableName,
+		"not-used",
+	)
 
-	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt apply -auto-approve --backend-bootstrap --non-interactive --working-dir "+rootPath,
+	)
 
 	// Run a second time to make sure the temporary folder can be reused without errors
-	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+rootPath,
+	)
 }
 
-func TestAwsLocalWithBackend(t *testing.T) {
+func TestAWSLocalWithBackend(t *testing.T) {
 	t.Parallel()
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
@@ -459,26 +1300,39 @@ func TestAwsLocalWithBackend(t *testing.T) {
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
 
-	tmpEnvPath := helpers.CopyEnvironment(t, "fixtures/download")
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureLocalWithBackend)
+	tmpEnvPath := helpers.NewGitServer(t).RenderFixture("fixtures/download")
+	rootPath := filepath.Join(tmpEnvPath, testFixtureLocalWithBackend)
 
-	rootTerragruntConfigPath := util.JoinPath(rootPath, "terragrunt.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, lockTableName, "not-used")
+	rootTerragruntConfigPath := filepath.Join(rootPath, "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		rootTerragruntConfigPath,
+		rootTerragruntConfigPath,
+		s3BucketName,
+		lockTableName,
+		"not-used",
+	)
 
-	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --working-dir "+rootPath,
+	)
 
 	// Run a second time to make sure the temporary folder can be reused without errors
-	helpers.RunTerragrunt(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --working-dir "+rootPath,
+	)
 }
 
-func TestAwsGetAccountAliasFunctions(t *testing.T) {
+func TestAWSGetAccountAliasFunctions(t *testing.T) {
 	t.Parallel()
 
 	helpers.CleanupTerraformFolder(t, testFixtureAwsAccountAlias)
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAwsAccountAlias)
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureAwsAccountAlias)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureAwsAccountAlias)
 
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	helpers.RunTerragrunt(t, "terragrunt run --all apply --non-interactive --working-dir "+rootPath)
 
 	// verify expected outputs are not empty
 	stdout := bytes.Buffer{}
@@ -486,23 +1340,26 @@ func TestAwsGetAccountAliasFunctions(t *testing.T) {
 
 	require.NoError(
 		t,
-		helpers.RunTerragruntCommand(t, "terragrunt output -no-color -json --terragrunt-non-interactive --terragrunt-working-dir "+rootPath, &stdout, &stderr),
+		helpers.RunTerragruntCommand(
+			t,
+			"terragrunt output -no-color -json --non-interactive --working-dir "+rootPath,
+			&stdout,
+			&stderr,
+		),
 	)
 
 	// Get values from STS
-	sess, err := session.NewSession()
-	if err != nil {
-		t.Fatalf("Error while creating AWS session: %v", err)
-	}
+	awsCfg, err := awshelper.NewAWSConfigBuilder().Build(t.Context(), createLogger(), venv.OSVenv())
+	require.NoError(t, err, "Error while creating AWS config")
 
-	aliases, err := iam.New(sess).ListAccountAliases(nil)
-	if err != nil {
-		t.Fatalf("Error while getting AWS account aliases: %v", err)
-	}
+	iamClient := iam.NewFromConfig(awsCfg)
+
+	aliases, err := iamClient.ListAccountAliases(t.Context(), &iam.ListAccountAliasesInput{})
+	require.NoError(t, err, "Error while getting AWS account aliases")
 
 	alias := ""
 	if len(aliases.AccountAliases) == 1 {
-		alias = *aliases.AccountAliases[0]
+		alias = aliases.AccountAliases[0]
 	}
 
 	outputs := map[string]helpers.TerraformOutput{}
@@ -510,14 +1367,14 @@ func TestAwsGetAccountAliasFunctions(t *testing.T) {
 	assert.Equal(t, outputs["account_alias"].Value, alias)
 }
 
-func TestAwsGetCallerIdentityFunctions(t *testing.T) {
+func TestAWSGetCallerIdentityFunctions(t *testing.T) {
 	t.Parallel()
 
 	helpers.CleanupTerraformFolder(t, testFixtureAwsGetCallerIdentity)
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAwsGetCallerIdentity)
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureAwsGetCallerIdentity)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureAwsGetCallerIdentity)
 
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	helpers.RunTerragrunt(t, "terragrunt run --all apply --non-interactive --working-dir "+rootPath)
 
 	// verify expected outputs are not empty
 	stdout := bytes.Buffer{}
@@ -525,19 +1382,22 @@ func TestAwsGetCallerIdentityFunctions(t *testing.T) {
 
 	require.NoError(
 		t,
-		helpers.RunTerragruntCommand(t, "terragrunt output -no-color -json --terragrunt-non-interactive --terragrunt-working-dir "+rootPath, &stdout, &stderr),
+		helpers.RunTerragruntCommand(
+			t,
+			"terragrunt run --non-interactive --working-dir "+rootPath+" -- output -no-color -json",
+			&stdout,
+			&stderr,
+		),
 	)
 
 	// Get values from STS
-	sess, err := session.NewSession()
-	if err != nil {
-		t.Fatalf("Error while creating AWS session: %v", err)
-	}
+	awsCfg, err := awshelper.NewAWSConfigBuilder().Build(t.Context(), createLogger(), venv.OSVenv())
+	require.NoError(t, err, "Error while creating AWS config")
 
-	identity, err := sts.New(sess).GetCallerIdentity(nil)
-	if err != nil {
-		t.Fatalf("Error while getting AWS caller identity: %v", err)
-	}
+	stsClient := sts.NewFromConfig(awsCfg)
+
+	identity, err := stsClient.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
+	require.NoError(t, err, "Error while getting AWS caller identity")
 
 	outputs := map[string]helpers.TerraformOutput{}
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &outputs))
@@ -546,165 +1406,172 @@ func TestAwsGetCallerIdentityFunctions(t *testing.T) {
 	assert.Equal(t, outputs["user_id"].Value, *identity.UserId)
 }
 
-// We test the path with remote_state blocks by:
-// - Applying all modules initially
-// - Deleting the local state of the nested deep dependency
-// - Running apply on the root module
-// If output optimization is working, we should still get the same correct output even though the state of the upmost
-// module has been destroyed.
-func TestAwsDependencyOutputOptimization(t *testing.T) {
+func TestAWSProviderPatch(t *testing.T) {
 	t.Parallel()
 
-	expectOutputLogs := []string{
-		`prefix=../dep .+Running command: ` + wrappedBinary() + ` init -get=false`,
-	}
-	dependencyOutputOptimizationTest(t, "nested-optimization", true, expectOutputLogs)
-}
-
-func TestAwsDependencyOutputOptimizationSkipInit(t *testing.T) {
-	t.Parallel()
-
-	expectOutputLogs := []string{
-		`prefix=../dep .+Detected module ../dep/terragrunt.hcl is already init-ed. Retrieving outputs directly from working directory.`,
-	}
-	dependencyOutputOptimizationTest(t, "nested-optimization", false, expectOutputLogs)
-}
-
-func TestAwsDependencyOutputOptimizationNoGenerate(t *testing.T) {
-	t.Parallel()
-
-	expectOutputLogs := []string{
-		`prefix=../dep .+Running command: ` + wrappedBinary() + ` init -get=false`,
-	}
-	dependencyOutputOptimizationTest(t, "nested-optimization-nogen", true, expectOutputLogs)
-}
-
-func TestAwsDependencyOutputOptimizationDisableTest(t *testing.T) {
-	t.Parallel()
-
-	expectedOutput := `They said, "No, The answer is 42"`
-	generatedUniqueID := helpers.UniqueID()
-
-	helpers.CleanupTerraformFolder(t, testFixtureGetOutput)
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureGetOutput)
-	rootPath := filepath.Join(tmpEnvPath, testFixtureGetOutput, "nested-optimization-disable")
-	rootTerragruntConfigPath := filepath.Join(rootPath, "root.hcl")
-	livePath := filepath.Join(rootPath, "live")
-	deepDepPath := filepath.Join(rootPath, "deepdep")
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(generatedUniqueID)
-	lockTableName := "terragrunt-test-locks-" + strings.ToLower(generatedUniqueID)
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, lockTableName, helpers.TerraformRemoteStateS3Region)
-
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
-
-	// We need to bust the output cache that stores the dependency outputs so that the second run pulls the outputs.
-	// This is only a problem during testing, where the process is shared across terragrunt runs.
-	config.ClearOutputCache()
-
-	// verify expected output
-	stdout, _, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt output -no-color -json --terragrunt-non-interactive --terragrunt-working-dir "+livePath)
-	require.NoError(t, err)
-
-	outputs := map[string]helpers.TerraformOutput{}
-	require.NoError(t, json.Unmarshal([]byte(stdout), &outputs))
-	assert.Equal(t, expectedOutput, outputs["output"].Value)
-
-	// Now delete the deepdep state and verify it no longer works, because it tries to fetch the deepdep dependency
-	config.ClearOutputCache()
-	require.NoError(t, os.Remove(filepath.Join(deepDepPath, "terraform.tfstate")))
-	require.NoError(t, os.RemoveAll(filepath.Join(deepDepPath, ".terraform")))
-	_, _, err = helpers.RunTerragruntCommandWithOutput(t, "terragrunt output -no-color -json --terragrunt-non-interactive --terragrunt-working-dir "+livePath)
-	require.Error(t, err)
-}
-
-func TestAwsProviderPatch(t *testing.T) {
-	t.Parallel()
-
-	rootPath := helpers.CopyEnvironment(t, testFixtureAwsProviderPatch)
-	modulePath := util.JoinPath(rootPath, testFixtureAwsProviderPatch)
+	mirror := helpers.NewGitServer(t)
+	rootPath := mirror.RenderFixture(testFixtureAwsProviderPatch)
+	modulePath := filepath.Join(rootPath, testFixtureAwsProviderPatch)
 	mainTFFile := filepath.Join(modulePath, "main.tf")
 
 	// fill in branch so we can test against updates to the test case file
-	mainContents, err := util.ReadFileAsString(mainTFFile)
+	mainContents, err := vfs.ReadFileAsString(vfs.NewOSFS(), mainTFFile)
 	require.NoError(t, err)
-	branchName := git.GetCurrentBranchName(t)
+	gitRunner, err := git.NewGitRunner(venv.OSVenv())
+	require.NoError(t, err)
+	branchName := gitRunner.WithWorkDir(modulePath).GetCurrentBranch(t.Context())
 	// https://www.terraform.io/docs/language/modules/sources.html#modules-in-package-sub-directories
 	// https://github.com/gruntwork-io/terragrunt/issues/1778
 	branchName = url.QueryEscape(branchName)
 	mainContents = strings.ReplaceAll(mainContents, "__BRANCH_NAME__", branchName)
 	require.NoError(t, os.WriteFile(mainTFFile, []byte(mainContents), 0444))
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, fmt.Sprintf("terragrunt aws-provider-patch --terragrunt-override-attr region=\"eu-west-1\" --terragrunt-override-attr allowed_account_ids=[\"00000000000\"] --terragrunt-working-dir %s --terragrunt-log-level trace", modulePath))
+	_, stderr, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		fmt.Sprintf(
+			`terragrunt aws-provider-patch --override-attr 'region="eu-west-1"' --override-attr allowed_account_ids='["00000000000"]' --working-dir %s --log-level trace`,
+			modulePath,
+		),
+	)
 	require.NoError(t, err)
 
-	assert.Regexp(t, "Patching AWS provider in .+test/fixtures/aws-provider-patch/example-module/main.tf", stderr)
+	assert.Regexp(
+		t,
+		"Patching AWS provider in .+test/fixtures/aws-provider-patch/example-module/main.tf",
+		stderr,
+	)
 
 	// Make sure the resulting terraform code is still valid
 	require.NoError(
 		t,
-		helpers.RunTerragruntCommand(t, "terragrunt validate --terragrunt-working-dir "+modulePath, os.Stdout, os.Stderr),
+		helpers.RunTerragruntCommand(
+			t,
+			"terragrunt validate --working-dir "+modulePath,
+			os.Stdout,
+			os.Stderr,
+		),
 	)
 }
 
-func TestAwsPrintAwsErrors(t *testing.T) {
+func TestAWSPrintAWSErrors(t *testing.T) {
 	t.Parallel()
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Errors)
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureS3Errors)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Errors)
 	helpers.CleanupTerraformFolder(t, rootPath)
 
 	s3BucketName := "test-tg-2023-02"
 	lockTableName := "terragrunt-test-locks-" + strings.ToLower(helpers.UniqueID())
 
-	tmpTerragruntConfigFile := util.JoinPath(rootPath, "terragrunt.hcl")
-	originalTerragruntConfigPath := util.JoinPath(rootPath, "terragrunt.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, s3BucketName, lockTableName, "us-east-2")
+	tmpTerragruntConfigFile := filepath.Join(rootPath, "terragrunt.hcl")
+	originalTerragruntConfigPath := filepath.Join(rootPath, "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		s3BucketName,
+		lockTableName,
+		"us-east-2",
+	)
 
 	stdout := bytes.Buffer{}
 	stderr := bytes.Buffer{}
-	err := helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt apply --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigFile, rootPath), &stdout, &stderr)
+	err := helpers.RunTerragruntCommand(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply --non-interactive --backend-bootstrap --config %s --working-dir %s",
+			tmpTerragruntConfigFile,
+			rootPath,
+		),
+		&stdout,
+		&stderr,
+	)
 	require.Error(t, err)
 	message := err.Error()
-	assert.True(t, strings.Contains(message, "AllAccessDisabled: All access to this object has been disabled") || strings.Contains(message, "BucketRegionError: incorrect region"))
-	assert.Contains(t, message, s3BucketName)
+	assert.True(t,
+		strings.Contains(
+			message,
+			"AllAccessDisabled: All access to this object has been disabled",
+		) ||
+			strings.Contains(message, "BucketRegionError: incorrect region") ||
+			strings.Contains(message, "MovedPermanently"),
+	)
 }
 
-func TestAwsErrorWhenStateBucketIsInDifferentRegion(t *testing.T) {
+func TestAWSErrorWhenStateBucketIsInDifferentRegion(t *testing.T) {
 	t.Parallel()
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureS3Errors)
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureS3Errors)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureS3Errors)
 	helpers.CleanupTerraformFolder(t, rootPath)
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 	lockTableName := "terragrunt-test-locks-" + strings.ToLower(helpers.UniqueID())
 
-	originalTerragruntConfigPath := util.JoinPath(testFixtureS3Errors, "terragrunt.hcl")
-	tmpTerragruntConfigFile := util.JoinPath(rootPath, "terragrunt.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, s3BucketName, lockTableName, "us-east-1")
+	originalTerragruntConfigPath := filepath.Join(testFixtureS3Errors, "terragrunt.hcl")
+	tmpTerragruntConfigFile := filepath.Join(rootPath, "terragrunt.hcl")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		s3BucketName,
+		lockTableName,
+		"us-east-1",
+	)
 
 	stdout := bytes.Buffer{}
 	stderr := bytes.Buffer{}
-	err := helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt apply --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigFile, rootPath), &stdout, &stderr)
+	err := helpers.RunTerragruntCommand(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply --non-interactive --backend-bootstrap --config %s --working-dir %s",
+			tmpTerragruntConfigFile,
+			rootPath,
+		),
+		&stdout,
+		&stderr,
+	)
 	require.NoError(t, err)
 
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, s3BucketName, lockTableName, "us-west-2")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		s3BucketName,
+		lockTableName,
+		"us-west-2",
+	)
 
 	stdout = bytes.Buffer{}
 	stderr = bytes.Buffer{}
-	err = helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt apply --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigFile, rootPath), &stdout, &stderr)
+	err = helpers.RunTerragruntCommand(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply --non-interactive --backend-bootstrap --config %s --working-dir %s",
+			tmpTerragruntConfigFile,
+			rootPath,
+		),
+		&stdout,
+		&stderr,
+	)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "BucketRegionError: incorrect region")
+
+	assert.True(
+		t,
+		strings.Contains(
+			err.Error(),
+			"MovedPermanently",
+		) || strings.Contains(err.Error(), "BucketRegionError: incorrect region"),
+		"Expected error to contain 'MovedPermanently' or 'BucketRegionError: incorrect region', but got: %s",
+		err.Error(),
+	)
 }
 
-func TestAwsDisableBucketUpdate(t *testing.T) {
+func TestAWSDisableBucketUpdate(t *testing.T) {
 	t.Parallel()
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixturePath)
-	rootPath := util.JoinPath(tmpEnvPath, testFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, testFixturePath)
 	helpers.CleanupTerraformFolder(t, rootPath)
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
@@ -716,20 +1583,33 @@ func TestAwsDisableBucketUpdate(t *testing.T) {
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
 
-	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(t, rootPath, s3BucketName, lockTableName, config.DefaultTerragruntConfigPath)
+	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(
+		t,
+		rootPath,
+		s3BucketName,
+		lockTableName,
+		config.DefaultTerragruntConfigPath,
+	)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply -auto-approve --terragrunt-disable-bucket-update --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigPath, rootPath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --disable-bucket-update --non-interactive --config %s --working-dir %s",
+			tmpTerragruntConfigPath,
+			rootPath,
+		),
+	)
 
 	_, err := bucketPolicy(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-	// validate that bucket policy is not updated, because of --terragrunt-disable-bucket-update
+	// validate that bucket policy is not updated, because of --disable-bucket-update
 	require.Error(t, err)
 }
 
-func TestAwsUpdatePolicy(t *testing.T) {
+func TestAWSUpdatePolicy(t *testing.T) {
 	t.Parallel()
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixturePath)
-	rootPath := util.JoinPath(tmpEnvPath, testFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, testFixturePath)
 	helpers.CleanupTerraformFolder(t, rootPath)
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
@@ -740,49 +1620,261 @@ func TestAwsUpdatePolicy(t *testing.T) {
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
 
-	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(t, rootPath, s3BucketName, lockTableName, config.DefaultTerragruntConfigPath)
+	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(
+		t,
+		rootPath,
+		s3BucketName,
+		lockTableName,
+		config.DefaultTerragruntConfigPath,
+	)
 
 	// check that there is no policy on created bucket
 	_, err := bucketPolicy(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	require.Error(t, err)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigPath, rootPath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --backend-bootstrap --non-interactive --config %s --working-dir %s",
+			tmpTerragruntConfigPath,
+			rootPath,
+		),
+	)
 
 	// check that policy is created
 	_, err = bucketPolicy(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	require.NoError(t, err)
 }
 
-func TestAwsAssumeRoleDuration(t *testing.T) {
+// TestAWSBucketRootAccess pins the state bucket policy Terragrunt writes when it bootstraps a
+// bucket: the `RootAccess` statement appears only when `enable_bucket_root_access` asks for it,
+// and `skip_bucket_root_access` no longer influences it either way.
+func TestAWSBucketRootAccess(t *testing.T) {
 	t.Parallel()
-	if isTerraform() {
+
+	testCases := []struct {
+		name             string
+		rootAccessConfig string
+		expectRootAccess bool
+	}{
+		{
+			name:             "no-root-access-config",
+			rootAccessConfig: "",
+			expectRootAccess: false,
+		},
+		{
+			name:             "skip-bucket-root-access-false",
+			rootAccessConfig: "skip_bucket_root_access = false",
+			expectRootAccess: false,
+		},
+		{
+			name:             "enable-bucket-root-access-true",
+			rootAccessConfig: "enable_bucket_root_access = true",
+			expectRootAccess: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s3BucketName := bootstrapBucketWithRootAccessConfig(t, tc.rootAccessConfig)
+
+			sids := bucketPolicySids(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+
+			// Terragrunt always writes this one, so its presence confirms the bucket really was
+			// bootstrapped rather than left policy-less.
+			assert.Contains(t, sids, s3backend.SidEnforcedTLSPolicy)
+
+			if tc.expectRootAccess {
+				assert.Contains(t, sids, s3backend.SidRootPolicy)
+
+				return
+			}
+
+			assert.NotContains(t, sids, s3backend.SidRootPolicy)
+		})
+	}
+}
+
+// TestAWSBucketRootAccessLeavesExistingStatementAlone pins the upgrade path for buckets that were
+// bootstrapped while Terragrunt still wrote the `RootAccess` statement unconditionally. Terragrunt
+// must leave the statement in place rather than treating its own no-longer-writing it as drift.
+func TestAWSBucketRootAccessLeavesExistingStatementAlone(t *testing.T) {
+	t.Parallel()
+
+	s3BucketName := bootstrapBucketWithRootAccessConfig(t, "enable_bucket_root_access = true")
+
+	// Guards against the assertion below passing because setup never wrote the statement at all.
+	require.Contains(
+		t,
+		bucketPolicySids(t, helpers.TerraformRemoteStateS3Region, s3BucketName),
+		s3backend.SidRootPolicy,
+	)
+
+	bootstrapBucketDirectly(t, s3BucketName, nil)
+
+	assert.Contains(
+		t,
+		bucketPolicySids(t, helpers.TerraformRemoteStateS3Region, s3BucketName),
+		s3backend.SidRootPolicy,
+	)
+}
+
+// TestAWSBucketRootAccessOptInOnExistingBucket covers the update path rather than the create path:
+// opting in must add the statement to a bucket that Terragrunt already bootstrapped without it.
+func TestAWSBucketRootAccessOptInOnExistingBucket(t *testing.T) {
+	t.Parallel()
+
+	s3BucketName := bootstrapBucketWithRootAccessConfig(t, "")
+
+	require.NotContains(
+		t,
+		bucketPolicySids(t, helpers.TerraformRemoteStateS3Region, s3BucketName),
+		s3backend.SidRootPolicy,
+	)
+
+	bootstrapBucketDirectly(t, s3BucketName, backend.Config{"enable_bucket_root_access": true})
+
+	assert.Contains(
+		t,
+		bucketPolicySids(t, helpers.TerraformRemoteStateS3Region, s3BucketName),
+		s3backend.SidRootPolicy,
+	)
+}
+
+// bootstrapBucketWithRootAccessConfig bootstraps a fresh state bucket through the CLI, splicing
+// rootAccessConfig into the `remote_state` config block, and returns the bucket name.
+func bootstrapBucketWithRootAccessConfig(t *testing.T, rootAccessConfig string) string {
+	t.Helper()
+
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, testFixturePath)
+	helpers.CleanupTerraformFolder(t, rootPath)
+
+	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
+
+	t.Cleanup(func() {
+		deleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+	})
+
+	configContents := fmt.Sprintf(`
+remote_state {
+  backend = "s3"
+  config = {
+    encrypt = true
+    bucket  = %q
+    key     = "tofu.tfstate"
+    region  = %q
+
+    %s
+  }
+}
+`, s3BucketName, helpers.TerraformRemoteStateS3Region, rootAccessConfig)
+
+	configPath := helpers.CreateTmpTerragruntConfigContent(
+		t,
+		configContents,
+		config.DefaultTerragruntConfigPath,
+	)
+
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --backend-bootstrap --non-interactive --config %s --working-dir %s",
+			configPath,
+			rootPath,
+		),
+	)
+
+	return s3BucketName
+}
+
+// bootstrapBucketDirectly re-bootstraps an existing bucket with extraConfig merged into the backend
+// config. It drives the backend rather than the CLI because a second CLI run in the same process
+// short-circuits on the inited-config cache, whose key covers only the bucket, region and lock
+// table, so a changed root access setting would not reach the bootstrap path at all.
+func bootstrapBucketDirectly(t *testing.T, s3BucketName string, extraConfig backend.Config) {
+	t.Helper()
+
+	backendConfig := backend.Config{
+		"encrypt": true,
+		"bucket":  s3BucketName,
+		"key":     "tofu.tfstate",
+		"region":  helpers.TerraformRemoteStateS3Region,
+	}
+	maps.Copy(backendConfig, extraConfig)
+
+	require.NoError(t, s3backend.NewBackend().Bootstrap(
+		t.Context(),
+		logger.CreateLogger(),
+		venv.OSVenv(),
+		backendConfig,
+		&backend.Options{NonInteractive: true},
+	))
+}
+
+// bucketPolicySids returns the Sid of every statement in the bucket's policy.
+func bucketPolicySids(t *testing.T, awsRegion, bucketName string) []string {
+	t.Helper()
+
+	policy, err := bucketPolicy(t, awsRegion, bucketName)
+	require.NoError(t, err)
+	require.NotNil(t, policy.Policy)
+
+	policyInBucket, err := awshelper.UnmarshalPolicy(*policy.Policy)
+	require.NoError(t, err)
+
+	sids := make([]string, 0, len(policyInBucket.Statement))
+	for _, statement := range policyInBucket.Statement {
+		sids = append(sids, statement.Sid)
+	}
+
+	return sids
+}
+
+func TestAWSAssumeRoleDuration(t *testing.T) {
+	t.Parallel()
+
+	if isTerraform(t.Context()) {
 		t.Skip("New assume role duration config not supported by Terraform 1.5.x")
 		return
 	}
 
+	assumeRole := os.Getenv("AWS_TEST_S3_ASSUME_ROLE")
+	require.NotEmpty(t, assumeRole, "AWS_TEST_S3_ASSUME_ROLE environment variable not set")
+
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAssumeRoleDuration)
 	helpers.CleanupTerraformFolder(t, tmpEnvPath)
-	testPath := util.JoinPath(tmpEnvPath, testFixtureAssumeRoleDuration)
+	testPath := filepath.Join(tmpEnvPath, testFixtureAssumeRoleDuration)
 
-	originalTerragruntConfigPath := util.JoinPath(testFixtureAssumeRoleDuration, "terragrunt.hcl")
-	tmpTerragruntConfigFile := util.JoinPath(testPath, "terragrunt.hcl")
+	originalTerragruntConfigPath := filepath.Join(testFixtureAssumeRoleDuration, "terragrunt.hcl")
+	tmpTerragruntConfigFile := filepath.Join(testPath, "terragrunt.hcl")
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 
-	assumeRole := os.Getenv("AWS_TEST_S3_ASSUME_ROLE")
-
-	helpers.CopyAndFillMapPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, map[string]string{
-		"__FILL_IN_BUCKET_NAME__":      s3BucketName,
-		"__FILL_IN_REGION__":           helpers.TerraformRemoteStateS3Region,
-		"__FILL_IN_LOGS_BUCKET_NAME__": s3BucketName + "-tf-state-logs",
-		"__FILL_IN_ASSUME_ROLE__":      assumeRole,
-	})
+	helpers.CopyAndFillMapPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		map[string]string{
+			"__FILL_IN_BUCKET_NAME__":      s3BucketName,
+			"__FILL_IN_REGION__":           helpers.TerraformRemoteStateS3Region,
+			"__FILL_IN_LOGS_BUCKET_NAME__": s3BucketName + "-tf-state-logs",
+			"__FILL_IN_ASSUME_ROLE__":      assumeRole,
+		},
+	)
 
 	stdout := bytes.Buffer{}
 	stderr := bytes.Buffer{}
 
-	err := helpers.RunTerragruntCommand(t, "terragrunt apply  -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+testPath, &stdout, &stderr)
+	err := helpers.RunTerragruntCommand(
+		t,
+		"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --working-dir "+testPath,
+		&stdout,
+		&stderr,
+	)
 	require.NoError(t, err)
 
 	output := fmt.Sprintf("%s %s", stderr.String(), stdout.String())
@@ -791,134 +1883,117 @@ func TestAwsAssumeRoleDuration(t *testing.T) {
 	stdout = bytes.Buffer{}
 	stderr = bytes.Buffer{}
 
-	err = helpers.RunTerragruntCommand(t, "terragrunt apply  -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+testPath, &stdout, &stderr)
+	err = helpers.RunTerragruntCommand(
+		t,
+		"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --working-dir "+testPath,
+		&stdout,
+		&stderr,
+	)
 	require.NoError(t, err)
 
 	output = fmt.Sprintf("%s %s", stderr.String(), stdout.String())
 	assert.NotContains(t, output, "Initializing the backend...")
 	assert.NotContains(t, output, "has been successfully initialized!")
-	assert.Contains(t, output, "no changes are needed.")
+	assert.Contains(t, output, "Your infrastructure matches the configuration.")
 }
 
-func TestAwsAssumeRoleWebIdentityFile(t *testing.T) {
-	if os.Getenv("CIRCLECI") != "true" {
-		t.Skip("Skipping test because it requires valid CircleCI OIDC credentials to work")
-	}
+// TestAWSIAMRoleAttrWithAmbientCredentials runs a unit whose role comes from the iam_role
+// attribute while the run's ambient AWS credentials can assume that role. Terragrunt assumes the
+// role once up front and must reuse that session for its own backend operations: a second
+// assumption would ask the role to assume itself, which STS rejects unless the role's trust
+// policy includes the role.
+func TestAWSIAMRoleAttrWithAmbientCredentials(t *testing.T) {
+	t.Parallel()
 
-	// These tests need to be run without the static key + secret
-	// used by most AWS tests here.
-	t.Setenv("AWS_ACCESS_KEY_ID", "")
-	os.Unsetenv("AWS_ACCESS_KEY_ID")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-	os.Unsetenv("AWS_SECRET_ACCESS_KEY")
+	assumeRole := os.Getenv("AWS_TEST_S3_ASSUME_ROLE")
+	require.NotEmpty(t, assumeRole, "AWS_TEST_S3_ASSUME_ROLE environment variable not set")
 
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAssumeRoleWebIdentityFile)
-	cleanupTerraformFolder(t, tmpEnvPath)
-	testPath := util.JoinPath(tmpEnvPath, testFixtureAssumeRoleWebIdentityFile)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureIamRoleAttrEnvCreds)
+	helpers.CleanupTerraformFolder(t, tmpEnvPath)
+	testPath := filepath.Join(tmpEnvPath, testFixtureIamRoleAttrEnvCreds)
 
-	originalTerragruntConfigPath := util.JoinPath(testFixtureAssumeRoleWebIdentityFile, "terragrunt.hcl")
-	tmpTerragruntConfigFile := util.JoinPath(testPath, "terragrunt.hcl")
+	originalTerragruntConfigPath := filepath.Join(testFixtureIamRoleAttrEnvCreds, "terragrunt.hcl")
+	tmpTerragruntConfigFile := filepath.Join(testPath, "terragrunt.hcl")
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 
-	role := os.Getenv("AWS_TEST_OIDC_ROLE_ARN")
-	require.NotEmpty(t, role)
-	token := os.Getenv("CIRCLE_OIDC_TOKEN_V2")
-	require.NotEmpty(t, token)
+	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 
-	tokenFile := t.TempDir() + "/oidc-token"
-	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0400))
-
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName, options.WithIAMRoleARN(role), options.WithIAMWebIdentityToken(token))
-
-	helpers.CopyAndFillMapPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, map[string]string{
-		"__FILL_IN_BUCKET_NAME__":              s3BucketName,
-		"__FILL_IN_REGION__":                   helpers.TerraformRemoteStateS3Region,
-		"__FILL_IN_ASSUME_ROLE__":              role,
-		"__FILL_IN_IDENTITY_TOKEN_FILE_PATH__": tokenFile,
-	})
+	helpers.CopyAndFillMapPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		map[string]string{
+			"__FILL_IN_BUCKET_NAME__": s3BucketName,
+			"__FILL_IN_REGION__":      helpers.TerraformRemoteStateS3Region,
+			"__FILL_IN_ASSUME_ROLE__": assumeRole,
+		},
+	)
 
 	stdout := bytes.Buffer{}
 	stderr := bytes.Buffer{}
 
-	err := helpers.RunTerragruntCommand(t, "terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-log-level trace --terragrunt-working-dir "+testPath, &stdout, &stderr)
+	err := helpers.RunTerragruntCommand(
+		t,
+		"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --working-dir "+testPath,
+		&stdout,
+		&stderr,
+	)
 	require.NoError(t, err)
 
 	output := fmt.Sprintf("%s %s", stderr.String(), stdout.String())
 	assert.Contains(t, output, "Apply complete! Resources: 1 added, 0 changed, 0 destroyed.")
 }
 
-func TestAwsAssumeRoleWebIdentityFlag(t *testing.T) {
-	if os.Getenv("CIRCLECI") != "true" {
-		t.Skip("Skipping test because it requires valid CircleCI OIDC credentials to work")
-	}
-
-	// These tests need to be run without the static key + secret
-	// used by most AWS tests here.
-	t.Setenv("AWS_ACCESS_KEY_ID", "")
-	os.Unsetenv("AWS_ACCESS_KEY_ID")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-	os.Unsetenv("AWS_SECRET_ACCESS_KEY")
-
-	tmp := t.TempDir()
-
-	emptyTerragruntConfigPath := filepath.Join(tmp, "terragrunt.hcl")
-	require.NoError(t, os.WriteFile(emptyTerragruntConfigPath, []byte(""), 0400))
-
-	emptyMainTFPath := filepath.Join(tmp, "main.tf")
-	require.NoError(t, os.WriteFile(emptyMainTFPath, []byte(""), 0400))
-
-	roleARN := os.Getenv("AWS_TEST_OIDC_ROLE_ARN")
-	require.NotEmpty(t, roleARN)
-	token := os.Getenv("CIRCLE_OIDC_TOKEN_V2")
-	require.NotEmpty(t, token)
-
-	helpers.RunTerragrunt(t, "terragrunt apply --terragrunt-non-interactive --terragrunt-log-level trace --terragrunt-working-dir "+tmp+" --terragrunt-iam-role "+roleARN+" --terragrunt-iam-web-identity-token "+token)
-}
-
-// Regression testing for https://github.com/gruntwork-io/terragrunt/issues/906
-func TestAwsDependencyOutputSameOutputConcurrencyRegression(t *testing.T) {
+// TestAWSIAMRoleFlagWithAmbientCredentials is the --iam-assume-role flag variant of
+// [TestAWSIAMRoleAttrWithAmbientCredentials]: same S3 backend without its own assume_role, with
+// the role supplied on the command line instead of the iam_role attribute.
+func TestAWSIAMRoleFlagWithAmbientCredentials(t *testing.T) {
 	t.Parallel()
 
-	// Use func to isolate each test run to a single s3 bucket that is deleted. We run the test multiple times
-	// because the underlying error we are trying to test against is nondeterministic, and thus may not always work
-	// the first time.
-	tt := func() {
-		helpers.CleanupTerraformFolder(t, testFixtureGetOutput)
-		tmpEnvPath := helpers.CopyEnvironment(t, testFixtureGetOutput)
-		rootPath := util.JoinPath(tmpEnvPath, testFixtureGetOutput, "regression-906")
+	assumeRole := os.Getenv("AWS_TEST_S3_ASSUME_ROLE")
+	require.NotEmpty(t, assumeRole, "AWS_TEST_S3_ASSUME_ROLE environment variable not set")
 
-		// Make sure to fill in the s3 bucket to the config. Also ensure the bucket is deleted before the next for
-		// loop call.
-		s3BucketName := fmt.Sprintf("terragrunt-test-bucket-%s%s", strings.ToLower(helpers.UniqueID()), strings.ToLower(helpers.UniqueID()))
-		defer helpers.DeleteS3BucketWithRetry(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-		commonDepConfigPath := util.JoinPath(rootPath, "common-dep", "terragrunt.hcl")
-		helpers.CopyTerragruntConfigAndFillPlaceholders(t, commonDepConfigPath, commonDepConfigPath, s3BucketName, "not-used", "not-used")
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureIamRoleFlagEnvCreds)
+	helpers.CleanupTerraformFolder(t, tmpEnvPath)
+	testPath := filepath.Join(tmpEnvPath, testFixtureIamRoleFlagEnvCreds)
 
-		stdout := bytes.Buffer{}
-		stderr := bytes.Buffer{}
-		err := helpers.RunTerragruntCommand(
-			t,
-			"terragrunt apply-all --terragrunt-source-update --terragrunt-non-interactive --terragrunt-working-dir "+rootPath,
-			&stdout,
-			&stderr,
-		)
-		helpers.LogBufferContentsLineByLine(t, stdout, "stdout")
-		helpers.LogBufferContentsLineByLine(t, stderr, "stderr")
-		require.NoError(t, err)
-	}
+	originalTerragruntConfigPath := filepath.Join(testFixtureIamRoleFlagEnvCreds, "terragrunt.hcl")
+	tmpTerragruntConfigFile := filepath.Join(testPath, "terragrunt.hcl")
+	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 
-	for i := 0; i < 3; i++ {
-		tt()
-		// We need to bust the output cache that stores the dependency outputs so that the second run pulls the outputs.
-		// This is only a problem during testing, where the process is shared across terragrunt runs.
-		config.ClearOutputCache()
-	}
+	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
+
+	helpers.CopyAndFillMapPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		map[string]string{
+			"__FILL_IN_BUCKET_NAME__": s3BucketName,
+			"__FILL_IN_REGION__":      helpers.TerraformRemoteStateS3Region,
+		},
+	)
+
+	stdout := bytes.Buffer{}
+	stderr := bytes.Buffer{}
+
+	err := helpers.RunTerragruntCommand(
+		t,
+		"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --iam-assume-role "+
+			assumeRole+" --working-dir "+testPath,
+		&stdout,
+		&stderr,
+	)
+	require.NoError(t, err)
+
+	output := fmt.Sprintf("%s %s", stderr.String(), stdout.String())
+	assert.Contains(t, output, "Apply complete! Resources: 1 added, 0 changed, 0 destroyed.")
 }
 
-func TestAwsRemoteStateCodegenGeneratesBackendBlockS3(t *testing.T) {
+func TestAWSRemoteStateCodegenGeneratesBackendBlockS3(t *testing.T) {
 	t.Parallel()
 
-	generateTestCase := filepath.Join(testFixtureCodegenPath, "remote-state", "s3")
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureCodegenPath)
+	generateTestCase := filepath.Join(tmpEnvPath, testFixtureCodegenPath, "remote-state", "s3")
 
 	helpers.CleanupTerraformFolder(t, generateTestCase)
 	helpers.CleanupTerragruntFolder(t, generateTestCase)
@@ -929,90 +2004,114 @@ func TestAwsRemoteStateCodegenGeneratesBackendBlockS3(t *testing.T) {
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
 
-	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(t, generateTestCase, s3BucketName, lockTableName, config.DefaultTerragruntConfigPath)
+	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfig(
+		t,
+		generateTestCase,
+		s3BucketName,
+		lockTableName,
+		config.DefaultTerragruntConfigPath,
+	)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-config %s --terragrunt-working-dir %s", tmpTerragruntConfigPath, generateTestCase))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --non-interactive --backend-bootstrap --config %s --working-dir %s",
+			tmpTerragruntConfigPath,
+			generateTestCase,
+		),
+	)
 }
 
-func TestAwsOutputFromRemoteState(t *testing.T) { //nolint: paralleltest
-	// NOTE: We can't run this test in parallel because there are other tests that also call `config.ClearOutputCache()`, but this function uses a global variable and sometimes it throws an unexpected error:
-	// "fixtures/output-from-remote-state/env1/app2/terragrunt.hcl:23,38-48: Unsupported attribute; This object does not have an attribute named "app3_text"."
-	// t.Parallel()
+func TestAWSOutputFromRemoteState(t *testing.T) {
+	t.Parallel()
 
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputFromRemoteState)
 
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputFromRemoteState, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
+	rootTerragruntConfigPath := filepath.Join(
+		tmpEnvPath,
+		testFixtureOutputFromRemoteState,
+		"root.hcl",
+	)
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		rootTerragruntConfigPath,
+		rootTerragruntConfigPath,
+		s3BucketName,
+		"not-used",
+		"not-used",
+	)
 
 	environmentPath := fmt.Sprintf("%s/%s/env1", tmpEnvPath, testFixtureOutputFromRemoteState)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply --terragrunt-fetch-dependency-output-from-state --auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s/app1", environmentPath))
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply --terragrunt-fetch-dependency-output-from-state --auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s/app3", environmentPath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt run --backend-bootstrap --dependency-fetch-output-from-state "+
+				"--non-interactive --working-dir %s/app1 -- apply -auto-approve",
+			environmentPath,
+		),
+	)
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt run --backend-bootstrap --dependency-fetch-output-from-state "+
+				"--non-interactive --working-dir %s/app3 -- apply -auto-approve",
+			environmentPath,
+		),
+	)
 	// Now delete dependencies cached state
-	config.ClearOutputCache()
-	require.NoError(t, os.Remove(filepath.Join(environmentPath, "/app1/.terraform/terraform.tfstate")))
-	require.NoError(t, os.RemoveAll(filepath.Join(environmentPath, "/app1/.terraform")))
-	require.NoError(t, os.Remove(filepath.Join(environmentPath, "/app3/.terraform/terraform.tfstate")))
-	require.NoError(t, os.RemoveAll(filepath.Join(environmentPath, "/app3/.terraform")))
+	// Since terraform runs from cache, the state files are in the cache directories
+	app1CacheDir := helpers.FindCacheWorkingDir(t, filepath.Join(environmentPath, "app1"))
+	require.NotEmpty(t, app1CacheDir, "Cache directory for app1 should exist")
+	require.NoError(t, os.Remove(filepath.Join(app1CacheDir, ".terraform/terraform.tfstate")))
+	require.NoError(t, os.RemoveAll(filepath.Join(app1CacheDir, ".terraform")))
+	app3CacheDir := helpers.FindCacheWorkingDir(t, filepath.Join(environmentPath, "app3"))
+	require.NotEmpty(t, app3CacheDir, "Cache directory for app3 should exist")
+	require.NoError(t, os.Remove(filepath.Join(app3CacheDir, ".terraform/terraform.tfstate")))
+	require.NoError(t, os.RemoveAll(filepath.Join(app3CacheDir, ".terraform")))
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply --terragrunt-fetch-dependency-output-from-state --auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s/app2", environmentPath))
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt run --backend-bootstrap --dependency-fetch-output-from-state "+
+				"--non-interactive --working-dir %s/app2 -- apply -auto-approve",
+			environmentPath,
+		),
 	)
 
-	helpers.RunTerragruntRedirectOutput(t, "terragrunt run-all output --terragrunt-fetch-dependency-output-from-state --terragrunt-non-interactive --terragrunt-log-level trace --terragrunt-working-dir "+environmentPath, &stdout, &stderr)
-	output := stdout.String()
-
-	assert.True(t, strings.Contains(output, "app1 output"))
-	assert.True(t, strings.Contains(output, "app2 output"))
-	assert.True(t, strings.Contains(output, "app3 output"))
-	assert.False(t, strings.Contains(stderr.String(), "terraform output -json"))
-
-	assert.True(t, (strings.Index(output, "app3 output") < strings.Index(output, "app1 output")) && (strings.Index(output, "app1 output") < strings.Index(output, "app2 output")))
-}
-
-func TestAwsMockOutputsFromRemoteState(t *testing.T) { //nolint: paralleltest
-	// NOTE: We can't run this test in parallel because there are other tests that also call `config.ClearOutputCache()`, but this function uses a global variable and sometimes it throws an unexpected error:
-	// "fixtures/output-from-remote-state/env1/app2/terragrunt.hcl:23,38-48: Unsupported attribute; This object does not have an attribute named "app3_text"."
-	// t.Parallel()
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputFromRemoteState)
-
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputFromRemoteState, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
-
-	environmentPath := filepath.Join(tmpEnvPath, testFixtureOutputFromRemoteState, "env1")
-
-	// applying only the app1 dependency, the app3 dependency was purposely not applied and should be mocked when running the app2 module
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply --terragrunt-fetch-dependency-output-from-state --auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s/app1", environmentPath))
-	// Now delete dependencies cached state
-	config.ClearOutputCache()
-	require.NoError(t, os.Remove(filepath.Join(environmentPath, "/app1/.terraform/terraform.tfstate")))
-	require.NoError(t, os.RemoveAll(filepath.Join(environmentPath, "/app1/.terraform")))
-
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(t, fmt.Sprintf("terragrunt init --terragrunt-fetch-dependency-output-from-state --terragrunt-non-interactive --terragrunt-working-dir %s/app2", environmentPath))
+	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt run --all output --backend-bootstrap --dependency-fetch-output-from-state --non-interactive --working-dir "+environmentPath,
+	)
 	require.NoError(t, err)
 
-	assert.Contains(t, stderr, "Failed to read outputs")
-	assert.Contains(t, stderr, "fallback to mock outputs")
+	assert.Contains(t, stdout, "app1 output")
+	assert.Contains(t, stdout, "app2 output")
+	assert.Contains(t, stdout, "app3 output")
+	assert.NotContains(t, stderr, "terraform output -json")
+	assert.NotContains(t, stderr, "tofu output -json")
+
+	assert.True(
+		t, (strings.Index(stdout, "app3 output") < strings.Index(stdout, "app1 output")) &&
+			(strings.Index(stdout, "app1 output") < strings.Index(stdout, "app2 output")),
+	)
 }
 
-func TestAwsParallelStateInit(t *testing.T) {
+func TestAWSParallelStateInit(t *testing.T) {
 	t.Parallel()
 
-	tmpEnvPath, err := os.MkdirTemp("", "terragrunt-test")
-	if err != nil {
-		require.NoError(t, err)
-	}
-	for i := 0; i < 20; i++ {
-		err := util.CopyFolderContents(createLogger(), testFixtureParallelStateInit, tmpEnvPath, ".terragrunt-test", nil, nil)
+	tmpEnvPath := helpers.TmpDirWOSymlinks(t)
+	for i := range 20 {
+		err := util.CopyFolderContents(
+			logger.CreateLogger(),
+			vfs.NewOSFS(),
+			helpers.MustAbs(t, testFixtureParallelStateInit),
+			tmpEnvPath,
+			".terragrunt-test",
+		)
 		require.NoError(t, err)
 		err = os.Rename(
 			path.Join(tmpEnvPath, "template"),
@@ -1020,41 +2119,72 @@ func TestAwsParallelStateInit(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	originalTerragruntConfigPath := util.JoinPath(testFixtureParallelStateInit, "root.hcl")
-	tmpTerragruntConfigFile := util.JoinPath(tmpEnvPath, "root.hcl")
+	originalTerragruntConfigPath := filepath.Join(testFixtureParallelStateInit, "root.hcl")
+	tmpTerragruntConfigFile := filepath.Join(tmpEnvPath, "root.hcl")
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 	lockTableName := "terragrunt-test-locks-" + strings.ToLower(helpers.UniqueID())
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, s3BucketName, lockTableName, "us-east-2")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		s3BucketName,
+		lockTableName,
+		"us-east-2",
+	)
 
-	helpers.RunTerragrunt(t, "terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+tmpEnvPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --all --backend-bootstrap --non-interactive --working-dir "+tmpEnvPath+" -- apply -auto-approve",
+	)
 }
 
-func TestAwsAssumeRole(t *testing.T) {
+func TestAWSAssumeRole(t *testing.T) {
 	t.Parallel()
 
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAssumeRole)
 	helpers.CleanupTerraformFolder(t, tmpEnvPath)
-	testPath := util.JoinPath(tmpEnvPath, testFixtureAssumeRole)
+	testPath := filepath.Join(tmpEnvPath, testFixtureAssumeRole)
 
-	originalTerragruntConfigPath := util.JoinPath(testFixtureAssumeRole, "terragrunt.hcl")
-	tmpTerragruntConfigFile := util.JoinPath(testPath, "terragrunt.hcl")
+	originalTerragruntConfigPath := filepath.Join(testFixtureAssumeRole, "terragrunt.hcl")
+	tmpTerragruntConfigFile := filepath.Join(testPath, "terragrunt.hcl")
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 	lockTableName := "terragrunt-test-locks-" + strings.ToLower(helpers.UniqueID())
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, originalTerragruntConfigPath, tmpTerragruntConfigFile, s3BucketName, lockTableName, "us-east-2")
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		s3BucketName,
+		lockTableName,
+		"us-east-2",
+	)
 
-	helpers.RunTerragrunt(t, "terragrunt validate-inputs -auto-approve --terragrunt-non-interactive --terragrunt-working-dir "+testPath)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt hcl validate --inputs -auto-approve --non-interactive --working-dir "+testPath,
+	)
 
-	// validate generated backend.tf
-	backendFile := filepath.Join(testPath, "backend.tf")
+	// validate generated backend.tf (now in .terragrunt-cache)
+	cacheDir := helpers.FindCacheWorkingDir(t, testPath)
+	require.NotEmpty(t, cacheDir, "Cache directory should exist")
+	backendFile := filepath.Join(cacheDir, "backend.tf")
 	assert.FileExists(t, backendFile)
 
-	content, err := files.ReadFileAsString(backendFile)
+	contentBytes, err := os.ReadFile(backendFile)
 	require.NoError(t, err)
+
+	content := string(contentBytes)
 
 	opts, err := options.NewTerragruntOptionsForTest(testPath)
 	require.NoError(t, err)
 
-	identityARN, err := awshelper.GetAWSIdentityArn(nil, opts)
+	l := logger.CreateLogger()
+
+	cfg, err := awshelper.NewAWSConfigBuilder().
+		WithIAMRoleOptions(opts.IAMRoleOptions).
+		Build(t.Context(), l, venv.OSVenv())
+	require.NoError(t, err)
+
+	identityARN, err := awshelper.GetAWSIdentityArn(t.Context(), &cfg)
 	require.NoError(t, err)
 
 	assert.Contains(t, content, "role_arn     = \""+identityARN+"\"")
@@ -1062,57 +2192,91 @@ func TestAwsAssumeRole(t *testing.T) {
 	assert.Contains(t, content, "session_name = \"session_name_example\"")
 }
 
-func TestAwsInitConfirmation(t *testing.T) {
+func TestAWSAssumeRoleWithExternalIDWithComma(t *testing.T) {
 	t.Parallel()
 
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAssumeRoleWithExternalIDWithComma)
+	helpers.CleanupTerraformFolder(t, tmpEnvPath)
+	testPath := filepath.Join(tmpEnvPath, testFixtureAssumeRoleWithExternalIDWithComma)
+
+	originalTerragruntConfigPath := filepath.Join(
+		testFixtureAssumeRoleWithExternalIDWithComma,
+		"terragrunt.hcl",
+	)
+	tmpTerragruntConfigFile := filepath.Join(testPath, "terragrunt.hcl")
 	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
+	lockTableName := "terragrunt-test-locks-" + strings.ToLower(helpers.UniqueID())
+	helpers.CopyTerragruntConfigAndFillPlaceholders(
+		t,
+		originalTerragruntConfigPath,
+		tmpTerragruntConfigFile,
+		s3BucketName,
+		lockTableName,
+		"us-east-2",
+	)
 
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputAll)
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt hcl validate --inputs -auto-approve --non-interactive --working-dir "+testPath,
+	)
 
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputAll, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
+	// validate generated backend.tf (now in .terragrunt-cache)
+	cacheDir := helpers.FindCacheWorkingDir(t, testPath)
+	require.NotEmpty(t, cacheDir, "Cache directory should exist")
+	backendFile := filepath.Join(cacheDir, "backend.tf")
+	assert.FileExists(t, backendFile)
 
-	stdout := bytes.Buffer{}
-	stderr := bytes.Buffer{}
-	err := helpers.RunTerragruntCommand(t, "terragrunt run-all init --terragrunt-working-dir "+tmpEnvPath, &stdout, &stderr)
-	require.Error(t, err)
-	errout := stderr.String()
-	assert.Equal(t, 1, strings.Count(errout, "does not exist or you don't have permissions to access it. Would you like Terragrunt to create it? (y/n)"))
+	contentBytes, err := os.ReadFile(backendFile)
+	require.NoError(t, err)
+
+	content := string(contentBytes)
+
+	opts, err := options.NewTerragruntOptionsForTest(testPath)
+	require.NoError(t, err)
+
+	l := logger.CreateLogger()
+
+	cfg, err := awshelper.NewAWSConfigBuilder().
+		WithIAMRoleOptions(opts.IAMRoleOptions).
+		Build(t.Context(), l, venv.OSVenv())
+	require.NoError(t, err)
+
+	identityARN, err := awshelper.GetAWSIdentityArn(t.Context(), &cfg)
+	require.NoError(t, err)
+
+	assert.Contains(t, content, "role_arn     = \""+identityARN+"\"")
+	assert.Contains(t, content, "external_id  = \"external_id_123,external_id_456\"")
+	assert.Contains(t, content, "session_name = \"session_name_example\"")
 }
 
-func TestAwsRunAllCommandPrompt(t *testing.T) {
-	t.Parallel()
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
-
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureOutputAll)
-
-	rootTerragruntConfigPath := util.JoinPath(tmpEnvPath, testFixtureOutputAll, "root.hcl")
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, "not-used", "not-used")
-
-	environmentPath := fmt.Sprintf("%s/%s/env1", tmpEnvPath, testFixtureOutputAll)
-
-	stdout := bytes.Buffer{}
-	stderr := bytes.Buffer{}
-	err := helpers.RunTerragruntCommand(t, "terragrunt run-all apply --terragrunt-working-dir "+environmentPath, &stdout, &stderr)
-	helpers.LogBufferContentsLineByLine(t, stdout, "stdout")
-	helpers.LogBufferContentsLineByLine(t, stderr, "stderr")
-	assert.Contains(t, stderr.String(), "Are you sure you want to run 'terragrunt apply' in each folder of the stack described above? (y/n)")
-	require.Error(t, err)
-}
-
-func TestAwsReadTerragruntAuthProviderCmd(t *testing.T) {
+func TestAWSReadTerragruntAuthProviderCmd(t *testing.T) {
 	t.Parallel()
 
 	helpers.CleanupTerraformFolder(t, testFixtureAuthProviderCmd)
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAuthProviderCmd)
-	rootPath := util.JoinPath(tmpEnvPath, testFixtureAuthProviderCmd, "multiple-apps")
-	appPath := util.JoinPath(rootPath, "app1")
+	rootPath := filepath.Join(tmpEnvPath, testFixtureAuthProviderCmd, "multiple-apps")
+	appPath := filepath.Join(rootPath, "app1")
 	mockAuthCmd := filepath.Join(tmpEnvPath, testFixtureAuthProviderCmd, "mock-auth-cmd.sh")
 
-	helpers.RunTerragrunt(t, fmt.Sprintf(`terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s --terragrunt-auth-provider-cmd %s`, rootPath, mockAuthCmd))
+	helpers.ValidateAuthProviderScript(t, venv.OSVenv(), appPath, mockAuthCmd)
 
-	stdout, _, err := helpers.RunTerragruntCommandWithOutput(t, fmt.Sprintf("terragrunt output -json --terragrunt-working-dir %s --terragrunt-auth-provider-cmd %s", appPath, mockAuthCmd))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			`terragrunt run --all --non-interactive --working-dir %s --auth-provider-cmd %s -- apply -auto-approve`,
+			rootPath,
+			mockAuthCmd,
+		),
+	)
+
+	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		fmt.Sprintf(
+			"terragrunt output -json --working-dir %s --auth-provider-cmd %s",
+			appPath,
+			mockAuthCmd,
+		),
+	)
 	require.NoError(t, err)
 
 	outputs := map[string]helpers.TerraformOutput{}
@@ -1123,17 +2287,39 @@ func TestAwsReadTerragruntAuthProviderCmd(t *testing.T) {
 	assert.Equal(t, "app3-bar", outputs["foo-app3"].Value)
 }
 
-func TestAwsReadTerragruntAuthProviderCmdWithSops(t *testing.T) {
+func TestAWSReadTerragruntAuthProviderCmdWithSOPS(t *testing.T) {
 	t.Parallel()
 
 	helpers.CleanupTerraformFolder(t, testFixtureAuthProviderCmd)
 	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAuthProviderCmd)
-	sopsPath := util.JoinPath(tmpEnvPath, testFixtureAuthProviderCmd, "sops")
+	sopsPath := filepath.Join(tmpEnvPath, testFixtureAuthProviderCmd, "sops")
 	mockAuthCmd := filepath.Join(tmpEnvPath, testFixtureAuthProviderCmd, "mock-auth-cmd.sh")
 
-	helpers.RunTerragrunt(t, fmt.Sprintf(`terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s --terragrunt-auth-provider-cmd %s`, sopsPath, mockAuthCmd))
+	credsConfig := filepath.Join(sopsPath, "creds.config")
+	helpers.CopyAndFillMapPlaceholders(t, credsConfig, credsConfig, map[string]string{
+		"__FILL_AWS_ACCESS_KEY_ID__":     os.Getenv("AWS_ACCESS_KEY_ID"),
+		"__FILL_AWS_SECRET_ACCESS_KEY__": os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		"__FILL_AWS_SESSION_TOKEN__":     os.Getenv("AWS_SESSION_TOKEN"),
+	})
 
-	stdout, _, err := helpers.RunTerragruntCommandWithOutput(t, fmt.Sprintf("terragrunt output -json --terragrunt-working-dir %s --terragrunt-auth-provider-cmd %s", sopsPath, mockAuthCmd))
+	helpers.ValidateAuthProviderScript(t, venv.OSVenv(), sopsPath, mockAuthCmd)
+
+	helpers.RunTerragrunt(
+		t, fmt.Sprintf(
+			`terragrunt apply -auto-approve --non-interactive --working-dir %s --auth-provider-cmd %s`,
+			sopsPath,
+			mockAuthCmd,
+		),
+	)
+
+	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		fmt.Sprintf(
+			"terragrunt output -json --working-dir %s --auth-provider-cmd %s",
+			sopsPath,
+			mockAuthCmd,
+		),
+	)
 	require.NoError(t, err)
 
 	outputs := map[string]helpers.TerraformOutput{}
@@ -1142,35 +2328,32 @@ func TestAwsReadTerragruntAuthProviderCmdWithSops(t *testing.T) {
 	assert.Equal(t, "Welcome to SOPS! Edit this file as you please!", outputs["hello"].Value)
 }
 
-func TestAwsReadTerragruntAuthProviderCmdWithOIDC(t *testing.T) {
+func TestAWSReadTerragruntConfigIAMRole(t *testing.T) {
 	t.Parallel()
 
-	if os.Getenv("CIRCLECI") != "true" {
-		t.Skip("Skipping test because it requires valid CircleCI OIDC credentials to work")
-	}
+	l := logger.CreateLogger()
 
-	cleanupTerraformFolder(t, testFixtureAuthProviderCmd)
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureAuthProviderCmd)
-	oidcPath := util.JoinPath(tmpEnvPath, testFixtureAuthProviderCmd, "oidc")
-	mockAuthCmd := filepath.Join(oidcPath, "mock-auth-cmd.sh")
-
-	helpers.RunTerragrunt(t, fmt.Sprintf(`terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s --terragrunt-auth-provider-cmd %s`, oidcPath, mockAuthCmd))
-}
-
-func TestAwsReadTerragruntConfigIamRole(t *testing.T) {
-	t.Parallel()
-
-	identityArn, err := awshelper.GetAWSIdentityArn(nil, &options.TerragruntOptions{})
+	cfg, err := awshelper.NewAWSConfigBuilder().Build(t.Context(), l, venv.OSVenv())
 	require.NoError(t, err)
 
-	helpers.CleanupTerraformFolder(t, testFixtureReadIamRole)
+	identityArn, err := awshelper.GetAWSIdentityArn(t.Context(), &cfg)
+	require.NoError(t, err)
+
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureReadIamRole)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureReadIamRole)
+	helpers.CleanupTerraformFolder(t, rootPath)
 
 	// Execution outputs to be verified
 	stdout := bytes.Buffer{}
 	stderr := bytes.Buffer{}
 
 	// Invoke terragrunt and verify used IAM role
-	err = helpers.RunTerragruntCommand(t, "terragrunt init --terragrunt-working-dir "+testFixtureReadIamRole, &stdout, &stderr)
+	err = helpers.RunTerragruntCommand(
+		t,
+		"terragrunt init --working-dir "+rootPath,
+		&stdout,
+		&stderr,
+	)
 
 	// Since are used not existing AWS accounts, for validation are used success and error outputs
 	output := fmt.Sprintf("%v %v %v", stderr.String(), stdout.String(), err.Error())
@@ -1178,76 +2361,144 @@ func TestAwsReadTerragruntConfigIamRole(t *testing.T) {
 	// Check that output contains value defined in IAM role
 	assert.Contains(t, output, "666666666666")
 	// Ensure that state file wasn't created with default IAM value
-	assert.True(t, util.FileNotExists(util.JoinPath(testFixtureReadIamRole, identityArn+".txt")))
+	assert.NoFileExists(t, filepath.Join(rootPath, identityArn+".txt"))
 }
 
-func dependencyOutputOptimizationTest(t *testing.T, moduleName string, forceInit bool, expectedOutputLogs []string) {
-	t.Helper()
+func TestAWSTerragruntWorksWithIncludeShallowMerge(t *testing.T) {
+	t.Skip("requires an AWS backend not provisioned in the CI account")
+	t.Parallel()
 
-	expectedOutput := `They said, "No, The answer is 42"`
-	generatedUniqueID := helpers.UniqueID()
+	tmpEnvPath := helpers.CopyEnvironment(t, includeFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, includeFixturePath)
+	childPath := filepath.Join(rootPath, includeShallowFixturePath)
+	helpers.CleanupTerraformFolder(t, childPath)
 
-	helpers.CleanupTerraformFolder(t, testFixtureGetOutput)
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureGetOutput)
-	rootPath := filepath.Join(tmpEnvPath, testFixtureGetOutput, moduleName)
-	rootTerragruntConfigPath := filepath.Join(rootPath, "root.hcl")
-	livePath := filepath.Join(rootPath, "live")
-	deepDepPath := filepath.Join(rootPath, "deepdep")
-	depPath := filepath.Join(rootPath, "dep")
-
-	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(generatedUniqueID)
-	lockTableName := "terragrunt-test-locks-" + strings.ToLower(generatedUniqueID)
+	s3BucketName := "terragrunt-test-bucket-" + strings.ToLower(helpers.UniqueID())
 	defer helpers.DeleteS3Bucket(t, helpers.TerraformRemoteStateS3Region, s3BucketName)
-	defer cleanupTableForTest(t, lockTableName, helpers.TerraformRemoteStateS3Region)
-	helpers.CopyTerragruntConfigAndFillPlaceholders(t, rootTerragruntConfigPath, rootTerragruntConfigPath, s3BucketName, lockTableName, helpers.TerraformRemoteStateS3Region)
 
-	helpers.RunTerragrunt(t, "terragrunt apply-all --terragrunt-log-level trace --terragrunt-non-interactive --terragrunt-working-dir "+rootPath)
+	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfigWithParentAndChild(
+		t,
+		rootPath,
+		includeShallowFixturePath,
+		s3BucketName,
+		"root.hcl",
+		config.DefaultTerragruntConfigPath,
+	)
 
-	// We need to bust the output cache that stores the dependency outputs so that the second run pulls the outputs.
-	// This is only a problem during testing, where the process is shared across terragrunt runs.
-	config.ClearOutputCache()
-
-	// verify expected output
-	stdout, _, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt output -no-color -json --terragrunt-log-level trace --terragrunt-non-interactive --terragrunt-working-dir "+livePath)
-	require.NoError(t, err)
-
-	outputs := map[string]helpers.TerraformOutput{}
-	require.NoError(t, json.Unmarshal([]byte(stdout), &outputs))
-	assert.Equal(t, expectedOutput, outputs["output"].Value)
-
-	// If we want to force reinit, delete the relevant .terraform directories
-	if forceInit {
-		helpers.CleanupTerraformFolder(t, depPath)
-	}
-
-	// Now delete the deepdep state and verify still works (note we need to bust the cache again)
-	config.ClearOutputCache()
-	require.NoError(t, os.Remove(filepath.Join(deepDepPath, "terraform.tfstate")))
-
-	fmt.Println("terragrunt output -no-color -json --terragrunt-log-level trace --terragrunt-non-interactive --terragrunt-working-dir " + livePath)
-
-	reout, reerr, err := helpers.RunTerragruntCommandWithOutput(t, "terragrunt output -no-color -json --terragrunt-log-level trace --terragrunt-non-interactive --terragrunt-working-dir "+livePath)
-	require.NoError(t, err)
-
-	require.NoError(t, json.Unmarshal([]byte(reout), &outputs))
-	assert.Equal(t, expectedOutput, outputs["output"].Value)
-
-	for _, logRegexp := range expectedOutputLogs {
-		assert.Regexp(t, logRegexp, reerr)
-	}
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --non-interactive --config %s --working-dir %s",
+			tmpTerragruntConfigPath,
+			childPath,
+		),
+	)
+	validateIncludeRemoteStateReflection(
+		t,
+		s3BucketName,
+		includeShallowFixturePath,
+		tmpTerragruntConfigPath,
+		childPath,
+	)
 }
 
-func assertS3Tags(t *testing.T, expectedTags map[string]string, bucketName string, client *s3.S3) {
+func TestAWSTerragruntWorksWithIncludeNoMerge(t *testing.T) {
+	t.Parallel()
+
+	tmpEnvPath := helpers.CopyEnvironment(t, includeFixturePath)
+	rootPath := filepath.Join(tmpEnvPath, includeFixturePath)
+	childPath := filepath.Join(rootPath, includeNoMergeFixturePath)
+	helpers.CleanupTerraformFolder(t, childPath)
+
+	// We deliberately pick an s3 bucket name that is invalid, as we don't expect to create this s3 bucket.
+	s3BucketName := "__INVALID_NAME__"
+
+	tmpTerragruntConfigPath := helpers.CreateTmpTerragruntConfigWithParentAndChild(
+		t,
+		rootPath,
+		includeNoMergeFixturePath,
+		s3BucketName,
+		"root.hcl",
+		config.DefaultTerragruntConfigPath,
+	)
+
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --non-interactive --config %s --working-dir %s",
+			tmpTerragruntConfigPath,
+			childPath,
+		),
+	)
+	validateIncludeRemoteStateReflection(
+		t,
+		s3BucketName,
+		includeNoMergeFixturePath,
+		tmpTerragruntConfigPath,
+		childPath,
+	)
+}
+
+func TestAWSErrorExplaining(t *testing.T) {
+	t.Parallel()
+
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureInitError)
+	initTestCase := filepath.Join(tmpEnvPath, testFixtureInitError)
+
+	helpers.CleanupTerraformFolder(t, initTestCase)
+	helpers.CleanupTerragruntFolder(t, initTestCase)
+
+	stdout := bytes.Buffer{}
+	stderr := bytes.Buffer{}
+
+	err := helpers.RunTerragruntCommand(
+		t,
+		"terragrunt init -no-color --tf-forward-stdout --non-interactive --working-dir "+initTestCase,
+		&stdout,
+		&stderr,
+	)
+	require.Error(t, err)
+
+	explanation := shell.ExplainError(err)
+	assert.Contains(t, explanation, "Check your credentials and permissions")
+}
+
+func TestAWSTerragruntInvokeTerraformTests(t *testing.T) {
+	t.Parallel()
+
+	if isTerraform(t.Context()) {
+		t.Skip("Not compatible with Terraform 1.5.x")
+		return
+	}
+
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureTfTest)
+	helpers.CleanupTerraformFolder(t, tmpEnvPath)
+	testPath := filepath.Join(tmpEnvPath, testFixtureTfTest)
+
+	stdout, _, err := helpers.RunTerragruntCommandWithOutput(
+		t,
+		"terragrunt test --non-interactive --tf-forward-stdout --working-dir "+testPath,
+	)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "1 passed, 0 failed")
+}
+
+func assertS3Tags(
+	t *testing.T,
+	expectedTags map[string]string,
+	bucketName string,
+	client *s3.Client,
+) {
 	t.Helper()
 
-	var in = s3.GetBucketTaggingInput{}
-	in.SetBucket(bucketName)
+	ctx := t.Context()
 
-	var tags, err2 = client.GetBucketTagging(&in)
-
-	if err2 != nil {
-		t.Fatal(err2)
+	var in = s3.GetBucketTaggingInput{
+		Bucket: new(bucketName),
 	}
+
+	var tags, err2 = client.GetBucketTagging(ctx, &in)
+	require.NoError(t, err2)
 
 	var actualTags = make(map[string]string)
 
@@ -1258,24 +2509,71 @@ func assertS3Tags(t *testing.T, expectedTags map[string]string, bucketName strin
 	assert.Equal(t, expectedTags, actualTags, "Did not find expected tags on s3 bucket.")
 }
 
-// Check that the DynamoDB table of the given name and region exists. Terragrunt should create this table during the test.
-// Also check if table got tagged properly
-func validateDynamoDBTableExistsAndIsTagged(t *testing.T, awsRegion string, tableName string, expectedTags map[string]string) {
+func assertS3BucketVersioning(t *testing.T, bucketName string, versioning bool, client *s3.Client) {
 	t.Helper()
 
-	client := createDynamoDBClientForTest(t, awsRegion)
+	ctx := t.Context()
+	res, err := client.GetBucketVersioning(
+		ctx,
+		&s3.GetBucketVersioningInput{Bucket: new(bucketName)},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, res)
 
-	var description, err = client.DescribeTable(&dynamodb.DescribeTableInput{TableName: aws.String(tableName)})
+	if versioning {
+		require.NotNil(t, res.Status)
+		assert.Equal(
+			t,
+			s3types.BucketVersioningStatusEnabled,
+			res.Status,
+			"Versioning is not enabled for the remote state S3 bucket %s",
+			bucketName,
+		)
+	} else {
+		require.Empty(
+			t,
+			res.Status,
+			"Versioning should be disabled for the remote state S3 bucket %s",
+			bucketName,
+		)
+	}
+}
 
-	if err != nil {
-		// This is a ResourceNotFoundException in case the table does not exist
-		t.Fatal(err)
+// Check that the DynamoDB table of the given name and region exists. Terragrunt should create this table during the test.
+// Also check if table got tagged properly
+func validateDynamoDBTableExistsAndIsTaggedAndIsSSEncrypted(
+	t *testing.T,
+	awsRegion string,
+	tableName string,
+	expectedTags map[string]string,
+	expectedSSEncrypted bool,
+) {
+	t.Helper()
+
+	client := helpers.CreateDynamoDBClientForTest(t, awsRegion, "", "")
+
+	ctx := t.Context()
+	description, err := client.DescribeTable(
+		ctx,
+		&dynamodb.DescribeTableInput{TableName: new(tableName)},
+	)
+	require.NoError(t, err, "DynamoDB table %s does not exist", tableName)
+
+	if expectedSSEncrypted {
+		require.NotNil(t, description.Table.SSEDescription)
+		assert.Equal(t, types.SSEStatusEnabled, description.Table.SSEDescription.Status)
+	} else {
+		require.Nil(t, description.Table.SSEDescription)
 	}
 
-	var tags, err2 = client.ListTagsOfResource(&dynamodb.ListTagsOfResourceInput{ResourceArn: description.Table.TableArn})
+	tags, err := client.ListTagsOfResource(
+		ctx,
+		&dynamodb.ListTagsOfResourceInput{ResourceArn: description.Table.TableArn},
+	)
+	require.NoError(t, err)
 
-	if err2 != nil {
-		t.Fatal(err2)
+	if expectedTags == nil {
+		return
 	}
 
 	var actualTags = make(map[string]string)
@@ -1287,199 +2585,233 @@ func validateDynamoDBTableExistsAndIsTagged(t *testing.T, awsRegion string, tabl
 	assert.Equal(t, expectedTags, actualTags, "Did not find expected tags on dynamo table.")
 }
 
-// Check that the S3 Bucket of the given name and region exists. Terragrunt should create this bucket during the test.
-// Also check if bucket got tagged properly and that public access is disabled completely.
-func validateS3BucketExistsAndIsTagged(t *testing.T, awsRegion string, bucketName string, expectedTags map[string]string) {
+func doesDynamoDBTableItemExist(t *testing.T, awsRegion string, tableName, key string) bool {
 	t.Helper()
 
-	mockOptions, err := options.NewTerragruntOptionsForTest("integration_test")
-	if err != nil {
-		t.Fatalf("Error creating mockOptions: %v", err)
+	client := helpers.CreateDynamoDBClientForTest(t, awsRegion, "", "")
+
+	ctx := t.Context()
+	_, err := client.DescribeTable(
+		ctx,
+		&dynamodb.DescribeTableInput{TableName: new(tableName)},
+	)
+	require.NoError(t, err, "DynamoDB table %s does not exist", tableName)
+
+	input := &dynamodb.GetItemInput{
+		TableName: new(tableName),
+		Key: map[string]types.AttributeValue{
+			"LockID": &types.AttributeValueMemberS{
+				Value: key,
+			},
+		},
 	}
 
-	sessionConfig := &awshelper.AwsSessionConfig{
-		Region: awsRegion,
-	}
+	res, err := client.GetItem(ctx, input)
+	require.NoError(t, err)
 
-	s3Client, err := remote.CreateS3Client(sessionConfig, mockOptions)
-	if err != nil {
-		t.Fatalf("Error creating S3 client: %v", err)
-	}
+	exists := len(res.Item) != 0
 
-	assert.True(t, remote.DoesS3BucketExist(s3Client, &bucketName), "Terragrunt failed to create remote state S3 bucket %s", bucketName)
-
-	if expectedTags != nil {
-		assertS3Tags(t, expectedTags, bucketName, s3Client)
-	}
-
-	assertS3PublicAccessBlocks(t, s3Client, bucketName)
+	return exists
 }
 
-func assertS3PublicAccessBlocks(t *testing.T, client *s3.S3, bucketName string) {
+// Check that the S3 Bucket of the given name and region exists. Terragrunt should create this bucket during the test.
+// Also check if bucket got tagged properly and that public access is disabled completely.
+func validateS3BucketExistsAndIsTaggedAndVersioning(
+	t *testing.T,
+	awsRegion string,
+	bucketName string,
+	versioning bool,
+	expectedTags map[string]string,
+) {
 	t.Helper()
 
+	client := helpers.CreateS3ClientForTest(t, awsRegion)
+
+	ctx := t.Context()
+
+	// Use the AWS SDK waiter to handle S3 eventual consistency.
+	// Newly created buckets may not be immediately visible to subsequent API calls.
+	waiter := s3.NewBucketExistsWaiter(client)
+	err := waiter.Wait(ctx, &s3.HeadBucketInput{Bucket: new(bucketName)}, 2*time.Minute)
+	require.NoError(t, err, "S3 bucket %s does not exist", bucketName)
+
+	if expectedTags != nil {
+		assertS3Tags(t, expectedTags, bucketName, client)
+	}
+
+	assertS3BucketVersioning(t, bucketName, versioning, client)
+
+	assertS3PublicAccessBlocks(t, client, bucketName)
+}
+
+func doesS3BucketKeyExist(t *testing.T, awsRegion string, bucketName, key string) bool {
+	t.Helper()
+
+	client := helpers.CreateS3ClientForTest(t, awsRegion)
+
+	ctx := t.Context()
+
+	// Use the AWS SDK waiter to handle S3 eventual consistency.
+	waiter := s3.NewBucketExistsWaiter(client)
+	err := waiter.Wait(ctx, &s3.HeadBucketInput{Bucket: new(bucketName)}, 2*time.Minute)
+	require.NoError(t, err, "S3 bucket %s does not exist", bucketName)
+
+	_, err = client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: new(bucketName),
+		Key:    new(key),
+	})
+	if err != nil {
+		if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
+			if apiErr.ErrorCode() == "NotFound" {
+				return false
+			}
+		}
+
+		require.NoError(t, err)
+	}
+
+	return true
+}
+
+func assertS3PublicAccessBlocks(t *testing.T, client *s3.Client, bucketName string) {
+	t.Helper()
+
+	ctx := t.Context()
 	resp, err := client.GetPublicAccessBlock(
-		&s3.GetPublicAccessBlockInput{Bucket: aws.String(bucketName)},
+		ctx, &s3.GetPublicAccessBlockInput{Bucket: new(bucketName)},
 	)
 	require.NoError(t, err)
 
 	publicAccessBlockConfig := resp.PublicAccessBlockConfiguration
-	assert.True(t, aws.BoolValue(publicAccessBlockConfig.BlockPublicAcls))
-	assert.True(t, aws.BoolValue(publicAccessBlockConfig.BlockPublicPolicy))
-	assert.True(t, aws.BoolValue(publicAccessBlockConfig.IgnorePublicAcls))
-	assert.True(t, aws.BoolValue(publicAccessBlockConfig.RestrictPublicBuckets))
+	assert.True(t, aws.ToBool(publicAccessBlockConfig.BlockPublicAcls))
+	assert.True(t, aws.ToBool(publicAccessBlockConfig.BlockPublicPolicy))
+	assert.True(t, aws.ToBool(publicAccessBlockConfig.IgnorePublicAcls))
+	assert.True(t, aws.ToBool(publicAccessBlockConfig.RestrictPublicBuckets))
 }
 
-func bucketEncryption(t *testing.T, awsRegion string, bucketName string) (*s3.GetBucketEncryptionOutput, error) {
+func bucketEncryption(
+	t *testing.T,
+	awsRegion string,
+	bucketName string,
+) (*s3.GetBucketEncryptionOutput, error) {
 	t.Helper()
 
-	mockOptions, err := options.NewTerragruntOptionsForTest("integration_test")
-	if err != nil {
-		t.Logf("Error creating mockOptions: %v", err)
-		return nil, err
-	}
+	client := helpers.CreateS3ClientForTest(t, awsRegion)
 
-	sessionConfig := &awshelper.AwsSessionConfig{
-		Region: awsRegion,
-	}
+	ctx := t.Context()
+	input := &s3.GetBucketEncryptionInput{Bucket: new(bucketName)}
 
-	s3Client, err := remote.CreateS3Client(sessionConfig, mockOptions)
+	output, err := client.GetBucketEncryption(ctx, input)
 	if err != nil {
-		t.Logf("Error creating S3 client: %v", err)
-		return nil, err
-	}
-
-	input := &s3.GetBucketEncryptionInput{Bucket: aws.String(bucketName)}
-	output, err := s3Client.GetBucketEncryption(input)
-	if err != nil {
-		// TODO: Remove this lint suppression
-		return nil, nil //nolint:nilerr
+		return nil, nil //nolint:nilerr // a bucket with no encryption config errors here; callers assert on the nil result
 	}
 
 	return output, nil
 }
 
-// createS3Bucket creates a test S3 bucket for state.
-func createS3Bucket(t *testing.T, awsRegion string, bucketName string) {
+// createS3Bucket create test S3 bucket.
+func createS3Bucket(t *testing.T, awsRegion, bucketName string) {
 	t.Helper()
 
-	err := createS3BucketE(t, awsRegion, bucketName)
-	require.NoError(t, err)
-}
-
-// createS3BucketE create test S3 bucket.
-func createS3BucketE(t *testing.T, awsRegion string, bucketName string) error {
-	t.Helper()
-
-	mockOptions, err := options.NewTerragruntOptionsForTest("integration_test")
-	if err != nil {
-		t.Logf("Error creating mockOptions: %v", err)
-		return err
-	}
-
-	sessionConfig := &awshelper.AwsSessionConfig{
-		Region: awsRegion,
-	}
-
-	s3Client, err := remote.CreateS3Client(sessionConfig, mockOptions)
-	if err != nil {
-		t.Logf("Error creating S3 client: %v", err)
-		return err
-	}
+	client := helpers.CreateS3ClientForTest(t, awsRegion)
 
 	t.Logf("Creating test s3 bucket %s", bucketName)
-	if _, err := s3Client.CreateBucket(&s3.CreateBucketInput{Bucket: aws.String(bucketName)}); err != nil {
-		t.Logf("Failed to create S3 bucket %s: %v", bucketName, err)
-		return err
+
+	ctx := t.Context()
+
+	input := &s3.CreateBucketInput{
+		Bucket: new(bucketName),
+		CreateBucketConfiguration: &s3types.CreateBucketConfiguration{
+			LocationConstraint: s3types.BucketLocationConstraint(awsRegion),
+		},
 	}
-	return nil
+
+	_, err := client.CreateBucket(ctx, input)
+	require.NoError(t, err, "Failed to create S3 bucket")
+}
+
+func deleteS3Bucket(t *testing.T, awsRegion, bucketName string) {
+	t.Helper()
+
+	helpers.DeleteS3Bucket(t, awsRegion, bucketName)
 }
 
 func cleanupTableForTest(t *testing.T, tableName string, awsRegion string) {
 	t.Helper()
 
-	client := createDynamoDBClientForTest(t, awsRegion)
-	err := terragruntDynamoDb.DeleteTable(tableName, client)
-	require.NoError(t, err)
+	client := helpers.CreateDynamoDBClientForTest(t, awsRegion, "", "")
+
+	t.Logf("Deleting test DynamoDB table %s", tableName)
+
+	ctx, cancel := helpers.CleanupContext(t)
+	defer cancel()
+
+	_, err := client.DescribeTable(
+		ctx,
+		&dynamodb.DescribeTableInput{TableName: new(tableName)},
+	)
+	if err != nil {
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "ResourceNotFoundException" {
+			t.Logf("DynamoDB table %s does not exist", tableName)
+			return
+		}
+
+		assert.NoError(t, err, "Failed to describe DynamoDB table %s", tableName)
+
+		return
+	}
+
+	_, err = client.DeleteTable(
+		ctx,
+		&dynamodb.DeleteTableInput{TableName: new(tableName)},
+	)
+	assert.NoError(t, err, "Failed to delete DynamoDB table %s", tableName)
 }
 
-// Create an authenticated client for DynamoDB
-func createDynamoDBClient(awsRegion, awsProfile string, iamRoleArn string) (*dynamodb.DynamoDB, error) {
-	mockOptions, err := options.NewTerragruntOptionsForTest("integration_test")
-	if err != nil {
-		return nil, err
-	}
-
-	sessionConfig := &awshelper.AwsSessionConfig{
-		Region:  awsRegion,
-		Profile: awsProfile,
-		RoleArn: iamRoleArn,
-	}
-
-	session, err := awshelper.CreateAwsSession(sessionConfig, mockOptions)
-	if err != nil {
-		return nil, err
-	}
-
-	return dynamodb.New(session), nil
-}
-
-func bucketPolicy(t *testing.T, awsRegion string, bucketName string) (*s3.GetBucketPolicyOutput, error) {
+func bucketPolicy(
+	t *testing.T,
+	awsRegion string,
+	bucketName string,
+) (*s3.GetBucketPolicyOutput, error) {
 	t.Helper()
 
-	mockOptions, err := options.NewTerragruntOptionsForTest("integration_test")
-	if err != nil {
-		t.Logf("Error creating mockOptions: %v", err)
-		return nil, err
-	}
+	client := helpers.CreateS3ClientForTest(t, awsRegion)
 
-	sessionConfig := &awshelper.AwsSessionConfig{
-		Region: awsRegion,
-	}
+	ctx := t.Context()
 
-	s3Client, err := remote.CreateS3Client(sessionConfig, mockOptions)
-	if err != nil {
-		return nil, err
-	}
-	policyOutput, err := s3Client.GetBucketPolicy(&s3.GetBucketPolicyInput{
-		Bucket: aws.String(bucketName),
+	policyOutput, err := client.GetBucketPolicy(ctx, &s3.GetBucketPolicyInput{
+		Bucket: new(bucketName),
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	return policyOutput, nil
-}
-
-func createDynamoDBClientForTest(t *testing.T, awsRegion string) *dynamodb.DynamoDB {
-	t.Helper()
-
-	client, err := createDynamoDBClient(awsRegion, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return client
 }
 
 // createDynamoDBTableE creates a test DynamoDB table, and returns an error if the table creation fails.
 func createDynamoDBTableE(t *testing.T, awsRegion string, tableName string) error {
 	t.Helper()
 
-	client := createDynamoDBClientForTest(t, awsRegion)
-	_, err := client.CreateTable(&dynamodb.CreateTableInput{
-		AttributeDefinitions: []*dynamodb.AttributeDefinition{
+	client := helpers.CreateDynamoDBClientForTest(t, awsRegion, "", "")
+	ctx := t.Context()
+
+	_, err := client.CreateTable(ctx, &dynamodb.CreateTableInput{
+		AttributeDefinitions: []types.AttributeDefinition{
 			{
-				AttributeName: aws.String("LockID"),
-				AttributeType: aws.String("S"),
+				AttributeName: new("LockID"),
+				AttributeType: types.ScalarAttributeTypeS,
 			},
 		},
-		KeySchema: []*dynamodb.KeySchemaElement{
+		KeySchema: []types.KeySchemaElement{
 			{
-				AttributeName: aws.String("LockID"),
-				KeyType:       aws.String("HASH"),
+				AttributeName: new("LockID"),
+				KeyType:       types.KeyTypeHash,
 			},
 		},
-		TableName: aws.String(tableName),
-		ProvisionedThroughput: &dynamodb.ProvisionedThroughput{
+		TableName: new(tableName),
+		ProvisionedThroughput: &types.ProvisionedThroughput{
 			ReadCapacityUnits:  aws.Int64(1),
 			WriteCapacityUnits: aws.Int64(1),
 		},
@@ -1487,8 +2819,16 @@ func createDynamoDBTableE(t *testing.T, awsRegion string, tableName string) erro
 	if err != nil {
 		return err
 	}
-	client.WaitUntilTableExists(&dynamodb.DescribeTableInput{TableName: aws.String(tableName)})
-	return nil
+
+	// Wait for table to be created
+	waiter := dynamodb.NewTableExistsWaiter(client)
+	err = waiter.Wait(
+		ctx,
+		&dynamodb.DescribeTableInput{TableName: new(tableName)},
+		5*time.Minute,
+	)
+
+	return err
 }
 
 // createDynamoDBTable creates a test DynamoDB table.
@@ -1497,4 +2837,51 @@ func createDynamoDBTable(t *testing.T, awsRegion string, tableName string) {
 
 	err := createDynamoDBTableE(t, awsRegion, tableName)
 	require.NoError(t, err)
+}
+
+func validateIncludeRemoteStateReflection(
+	t *testing.T,
+	s3BucketName string,
+	keyPath string,
+	configPath string,
+	workingDir string,
+) {
+	t.Helper()
+
+	stdout := bytes.Buffer{}
+	stderr := bytes.Buffer{}
+	err := helpers.RunTerragruntCommand(
+		t,
+		fmt.Sprintf(
+			"terragrunt output -no-color -json --non-interactive --config %s --working-dir %s",
+			configPath,
+			workingDir,
+		),
+		&stdout,
+		&stderr,
+	)
+	require.NoError(t, err)
+
+	outputs := map[string]helpers.TerraformOutput{}
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &outputs))
+
+	remoteStateOut := map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(outputs["reflect"].Value.(string)), &remoteStateOut))
+	assert.Equal(
+		t,
+		map[string]any{
+			"backend":                         "s3",
+			"disable_init":                    false,
+			"disable_dependency_optimization": false,
+			"generate":                        nil,
+			"config": map[string]any{
+				"encrypt": true,
+				"bucket":  s3BucketName,
+				"key":     keyPath + "/terraform.tfstate",
+				"region":  "us-west-2",
+			},
+			"encryption": nil,
+		},
+		remoteStateOut,
+	)
 }

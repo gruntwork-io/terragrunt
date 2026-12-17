@@ -1,0 +1,37 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+#### Depend on a unit that has no outputs
+
+A [`dependency`](/reference/hcl/blocks/dependency) block no longer fails when its unit has no outputs or has not been applied and no `mock_outputs` apply. `dependency.<name>.outputs` is an empty object instead, so a `dependency` block can order a unit after one it reads nothing from:
+
+```hcl
+# app/terragrunt.hcl
+dependency "vpc" {
+  config_path = "../vpc"
+}
+```
+
+With an [`expansion`](/reference/hcl/blocks/expansion) block, this orders a unit after a computed set of units, which otherwise takes a [`dependencies`](/reference/hcl/blocks/dependencies) block:
+
+```hcl
+dependency "upstream" {
+  expansion {
+    for_each = toset(["../vpc", "../rds"])
+  }
+
+  config_path = each.value
+}
+```
+
+A reference to a missing output, e.g. `dependency.vpc.outputs.vpc_id`, still fails with `detected no outputs`. A configuration that reads no output of the dependency, or reads one only through `try`, `lookup`, or `can`, now runs where it failed with `detected no outputs` before, `apply` included.
+
+<Aside type="caution">
+  While `vpc` is not applied, `try(dependency.vpc.outputs.vpc_id, "default")` evaluates to `"default"`, and `apply` runs with that value. Reference the output directly where `apply` must wait for the real value.
+</Aside>
+
+Previously gated behind the `empty-dependency-outputs` experiment, depending on a unit that has no outputs no longer requires `--experiment empty-dependency-outputs`.

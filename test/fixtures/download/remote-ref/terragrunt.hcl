@@ -3,5 +3,5 @@ inputs = {
 }
 
 terraform {
-  source = "git::git@github.com:gruntwork-io/terragrunt.git//test/fixture-download/hello-world?ref=fixture/test"
+  source = "git::__MIRROR_SSH_URL__//test/fixtures/download/hello-world-no-remote?ref=v0.93.2"
 }

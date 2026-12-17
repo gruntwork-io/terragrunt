@@ -1,9 +1,11 @@
 package log
 
 import (
+	"fmt"
 	"strings"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
+	"slices"
+
 	"github.com/sirupsen/logrus"
 )
 
@@ -90,7 +92,7 @@ func ParseLevel(str string) (Level, error) {
 		}
 	}
 
-	return Level(0), errors.Errorf("invalid level %q, supported levels: %s", str, AllLevels)
+	return Level(0), fmt.Errorf("invalid level %q, supported levels: %s", str, AllLevels)
 }
 
 // String implements fmt.Stringer.
@@ -129,7 +131,7 @@ func (level Level) ShortName() string {
 func (level *Level) UnmarshalText(text []byte) error {
 	lvl, err := ParseLevel(string(text))
 	if err != nil {
-		return errors.Errorf("invalid: %q", string(text))
+		return fmt.Errorf("invalid: %q", string(text))
 	}
 
 	*level = lvl
@@ -143,7 +145,7 @@ func (level Level) MarshalText() ([]byte, error) {
 		return []byte(name), nil
 	}
 
-	return nil, errors.Errorf("invalid: %q", level)
+	return nil, fmt.Errorf("invalid: %q", level)
 }
 
 // ToLogrusLevel converts our `Level` to `logrus.Level`.
@@ -160,13 +162,7 @@ type Levels []Level
 
 // Contains returns true if the `Levels` list contains the given search `Level`.
 func (levels Levels) Contains(search Level) bool {
-	for _, level := range levels {
-		if level == search {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(levels, search)
 }
 
 // ToLogrusLevels converts our `Levels` to `logrus.Levels`.

@@ -4,7 +4,6 @@ package placeholders
 import (
 	"strings"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
 	"github.com/gruntwork-io/terragrunt/pkg/log/format/options"
 )
 
@@ -33,8 +32,13 @@ func NewPlaceholderRegister() Placeholders {
 		Time(),
 		Level(),
 		Message(),
-		Field(WorkDirKeyName, options.PathFormat(options.NonePath, options.RelativePath, options.ShortRelativePath, options.ShortPath)),
-		Field(TFPathKeyName, options.PathFormat(options.NonePath, options.FilenamePath, options.DirectoryPath)),
+		Field(WorkDirKeyName, options.PathFormat(
+			options.NonePath, options.RelativePath, options.ShortRelativePath, options.ShortPath,
+		)),
+		Field(
+			TFPathKeyName,
+			options.PathFormat(options.NonePath, options.FilenamePath, options.DirectoryPath),
+		),
 		Field(TFCmdArgsKeyName),
 		Field(TFCmdKeyName),
 	}
@@ -66,14 +70,18 @@ func (phs Placeholders) Names() []string {
 func (phs Placeholders) Format(data *options.Data) (string, error) {
 	var str string
 
+	var strSb69 strings.Builder
+
 	for _, ph := range phs {
 		s, err := ph.Format(data)
 		if err != nil {
 			return "", err
 		}
 
-		str += s
+		strSb69.WriteString(s)
 	}
+
+	str += strSb69.String()
 
 	return str, nil
 }
@@ -83,7 +91,7 @@ func (phs Placeholders) Format(data *options.Data) (string, error) {
 //
 // e.g. "level(color=green, case=upper) some-text" returns the instance of the `level` placeholder
 // and "(color=green, case=upper) some-text" string.
-func (phs Placeholders) findPlaceholder(str string) (Placeholder, string) { //nolint:ireturn
+func (phs Placeholders) findPlaceholder(str string) (Placeholder, string) {
 	var (
 		placeholder Placeholder
 		optIndex    int
@@ -139,19 +147,19 @@ func Parse(str string) (Placeholders, error) {
 
 		placeholder, str = placeholderRegister.findPlaceholder(str)
 		if placeholder == nil {
-			return nil, errors.New(NewInvalidPlaceholderNameError(str, placeholderRegister))
+			return nil, NewInvalidPlaceholderNameError(str, placeholderRegister)
 		}
 
 		str, err = placeholder.Options().Configure(str)
 		if err != nil {
-			return nil, errors.New(NewInvalidPlaceholderOptionError(placeholder, err))
+			return nil, NewInvalidPlaceholderOptionError(placeholder, err)
 		}
 
 		placeholders = append(placeholders, placeholder)
 	}
 }
 
-func findPlaintextPlaceholder(str string) (Placeholder, string) { //nolint:ireturn
+func findPlaintextPlaceholder(str string) (Placeholder, string) {
 	if len(str) == 0 {
 		return nil, str
 	}
@@ -177,12 +185,14 @@ func findPlaintextPlaceholder(str string) (Placeholder, string) { //nolint:iretu
 	return nil, str
 }
 
-// isPlaceholderNameCharacter returns true if the given character `c` does not contain any restricted characters for placeholder names.
+// isPlaceholderNameCharacter returns true if the given character `c` does not
+// contain any restricted characters for placeholder names.
 //
 // e.g. "time" return `true`.
 // e.g. "time " return `false`.
 // e.g. "time(" return `false`.
 func isPlaceholderNameCharacter(c byte) bool {
 	// Check if the byte value falls within the range of alphanumeric characters
-	return c == '-' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+	return c == '-' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9')
 }

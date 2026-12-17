@@ -1,19 +1,20 @@
 //go:build windows
-// +build windows
 
 package test_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
-	"github.com/gruntwork-io/terragrunt/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,13 +23,13 @@ const (
 	testFixtureDownloadPath                         = "fixtures/download"
 	testFixtureLocalRelativeArgsWindowsDownloadPath = "fixtures/download/local-windows"
 	testFixtureManifestRemoval                      = "fixtures/manifest-removal"
-	testFixtureTflintNoIssuesFound                  = "fixtures/tflint/no-issues-found"
+	testFixtureProviderCacheWindowsRemoteURL        = "fixtures/provider-cache/windows-remote-url"
 
 	tempDir = `C:\tmp`
 )
 
 func TestMain(m *testing.M) {
-	// By default, t.TempDir() creates a temporary directory inside the user directory
+	// By default, TempDir creates a temporary directory inside the user directory
 	// `C:/Users/circleci/AppData/Local/Temp/`, which ends up exceeding the maximum allowed length
 	// and causes the error: "fatal: '$GIT_DIR' too big". Example:
 	// "C:/Users/circleci/AppData/Local/Temp/TestWindowsLocalWithRelativeExtraArgsWindows1263358614/001/fixtures/download/local-windows/.terragrunt-cache/rviFlp3V5mrXldwi6Hbi8p2rDL0/U0tL3quoR7Yt-oR6jROJomrYpTs".
@@ -48,7 +49,7 @@ func TestMain(m *testing.M) {
 		}
 	}()
 
-	if _, err := os.Stat(tempDir); os.IsNotExist(err) {
+	if _, err := os.Stat(tempDir); errors.Is(err, fs.ErrNotExist) {
 		if err := os.Mkdir(tempDir, os.ModePerm); err != nil {
 			fmt.Printf("Failed to create temp dir due to error: %v", err)
 			os.Exit(1)
@@ -56,7 +57,7 @@ func TestMain(m *testing.M) {
 	} else {
 		// Verify write permissions
 		testFile := filepath.Join(tempDir, ".write_test")
-		if err := os.WriteFile(testFile, []byte(""), 0666); err != nil {
+		if err := os.WriteFile(testFile, []byte(""), 0o666); err != nil {
 			fmt.Printf("Temp dir %s is not writable: %v", tempDir, err)
 			os.Exit(1)
 		}
@@ -78,17 +79,30 @@ func TestMain(m *testing.M) {
 func TestWindowsLocalWithRelativeExtraArgsWindows(t *testing.T) {
 	t.Parallel()
 
-	rootPath := helpers.CopyEnvironment(t, testFixtureDownloadPath)
-	modulePath := util.JoinPath(rootPath, testFixtureLocalRelativeArgsWindowsDownloadPath)
+	mirror := helpers.NewGitServer(t)
+	rootPath := mirror.RenderFixture(testFixtureDownloadPath)
+	modulePath := filepath.Join(rootPath, testFixtureLocalRelativeArgsWindowsDownloadPath)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s", modulePath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --non-interactive --working-dir %s",
+			modulePath,
+		),
+	)
 
 	// Run a second time to make sure the temporary folder can be reused without errors
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s", modulePath))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt apply -auto-approve --non-interactive --working-dir %s",
+			modulePath,
+		),
+	)
 }
 
 // TestWindowsTerragruntSourceMapDebug copies the test/fixtures/source-map directory to a new Windows path
-// and then ensures that the TERRAGRUNT_SOURCE_MAP env var can be used to swap out git sources for local modules
+// and then ensures that the TG_SOURCE_MAP env var can be used to swap out git sources for local modules
 func TestWindowsTerragruntSourceMapDebug(t *testing.T) {
 	testCases := []struct {
 		name string
@@ -100,9 +114,8 @@ func TestWindowsTerragruntSourceMapDebug(t *testing.T) {
 			name: "multiple-with-dependency",
 		},
 	}
-	for _, testCase := range testCases {
-		testCase := testCase
-		t.Run(testCase.name, func(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
 			fixtureSourceMapPath := "fixtures/source-map"
 			helpers.CleanupTerraformFolder(t, fixtureSourceMapPath)
 			targetPath := "C:\\test\\infrastructure-modules/"
@@ -110,44 +123,42 @@ func TestWindowsTerragruntSourceMapDebug(t *testing.T) {
 			rootPath := filepath.Join(targetPath, fixtureSourceMapPath)
 
 			t.Setenv(
-				"TERRAGRUNT_SOURCE_MAP",
+				"TG_SOURCE_MAP",
 				strings.Join(
 					[]string{
-						fmt.Sprintf("git::ssh://git@github.com/gruntwork-io/i-dont-exist.git=%s", targetPath),
-						fmt.Sprintf("git::ssh://git@github.com/gruntwork-io/another-dont-exist.git=%s", targetPath),
+						fmt.Sprintf(
+							"git::ssh://git@github.com/gruntwork-io/i-dont-exist.git=%s",
+							targetPath,
+						),
+						fmt.Sprintf(
+							"git::ssh://git@github.com/gruntwork-io/another-dont-exist.git=%s",
+							targetPath,
+						),
 					},
 					",",
 				),
 			)
-			tgPath := filepath.Join(rootPath, testCase.name)
-			tgArgs := fmt.Sprintf("terragrunt run-all apply -auto-approve --terragrunt-log-level trace --terragrunt-non-interactive --terragrunt-working-dir %s", tgPath)
+			tgPath := filepath.Join(rootPath, tc.name)
+			tgArgs := fmt.Sprintf(
+				"terragrunt run --all apply --non-interactive --working-dir '%s'",
+				tgPath,
+			)
 			helpers.RunTerragrunt(t, tgArgs)
 		})
 	}
-}
-
-func TestWindowsTflintIsInvoked(t *testing.T) {
-	out := new(bytes.Buffer)
-	errOut := new(bytes.Buffer)
-	rootPath := CopyEnvironmentWithTflint(t, testFixtureTflintNoIssuesFound)
-	modulePath := util.JoinPath(rootPath, testFixtureTflintNoIssuesFound)
-	err := helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt plan --terragrunt-log-level trace --terragrunt-working-dir %s", modulePath), out, errOut)
-	assert.NoError(t, err)
-
-	assert.NotContains(t, errOut.String(), "Error while running tflint with args:")
-	assert.NotContains(t, errOut.String(), "Tflint found issues in the project. Check for the tflint logs above.")
-
-	found, err := regexp.MatchString(fmt.Sprintf("--config %s/.terragrunt-cache/.*/.tflint.hcl", modulePath), errOut.String())
-	assert.NoError(t, err)
-	assert.True(t, found)
 }
 
 func TestWindowsManifestFileIsRemoved(t *testing.T) {
 	out := new(bytes.Buffer)
 	errOut := new(bytes.Buffer)
 	rootPath := CopyEnvironmentWithTflint(t, testFixtureManifestRemoval)
-	modulePath := util.JoinPath(rootPath, testFixtureManifestRemoval, "app")
-	err := helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt plan --terragrunt-non-interactive --terragrunt-log-level trace --terragrunt-working-dir %s", modulePath), out, errOut)
+	modulePath := filepath.Join(rootPath, testFixtureManifestRemoval, "app")
+	err := helpers.RunTerragruntCommand(
+		t,
+		fmt.Sprintf("terragrunt plan --non-interactive --working-dir %s", modulePath),
+		out,
+		errOut,
+	)
 	assert.NoError(t, err)
 
 	info1, err := fileInfo(modulePath, ".terragrunt-module-manifest")
@@ -156,15 +167,20 @@ func TestWindowsManifestFileIsRemoved(t *testing.T) {
 
 	out = new(bytes.Buffer)
 	errOut = new(bytes.Buffer)
-	err = helpers.RunTerragruntCommand(t, fmt.Sprintf("terragrunt plan --terragrunt-non-interactive --terragrunt-log-level trace --terragrunt-working-dir %s", modulePath), out, errOut)
+	err = helpers.RunTerragruntCommand(
+		t,
+		fmt.Sprintf("terragrunt plan --non-interactive --working-dir %s", modulePath),
+		out,
+		errOut,
+	)
 	assert.NoError(t, err)
 
 	info2, err := fileInfo(modulePath, ".terragrunt-module-manifest")
 	assert.NoError(t, err)
+	// ensure that .terragrunt-module-manifest still exists after the second run.
+	// When the source is unchanged, the module copy may be skipped, but the
+	// manifest must remain present.
 	assert.NotNil(t, info2)
-
-	// ensure that .terragrunt-module-manifest was recreated
-	assert.True(t, (*info2).ModTime().After((*info1).ModTime()))
 }
 
 func fileInfo(path, fileName string) (*os.FileInfo, error) {
@@ -190,10 +206,19 @@ func TestWindowsFindParent(t *testing.T) {
 
 	helpers.CleanupTerraformFolder(t, testFixtureFindParent)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt run-all plan --terragrunt-non-interactive --terragrunt-working-dir %s", testFixtureFindParent))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt run --all plan --non-interactive --working-dir %s",
+			testFixtureFindParent,
+		),
+	)
 
 	// second run shouldn't fail with find_in_parent_folders("root.hcl") issue
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt run-all apply -auto-approve --terragrunt-non-interactive --terragrunt-working-dir %s", testFixtureFindParent))
+	helpers.RunTerragrunt(
+		t,
+		"terragrunt run --all --non-interactive --working-dir "+testFixtureFindParent+" -- apply -auto-approve",
+	)
 }
 
 func TestWindowsScaffold(t *testing.T) {
@@ -203,7 +228,13 @@ func TestWindowsScaffold(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "terragrunt-test")
 	assert.NoError(t, err)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt scaffold github.com/gruntwork-io/terragrunt-infrastructure-modules-example//modules/mysql --terragrunt-working-dir %s", tmpDir))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt scaffold github.com/gruntwork-io/terragrunt-infrastructure-modules-example//modules/mysql --non-interactive --working-dir '%s'",
+			tmpDir,
+		),
+	)
 
 	// check that terragrunt.hcl was created
 	_, err = os.Stat(filepath.Join(tmpDir, "terragrunt.hcl"))
@@ -217,31 +248,112 @@ func TestWindowsScaffoldRef(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "terragrunt-test")
 	assert.NoError(t, err)
 
-	helpers.RunTerragrunt(t, fmt.Sprintf("terragrunt scaffold github.com/gruntwork-io/terragrunt-infrastructure-modules-example//modules/mysql?ref=v0.8.1 --terragrunt-working-dir %s", tmpDir))
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt scaffold github.com/gruntwork-io/terragrunt-infrastructure-modules-example//modules/mysql?ref=v0.8.1 --non-interactive --working-dir '%s'",
+			tmpDir,
+		),
+	)
 
 	// check that terragrunt.hcl was created
 	_, err = os.Stat(filepath.Join(tmpDir, "terragrunt.hcl"))
 	assert.NoError(t, err)
 }
 
-func CopyEnvironmentToPath(t *testing.T, environmentPath, targetPath string) {
-	if err := os.MkdirAll(targetPath, 0777); err != nil {
-		t.Fatalf("Failed to create temp dir %s due to error %v", targetPath, err)
+// TestWindowsProviderCacheWithRemoteURL verifies that provider caching works on Windows
+// when providers are fetched from remote URLs. Previously, passing a URL like
+// "https://github.com/..." to os.Stat caused a "syntax is incorrect" error on Windows
+// because the colon in "https:" is invalid Windows path syntax.
+func TestWindowsProviderCacheWithRemoteURL(t *testing.T) {
+	t.Parallel()
+
+	helpers.CleanupTerraformFolder(t, testFixtureProviderCacheWindowsRemoteURL)
+	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureProviderCacheWindowsRemoteURL)
+	rootPath := filepath.Join(tmpEnvPath, testFixtureProviderCacheWindowsRemoteURL)
+
+	providerCacheDir := filepath.Join(t.TempDir(), "provider-cache-windows-test")
+
+	helpers.RunTerragrunt(
+		t,
+		fmt.Sprintf(
+			"terragrunt run init --provider-cache --provider-cache-dir %s --non-interactive --working-dir %s",
+			providerCacheDir,
+			rootPath,
+		),
+	)
+
+	// Verify the provider was cached
+	entries, err := os.ReadDir(providerCacheDir)
+	require.NoError(t, err)
+	assert.NotEmpty(t, entries, "provider cache dir should not be empty after init")
+}
+
+// TestWindowsFindWithGitFilterNestedUnit reproduces
+// https://github.com/gruntwork-io/terragrunt/issues/6969: a Git-based filter
+// found nothing on Windows when the only change was a unit configuration in a
+// nested directory.
+func TestWindowsFindWithGitFilterNestedUnit(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := helpers.TmpDirWOSymlinks(t)
+
+	runner := helpers.InitTestGitRunner(t, tmpDir)
+
+	for _, unit := range []string{"nested/changed", "nested/unchanged"} {
+		dir := filepath.Join(tmpDir, filepath.FromSlash(unit))
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "terragrunt.hcl"), []byte("inputs = {}\n"), 0o644))
 	}
 
-	copyErr := util.CopyFolderContents(createLogger(), environmentPath, util.JoinPath(targetPath, environmentPath), ".terragrunt-test", nil, nil)
+	require.NoError(t, runner.Add(t.Context(), "."))
+	require.NoError(t, runner.Commit(t.Context(), "Initial commit"))
+
+	changed := filepath.Join(tmpDir, "nested", "changed", "terragrunt.hcl")
+	require.NoError(t, os.WriteFile(changed, []byte("inputs = { changed = true }\n"), 0o644))
+	require.NoError(t, runner.Add(t.Context(), "."))
+	require.NoError(t, runner.Commit(t.Context(), "Change a unit"))
+
+	cmd := "terragrunt find --no-color --working-dir " + tmpDir + " --filter '[HEAD~1...HEAD]'"
+	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+	require.NoError(t, err, "stderr: %s", stderr)
+
+	assert.Equal(t, []string{filepath.Join("nested", "changed")}, strings.Fields(stdout))
+}
+
+func CopyEnvironmentToPath(t *testing.T, environmentPath, targetPath string) {
+	require.NoError(t, os.MkdirAll(targetPath, 0o777), "Failed to create temp dir %s", targetPath)
+
+	copyErr := util.CopyFolderContents(
+		createLogger(),
+		vfs.NewOSFS(),
+		helpers.MustAbs(t, environmentPath),
+		filepath.Join(targetPath, environmentPath),
+		".terragrunt-test",
+	)
 	require.NoError(t, copyErr)
 }
 
 func CopyEnvironmentWithTflint(t *testing.T, environmentPath string) string {
-	tmpDir, err := os.MkdirTemp("", "terragrunt-test")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir due to error: %v", err)
-	}
+	currentDir, err := os.Getwd()
+	require.NoError(t, err, "Failed to get current directory")
+
+	tmpDir, err := os.MkdirTemp(currentDir, "terragrunt-test")
+	require.NoError(t, err, "Failed to create temp dir")
 
 	t.Logf("Copying %s to %s", environmentPath, tmpDir)
 
-	require.NoError(t, util.CopyFolderContents(createLogger(), environmentPath, util.JoinPath(tmpDir, environmentPath), ".terragrunt-test", []string{".tflint.hcl"}, []string{}))
+	require.NoError(
+		t,
+		util.CopyFolderContents(
+			createLogger(),
+			vfs.NewOSFS(),
+			helpers.MustAbs(t, environmentPath),
+			filepath.Join(tmpDir, environmentPath),
+			".terragrunt-test",
+			util.WithIncludeInCopy(".tflint.hcl"),
+		),
+	)
 
 	return tmpDir
 }

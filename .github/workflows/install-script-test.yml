@@ -1,0 +1,32 @@
+name: Install Script Test
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  install-script-test:
+    name: Install Script Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Install GPG (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y gnupg
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4
+
+      - name: Run install script tests
+        run: ./docs/tests/install_test.sh
+        env:
+          # Release attestation verification requires an authenticated GitHub CLI
+          GH_TOKEN: ${{ github.token }}

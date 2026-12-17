@@ -3,8 +3,8 @@ provider "null" {}
 terraform {
   required_providers {
     null = {
-      source  = "registry.terraform.io/hashicorp/null"
-      version = "2.1.2"
+      source  = "registry.opentofu.org/hashicorp/null"
+      version = "3.2.4"
     }
   }
 }

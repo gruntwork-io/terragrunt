@@ -1,0 +1,295 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"runtime"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/gruntwork-io/terragrunt/internal/component"
+	"github.com/gruntwork-io/terragrunt/internal/configbridge"
+	"github.com/gruntwork-io/terragrunt/internal/discovery"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run"
+	"github.com/gruntwork-io/terragrunt/internal/spinner"
+	"github.com/gruntwork-io/terragrunt/internal/telemetry"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/worktrees"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
+)
+
+const (
+	telemetryDiscovery = "runner_pool_discovery"
+	telemetryCreation  = "runner_pool_creation"
+)
+
+func doWithTelemetry(
+	ctx context.Context,
+	l log.Logger,
+	name string,
+	fields map[string]any,
+	fn func(context.Context, log.Logger) error,
+) error {
+	return telemetry.TelemeterFromContext(ctx).Collect(ctx, l, name, fields, fn)
+}
+
+// resolveWorkingDir determines the canonical working directory for discovery.
+func resolveWorkingDir(opts *options.TerragruntOptions) string {
+	if opts.RootWorkingDir != "" {
+		return opts.RootWorkingDir
+	}
+
+	return opts.WorkingDir
+}
+
+func extractWorktrees(opts []Option) *worktrees.Worktrees {
+	for _, opt := range opts {
+		if wo, ok := opt.(WorktreeOption); ok {
+			return wo.Worktrees
+		}
+	}
+
+	return nil
+}
+
+func newBaseDiscovery(
+	opts *options.TerragruntOptions,
+	workingDir string,
+	configFilenames []string,
+	runnerOpts ...Option,
+) *discovery.Discovery {
+	anyOpts := make([]any, len(runnerOpts))
+	for i, v := range runnerOpts {
+		anyOpts[i] = v
+	}
+
+	d := discovery.
+		NewDiscovery(workingDir).
+		WithOptions(anyOpts...).
+		WithConfigFilenames(configFilenames).
+		WithRelationships().
+		WithDiscoveryContext(&component.DiscoveryContext{
+			WorkingDir: workingDir,
+			Cmd:        opts.TerraformCliArgs.First(),
+			Args:       opts.TerraformCliArgs.Tail(),
+		})
+
+	return d
+}
+
+func prepareDiscovery(
+	opts *options.TerragruntOptions,
+	runnerOpts ...Option,
+) *discovery.Discovery {
+	workingDir := resolveWorkingDir(opts)
+	configFilenames := discovery.ConfigFilenames(opts)
+
+	d := newBaseDiscovery(opts, workingDir, configFilenames, runnerOpts...)
+
+	if len(opts.Filters) > 0 {
+		d = d.WithFilters(opts.Filters)
+	}
+
+	if opts.DiscoveryBoundary != "" {
+		d = d.WithDiscoveryBoundary(opts.DiscoveryBoundary)
+	}
+
+	// Apply worktrees for git filter expressions
+	if w := extractWorktrees(runnerOpts); w != nil {
+		d = d.WithWorktrees(w)
+	}
+
+	return d
+}
+
+// discoverWithRetry runs discovery once, under a telemetry span.
+func discoverWithRetry(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	opts *options.TerragruntOptions,
+	runnerOpts ...Option,
+) (component.Components, error) {
+	d := prepareDiscovery(opts, runnerOpts...)
+
+	var discovered component.Components
+
+	err := doWithTelemetry(ctx, l, telemetryDiscovery, map[string]any{
+		"working_dir":  opts.WorkingDir,
+		"tofu_command": opts.TofuCommand,
+	}, func(childCtx context.Context, l log.Logger) error {
+		discoveryErr := spinner.ShowAfter(childCtx, l, spinner.Messages{
+			Working: "Discovering units...",
+			Done:    "Discovered units",
+		}, func() error {
+			var err error
+
+			discovered, err = d.Discover(childCtx, l, v, s, opts)
+
+			return err
+		})
+		if discoveryErr == nil {
+			l.Debugf("Runner pool discovery found %d configs", len(discovered))
+		}
+
+		return discoveryErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return discovered, nil
+}
+
+func createRunner(
+	ctx context.Context,
+	l log.Logger,
+	opts *options.TerragruntOptions,
+	comps component.Components,
+) (*Runner, error) {
+	var rnr *Runner
+
+	err := doWithTelemetry(ctx, l, telemetryCreation, map[string]any{
+		"discovered_configs": len(comps),
+		"tofu_command":       opts.TofuCommand,
+	}, func(childCtx context.Context, l log.Logger) error {
+		var err2 error
+
+		rnr, err2 = NewFromComponents(childCtx, l, opts, comps)
+
+		return err2
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return rnr, nil
+}
+
+// checkVersionConstraints checks every discovered unit concurrently and returns the
+// first error encountered.
+func checkVersionConstraints(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	opts *options.TerragruntOptions,
+	units []*component.Unit,
+) error {
+	g, checkCtx := errgroup.WithContext(ctx)
+
+	maxWorkers := min(runtime.GOMAXPROCS(0), opts.Parallelism)
+	g.SetLimit(maxWorkers)
+
+	for _, unit := range units {
+		g.Go(func() error {
+			unitOpts, unitLogger, err := BuildUnitOpts(l, opts, unit)
+			if err != nil {
+				return err
+			}
+
+			return CheckUnitVersionConstraints(
+				checkCtx,
+				l,
+				v,
+				s,
+				unitOpts,
+				unitLogger,
+				unit,
+			)
+		})
+	}
+
+	return g.Wait()
+}
+
+// CheckUnitVersionConstraints checks a single unit against the tofu and Terragrunt version
+// constraints its config declares. When discovery left the unit unparsed, it parses the
+// unit's config file first.
+func CheckUnitVersionConstraints(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	unitOpts *options.TerragruntOptions,
+	unitLogger log.Logger,
+	unit *component.Unit,
+) error {
+	unitConfig := unit.Config()
+
+	if unitConfig == nil {
+		pctx := configbridge.NewParsingContext(unitOpts)
+		pctx = pctx.WithDecodeList(
+			config.TerragruntVersionConstraints,
+			config.FeatureFlagsBlock,
+			config.EngineBlock,
+		)
+
+		var err error
+
+		unitConfig, err = s.ResolvePartialConfig(
+			ctx,
+			l,
+			v,
+			pctx,
+			unitOpts.TerragruntConfigPath,
+		)
+		if err != nil {
+			return fmt.Errorf("failed to parse config for unit %s: %w", unit.DisplayPath(), err)
+		}
+	}
+
+	unitOpts.SetTFPathFromConfig(unitConfig.TerraformBinary)
+
+	if unitLogger != nil {
+		l = unitLogger
+	}
+
+	engineConfig, err := unitConfig.EngineOptions()
+	if err != nil {
+		return fmt.Errorf("failed to read the engine block for unit %s: %w", unit.DisplayPath(), err)
+	}
+
+	unitOpts.EngineConfig = engineConfig
+
+	_, probe, err := configbridge.ProbeTF(ctx, l, v, unitOpts)
+	if err != nil {
+		return fmt.Errorf(
+			"failed to populate OpenTofu/Terraform version for unit %s: %w",
+			unit.DisplayPath(),
+			err,
+		)
+	}
+
+	if err := run.CheckTerraformVersionMeetsConstraint(
+		l,
+		probe.Version,
+		probe.Type,
+		unitConfig.TerraformVersionConstraint,
+	); err != nil {
+		return fmt.Errorf(
+			"%s version check failed for unit %s: %w",
+			probe.Type.DisplayName(),
+			unit.DisplayPath(),
+			err,
+		)
+	}
+
+	if unitConfig.TerragruntVersionConstraint != "" {
+		if err := run.CheckTerragruntVersionMeetsConstraint(
+			unitOpts.TerragruntVersion,
+			unitConfig.TerragruntVersionConstraint,
+		); err != nil {
+			return fmt.Errorf(
+				"terragrunt version check failed for unit %s: %w",
+				unit.DisplayPath(),
+				err,
+			)
+		}
+	}
+
+	return nil
+}

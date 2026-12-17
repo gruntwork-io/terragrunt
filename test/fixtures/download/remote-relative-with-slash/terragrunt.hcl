@@ -3,5 +3,5 @@ inputs = {
 }
 
 terraform {
-  source = "github.com/gruntwork-io/terragrunt.git?ref=test%2Fdo-no-delete//test/fixture-download/relative"
+  source = "git::__MIRROR_URL__//test/fixtures/download/relative?ref=v0.93.2"
 }

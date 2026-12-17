@@ -1,0 +1,31 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+import { Aside } from '@astrojs/starlight/components'
+
+#### Recorded CAS probes and offline runs
+
+The [CAS](/features/caching/cas) now records what each source resolved to, under `probes/` in its store, so a later `run`, `stack generate`, or `catalog` can resolve a source without asking its remote again. A source pinned to a specific revision, such as a Git semantic version tag, an S3 object version, or an OCI manifest digest, is served from its recorded answer for 24 hours. A source that can change upstream, such as a Git branch, is still probed on every run.
+
+Three flags change how the recorded answers are used:
+
+- [`--cas-offline`](/reference/cli/commands/run#cas-offline) never contacts a remote. Every source comes from the local store and its recorded answer, and a source the store cannot answer fails with an error naming it.
+- [`--cas-refresh`](/reference/cli/commands/run#cas-refresh) ignores the recorded answers for one run and asks every remote again.
+- [`--cas-probe-ttl`](/reference/cli/commands/run#cas-probe-ttl) trusts a recorded answer for a source that can change upstream for a duration you choose, such as `10m`.
+
+Fill the store with one online run, then repeat it without the network:
+
+```bash
+terragrunt run --all -- plan
+terragrunt run --all --cas-offline -- plan
+```
+
+<Aside type="caution">
+  A Git tag that is moved to a different commit keeps resolving to its recorded commit for up to 24 hours. Run once with `--cas-refresh` to pick up the new commit right away.
+</Aside>
+
+Every run that uses the CAS now writes these answers to the store, and nothing removes them until the store is deleted. `--no-cas` turns off the recording along with the rest of the CAS.
+
+Previously gated behind the `offline-cas` experiment, the probe cache and its flags no longer require `--experiment offline-cas`. See [Recorded probes](/features/caching/cas#recorded-probes) for which sources count as pinned.

@@ -1,0 +1,258 @@
+name: Integration Tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.integration.name }})
+    permissions:
+      contents: read
+      checks: write
+    runs-on: ${{ matrix.integration.os }}-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        integration:
+          - name: Fixtures with OpenTofu
+            os: ubuntu
+            target: ./...
+            tags: "tofu,tf"
+            run: "^(TestTF|TestTofu)"
+            setup_scripts:
+              - .github/scripts/setup/tofu-switch.sh
+          - name: Fixtures with Latest Terraform
+            os: ubuntu
+            target: ./...
+            tags: tf
+            run: "^TestTF"
+            setup_scripts:
+              - .github/scripts/setup/terraform-switch-latest.sh
+          - name: Independent Integration Tests
+            os: ubuntu
+            target: ./...
+            setup_scripts:
+              - .github/scripts/setup/ssh.sh
+              - .github/scripts/setup/sops.sh
+              - .github/scripts/setup/engine.sh
+              - .github/scripts/setup/generate-mocks.sh
+              - .github/scripts/setup/tflint.sh
+            tags: "ssh,sops,deprecated,mocks,engine,parse,http,exec,tflint"
+            run: "^(TestSSH|TestSOPS|TestDeprecated|TestMock|TestEngine|TestParse|TestHTTP|TestExec|TestTflint)"
+            secrets: [GHA_DEPLOY_KEY]
+          - name: Cloud
+            os: ubuntu
+            target: ./...
+            tags: "gcp,awsgcp,azure,ocilive"
+            run: "^(TestGCP|TestAWSGCP|TestAzure|TestOCILive)"
+            test_args: "-count=1"
+            setup_scripts:
+              - .github/scripts/setup/gcp.sh
+              - .github/scripts/setup/ecr-credential-helper.sh
+            secrets:
+              [
+                AWS_ACCESS_KEY_ID,
+                AWS_SECRET_ACCESS_KEY,
+                GCLOUD_SERVICE_KEY,
+                GCLOUD_SERVICE_KEY_IMPERSONATOR,
+                GOOGLE_CLOUD_PROJECT,
+                GOOGLE_COMPUTE_ZONE,
+                GOOGLE_IDENTITY_EMAIL,
+                GOOGLE_PROJECT_ID,
+                TG_AZURE_TEST_STORAGE_ACCOUNT,
+                TG_AZURE_TEST_SUBSCRIPTION_ID,
+                TG_AZURE_TEST_RESOURCE_GROUP,
+                ARM_CLIENT_ID,
+                ARM_CLIENT_SECRET,
+                ARM_TENANT_ID,
+                ARM_SUBSCRIPTION_ID,
+                TG_OCI_TEST_ECR_REPOSITORY,
+                TG_OCI_TEST_GHCR_REPOSITORY,
+                TG_OCI_TEST_GHCR_USERNAME,
+                TG_OCI_TEST_GHCR_TOKEN,
+              ]
+          # tofu-switch.sh and terraform-switch.sh uninstall each other, so
+          # these two cannot share a runner.
+          - name: AWS Tofu
+            os: ubuntu
+            target: ./...
+            tags: "aws,tofu"
+            run: "^TestAWS"
+            secrets:
+              [
+                AWS_ACCESS_KEY_ID,
+                AWS_SECRET_ACCESS_KEY,
+                AWS_TEST_S3_ASSUME_ROLE,
+              ]
+            setup_scripts:
+              - .github/scripts/setup/tofu-switch.sh
+          - name: AWS with Latest Terraform
+            os: ubuntu
+            target: ./...
+            tags: aws
+            run: "^TestAWS"
+            secrets:
+              [
+                AWS_ACCESS_KEY_ID,
+                AWS_SECRET_ACCESS_KEY,
+                AWS_TEST_S3_ASSUME_ROLE,
+              ]
+            setup_scripts:
+              - .github/scripts/setup/terraform-switch-latest.sh
+          - name: Windows
+            os: windows
+            target: ./...
+            setup_scripts:
+              - .github/scripts/setup/windows-setup.ps1
+            tags: "windows,exec"
+            run: "^(TestWindows|TestExec)"
+          - name: Provider Cache Server with Latest Terraform
+            os: ubuntu
+            target: ./test
+            tags: tf
+            run: "^TestTF"
+            setup_scripts:
+              - .github/scripts/setup/provider-cache-server.sh
+              - .github/scripts/setup/terraform-switch-latest.sh
+          - name: Provider Cache Server with Tofu
+            os: ubuntu
+            target: ./test
+            tags: "tofu,tf"
+            run: "^(TestTF|TestTofu)"
+            setup_scripts:
+              - .github/scripts/setup/provider-cache-server.sh
+              - .github/scripts/setup/tofu-switch.sh
+          - name: Race
+            os: ubuntu
+            target: ./...
+            tags: tf
+            run: ".*WithRacing"
+            test_args: "-race"
+          - name: Experiment mode
+            os: ubuntu
+            target: ./...
+            tags: tf
+            setup_scripts:
+              - .github/scripts/setup/experiment-mode.sh
+              - .github/scripts/setup/smbclient.sh
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          fetch-depth: 1
+
+      - name: "Setup Docker"
+        if: runner.os == 'Linux'
+        id: set-up-docker
+        uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
+
+      - name: "Save space on node"
+        if: runner.os != 'Windows'
+        run: ./.github/scripts/ci/free-disk-space.sh
+
+      # install dependencies for the integration tests
+      - name: Use mise to install dependencies
+        uses: jdx/mise-action@236a21c3b91f5db6d4e174b348674a0f0caac06d # v5.2.9
+        with:
+          version: 2026.11.0
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate Secrets Environment
+        run: ./.github/scripts/setup/generate-secrets.sh
+        env:
+          NAME: ${{ matrix.integration.name }}
+          ENV_FILE: ${{ github.workspace }}/.env.secrets
+          SECRETS: ${{ join(matrix.integration.secrets, ' ') }}
+          GHA_DEPLOY_KEY: ${{ secrets.GHA_DEPLOY_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_TEST_OIDC_ROLE_ARN: ${{ secrets.AWS_TEST_OIDC_ROLE_ARN }}
+          AWS_TEST_OIDC_CHAIN_SOURCE_ROLE_ARN: ${{ secrets.AWS_TEST_OIDC_CHAIN_SOURCE_ROLE_ARN }}
+          AWS_TEST_OIDC_CHAIN_TARGET_ROLE_ARN: ${{ secrets.AWS_TEST_OIDC_CHAIN_TARGET_ROLE_ARN }}
+          GCLOUD_SERVICE_KEY: ${{ secrets.GCLOUD_SERVICE_KEY }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_COMPUTE_ZONE: ${{ secrets.GOOGLE_COMPUTE_ZONE }}
+          GOOGLE_IDENTITY_EMAIL: ${{ secrets.GOOGLE_IDENTITY_EMAIL }}
+          GOOGLE_PROJECT_ID: ${{ secrets.GOOGLE_PROJECT_ID }}
+          GCLOUD_SERVICE_KEY_IMPERSONATOR: ${{ secrets.GCLOUD_SERVICE_KEY_IMPERSONATOR }}
+          AWS_TEST_S3_ASSUME_ROLE: ${{ secrets.AWS_TEST_S3_ASSUME_ROLE }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          TG_AZURE_TEST_STORAGE_ACCOUNT: ${{ secrets.TG_AZURE_TEST_STORAGE_ACCOUNT }}
+          TG_AZURE_TEST_SUBSCRIPTION_ID: ${{ secrets.TG_AZURE_TEST_SUBSCRIPTION_ID }}
+          TG_AZURE_TEST_RESOURCE_GROUP: ${{ secrets.TG_AZURE_TEST_RESOURCE_GROUP }}
+          ARM_CLIENT_ID: ${{ secrets.ARM_CLIENT_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.ARM_CLIENT_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.ARM_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+          TG_OCI_TEST_ECR_REPOSITORY: ${{ secrets.TG_OCI_TEST_ECR_REPOSITORY }}
+          TG_OCI_TEST_GHCR_REPOSITORY: ${{ secrets.TG_OCI_TEST_GHCR_REPOSITORY }}
+          TG_OCI_TEST_GHCR_USERNAME: ${{ secrets.TG_OCI_TEST_GHCR_USERNAME }}
+          TG_OCI_TEST_GHCR_TOKEN: ${{ secrets.TG_OCI_TEST_GHCR_TOKEN }}
+        shell: bash
+
+      - name: Setup
+        if: runner.os != 'Windows'
+        run: ./.github/scripts/setup/run-setup-scripts.sh
+        shell: bash
+        env:
+          ENV_FILE: ${{ github.workspace }}/.env.secrets
+          SETUP_SCRIPTS: ${{ join(matrix.integration.setup_scripts, ' ') }}
+
+      - name: Windows Setup
+        if: runner.os == 'Windows'
+        run: pwsh -File ./.github/scripts/setup/windows-setup.ps1
+        shell: pwsh
+        env:
+          ENV_FILE: ${{ github.workspace }}/.env.secrets
+          SETUP_SCRIPTS: ${{ join(matrix.integration.setup_scripts, ' ') }}
+
+      - name: Windows Dev Drive
+        if: runner.os == 'Windows'
+        run: pwsh -File ./.github/scripts/setup/windows-dev-drive.ps1
+        shell: pwsh
+
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          gocache-name: test
+
+      - name: Run Tests
+        run: ./.github/scripts/ci/run-integration-tests.sh
+        shell: bash
+        env:
+          GITHUB_OAUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ matrix.integration.target }}
+          TAGS: ${{ matrix.integration.tags }}
+          RUN: ${{ matrix.integration.run }}
+          NAME: ${{ matrix.integration.name }}
+          TEST_ARGS: ${{ matrix.integration.test_args }}
+          HAS_DOCKER: ${{ runner.os == 'Linux' }}
+
+      - name: Upload Test Results (${{ matrix.integration.name }})
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ matrix.integration.name }}
+          path: |
+            result.xml
+            test-events.ndjson
+            rerun-report.txt
+
+      - name: Display Test Results (${{ matrix.integration.name }})
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6
+        if: always()
+        with:
+          report_paths: result.xml
+          detailed_summary: "true"
+          include_time_in_summary: "true"
+          group_suite: "true"
+          check_retries: "true"
+          flaky_summary: "true"

@@ -1,0 +1,60 @@
+---
+name: azure-backend
+since: "v1.0.5"
+completedSince: "v1.2.0"
+---
+
+Support for the Azure Storage (`azurerm`) remote state backend.
+
+### `azure-backend` - What it does
+
+This experiment flag is no longer needed, as the Azure Storage (`azurerm`)
+backend is now managed by default.
+
+Terragrunt manages lifecycle operations for the Azure Storage (`azurerm`) remote
+state backend, matching what it already does for S3 buckets and GCS buckets:
+
+1. Bootstrap: creates the resource group (when allowed), storage account, and blob
+   container backing the state, and converges blob versioning and optional soft
+   delete on both new and pre-existing accounts.
+2. Delete: removes state blobs or entire containers, with confirmation prompts.
+3. Migrate: moves state blobs within the same storage account (cross-account
+   migration is refused with guidance to migrate manually).
+
+Authentication supports six methods, resolved in the following order:
+
+1. SAS token
+2. Storage account access key
+3. Service principal
+4. Managed identity (MSI)
+5. OIDC / workload identity
+6. Azure AD (`use_azuread_auth` or the default credential chain, which honors `az login`)
+
+`ARM_*` and `AZURE_*` environment variable fallbacks are applied. Set `environment`
+(or `ARM_ENVIRONMENT`) to `usgovernment` for Azure Government.
+
+Terragrunt reads dependency outputs directly from the Azure state blob without
+initializing the dependency or running `tofu output`/`terraform output`.
+State protected with `customer_provided_key`, and configurations that rely on
+native-only authentication, `metadata_host`, or `timeout_seconds`, continue through
+the native backend path. This preserves the backend's identity, endpoint, and
+decryption behavior.
+
+See the [Azure Storage backend documentation](/features/units/state-backend/azurerm)
+for configuration keys and known limitations.
+
+### `azure-backend` - How to provide feedback
+Now that the `azure-backend` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
+
+### `azure-backend` - Criteria for stabilization
+To transition the `azure-backend` feature to a stable release, the following were addressed:
+
+- [x] `internal/azurehelper` package wrapping the Azure SDK with a builder pattern matching `awshelper`/`gcphelper`.
+- [x] Bootstrap of storage accounts and blob containers, including versioning and soft delete convergence.
+- [x] Optional RBAC role assignment for `use_azuread_auth` during bootstrap, via `assign_blob_data_role`.
+- [x] Delete operations for state blobs and containers, with confirmation prompts, and state migration within a storage account.
+- [x] Direct state file reads from Azure blobs for `--dependency-fetch-output-from-state`.
+- [x] Documentation covering authentication methods, configuration keys, and troubleshooting.
+- [x] End-to-end live coverage against a real subscription for container bootstrap, blob versioning convergence, backend delete, and direct dependency state reads, behind the `azure` build tag.
+- [x] End-to-end live coverage for resource group and storage account creation, soft-delete retention convergence, and state migration.
+- [x] Community feedback on real-world usage.

@@ -1,0 +1,16 @@
+---
+name: no-dependency-outputs
+description: Skip all dependency output resolution during a run.
+lookup: true
+type: bool
+env:
+  - TG_NO_DEPENDENCY_OUTPUTS
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Skip all dependency output resolution during a run.
+
+When enabled, Terragrunt does not resolve any `dependency` block outputs and will not call `tofu`/`terraform output`. This mirrors the existing `skip_outputs = true` attribute on individual `dependency` blocks, applied globally to the run.
+
+A `dependency` block whose `mock_outputs` are allowed for the current command still returns its mocks. Any other reference to a dependency output gets no real value, so use the flag with commands that do not read dependency outputs, such as `init` and `validate`.

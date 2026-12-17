@@ -7,19 +7,9 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/lang/marks"
 )
-
-const (
-	// Sensitive indicates that this value is marked as sensitive in the context of Terraform.
-	Sensitive = valueMark("Sensitive")
-)
-
-// valueMarks allow creating strictly typed values for use as cty.Value marks.
-type valueMark string
-
-func (m valueMark) GoString() string {
-	return "marks." + string(m)
-}
 
 // ExpressionValue represents an HCL traversal string and a statement about its value while the expression was evaluated.
 type ExpressionValue struct {
@@ -27,6 +17,9 @@ type ExpressionValue struct {
 	Statement string `json:"statement"`
 }
 
+// DescribeExpressionValues returns a statement about the value of each variable that hclDiag's expression
+// references, sorted by traversal. Sensitive values and values known only after apply appear only when the
+// diagnostic says they caused it.
 func DescribeExpressionValues(hclDiag *hcl.Diagnostic) []ExpressionValue {
 	var (
 		expr = hclDiag.Expression
@@ -52,15 +45,17 @@ Traversals:
 			if _, exists := seen[traversalStr]; exists {
 				continue Traversals
 			}
+
 			value := ExpressionValue{
 				Traversal: traversalStr,
 			}
-			switch {
 
-			case val.HasMark(Sensitive):
+			switch {
+			case marks.Has(val, marks.Sensitive):
 				if !includeSensitive {
 					continue Traversals
 				}
+
 				value.Statement = "has a sensitive value"
 			case !val.IsKnown():
 				if ty := val.Type(); ty != cty.DynamicPseudoType {
@@ -73,15 +68,18 @@ Traversals:
 					if !includeUnknown {
 						continue Traversals
 					}
+
 					value.Statement = "will be known only after apply"
 				}
 			default:
 				value.Statement = "is " + valueStr(val)
 			}
+
 			values = append(values, value)
 			seen[traversalStr] = struct{}{}
 		}
 	}
+
 	sort.Slice(values, func(i, j int) bool {
 		return values[i].Traversal < values[j].Traversal
 	})
@@ -117,7 +115,7 @@ func traversalStr(traversal hcl.Traversal) string {
 }
 
 func valueStr(val cty.Value) string {
-	if val.HasMark(Sensitive) {
+	if marks.Has(val, marks.Sensitive) {
 		return "(sensitive value)"
 	}
 

@@ -1,0 +1,469 @@
+---
+title: Git Expressions
+description: Filter units and stacks based on Git diffs using Git expressions
+slug: features/filter/git
+sidebar:
+  order: 6
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import FileTree from '@components/vendored/starlight/FileTree.astro';
+
+Match units and stacks based on changes between Git references. This is useful for targeting infrastructure that has been modified, added, or removed between commits, branches, or tags.
+
+Git-based expressions are written between `[` and `]` characters, and use the `...` operator to indicate the range of changes to compare.
+
+```bash
+# Compare between two references
+terragrunt find --filter '[main...HEAD]'
+
+# Shorthand: compare reference to HEAD
+terragrunt find --filter '[main]'
+
+# Compare between specific commits
+terragrunt find --filter '[abc123...def456]'
+
+# Compare between tags
+terragrunt find --filter '[v1.0.0...v2.0.0]'
+
+# Compare using relative references
+terragrunt find --filter '[HEAD~1...HEAD]'
+
+# Compare between branches
+terragrunt find --filter '[feature-branch...main]'
+```
+
+<FileTree>
+- .
+  - **modified-unit** \<-- Matched by [main...HEAD] (terragrunt.hcl was modified)
+    - terragrunt.hcl (modified)
+  - **new-unit** \<-- Matched by [main...HEAD] (terragrunt.hcl was added)
+    - terragrunt.hcl (added)
+  - **removed-unit** \<-- Matched by [main...HEAD] (terragrunt.hcl was removed)
+    - (directory removed)
+  - unchanged-unit
+    - terragrunt.hcl (unchanged)
+</FileTree>
+
+## How it works
+
+When evaluating a Git-based filter, Terragrunt will first generate a worktree for every reference that needs to be evaluated, and assess the diffs between Git references.
+
+e.g. For a filter like `[main...HEAD]`, Terragrunt will generate a worktree for `main` and one for `HEAD` in temporary directories, and use `git diff` to assess the diffs between the two references.
+
+Then, for any unit that is discovered within those worktrees, Terragrunt will enqueue that unit for a run in the run queue _in the worktree where it was discovered_.
+
+In the example above, the `modified-unit` will be discovered in a "to" temporary directory (e.g. `/tmp/.../terragrunt-worktree-HEAD.../modified-unit`), whereas the `removed-unit` would be discovered in the "from" temporary directory (e.g. `/tmp/.../terragrunt-worktree-main.../removed-unit`).
+
+This is important to recognize, as it's how destroys will be possible despite the unit no longer being present in the current working directory. As a consequence, however, you may find that paths don't behave how you expect, as you will be performing runs in the temporary directories created for the relevant worktrees.
+
+<Aside type="caution" title="Remote State Recommended">
+
+When using Git-based filter expressions (e.g. `[HEAD~1...HEAD]`), it is **strongly recommended** to use remote state configurations. Units discovered using Git-based filter expressions may not properly detect dependency outputs when using local state, which can lead to unexpected outcomes such as mock outputs being used instead of actual dependency outputs.
+
+</Aside>
+
+<Aside type="tip" title="Testing with Local State">
+
+If you need to test with local state while using Git-based filter expressions, you can work around the limitations by placing state files in a separate location using absolute paths in your `remote_state` configuration. This ensures that state files are stored consistently regardless of which worktree directory Terragrunt is operating in.
+
+For example, instead of using a relative path:
+
+```hcl
+remote_state {
+  backend = "local"
+  config = {
+    path = "${get_parent_terragrunt_dir()}/.state/${path_relative_to_include()}/tofu.tfstate"
+  }
+}
+```
+
+Consider using an absolute path to a shared location:
+
+```hcl
+remote_state {
+  backend = "local"
+  config = {
+    path = "/tmp/terragrunt-state/${path_relative_to_include()}/tofu.tfstate"
+  }
+}
+```
+
+Note that this is a workaround for testing purposes only. For production use, remote state backends (such as S3, GCS, or Azure Storage) are strongly recommended.
+
+</Aside>
+
+## Interaction with the run command
+
+When using Git-based expressions and the `run` command, you are required to use one of the `plan` or `apply` commands, and not the `-destroy` flag.
+
+This is because whether a unit will be destroyed is determined by logic relevant to inspecting changes in Git.
+
+When units are added or modified between two Git references, they will be planned or applied. When the units are removed between two Git references, they will be planned for destruction (with `plan -destroy`) or destroyed (with `apply -destroy`).
+
+In the scenario above, running the following:
+
+```bash
+terragrunt run --all --filter '[main...HEAD]' -- plan
+```
+
+Will result in the following:
+
+- `modified-unit` will be planned (`tofu plan`)
+- `new-unit` will be planned (`tofu plan`)
+- `removed-unit` will be planned for destruction (`tofu plan -destroy`)
+- `unchanged-unit` will be ignored
+
+<Aside type="tip" title="Allowing destroys">
+
+When using Git-based filter expressions and the run command, Terragrunt won't destroy units that are removed between the two Git references unless you use the `--filter-allow-destroy` flag.
+
+```bash
+terragrunt run --all --filter '[main...HEAD]' --filter-allow-destroy -- apply
+```
+
+This is a safeguard to prevent unintended destruction of infrastructure.
+
+</Aside>
+
+## Destroying removed components
+
+A component is orphaned when it is removed from the configuration, or a stack stops generating it, while its infrastructure is still deployed. Terragrunt finds orphans in the diff between the two references and runs them with `-destroy` in the worktree for the "from" reference, as described in [How it works](#how-it-works).
+
+### Deleted units
+
+Deleting a unit's `terragrunt.hcl` orphans that unit. e.g. a commit that deletes the `live/cache` unit:
+
+<FileTree>
+
+- live
+  - cache
+    - terragrunt.hcl
+  - vpc
+    - terragrunt.hcl
+
+</FileTree>
+
+```bash
+git rm -r live/cache
+git commit -m "Remove cache"
+```
+
+`terragrunt run --filter '[HEAD^...HEAD]' --filter-allow-destroy -- plan` then runs the equivalent of `terragrunt run -- plan -destroy` in `live/cache` in the temporary worktree generated for `HEAD^`:
+
+<FileTree>
+
+- _HEAD^-worktree_ temporary worktree for `HEAD^`
+  - live
+    - **cache**
+      - **terragrunt.hcl**
+    - vpc
+      - terragrunt.hcl
+
+</FileTree>
+
+### Deleted stacks
+
+Deleting a `terragrunt.stack.hcl` orphans every component the stack generated. e.g. a commit that deletes the `live` stack:
+
+<FileTree>
+
+- live
+  - terragrunt.stack.hcl
+  - .terragrunt-stack
+    - app
+      - terragrunt.hcl
+    - db
+      - terragrunt.hcl
+
+</FileTree>
+
+```bash
+git rm live/terragrunt.stack.hcl
+git commit -m "Remove live stack"
+```
+
+`terragrunt run --filter '[HEAD^...HEAD]' --filter-allow-destroy -- plan` then generates the stack in the temporary worktree generated for `HEAD^` and runs the equivalent of `terragrunt run -- plan -destroy` in every unit it generates:
+
+<FileTree>
+
+- _HEAD^-worktree_ temporary worktree for `HEAD^`
+  - live
+    - terragrunt.stack.hcl
+    - .terragrunt-stack
+      - **app**
+        - **terragrunt.hcl**
+      - **db**
+        - **terragrunt.hcl**
+
+</FileTree>
+
+### Changed stack files
+
+When a stack file changes between references without being added or removed, Terragrunt generates the stack in both references and compares the results. e.g. a stack that generates one [expanded](/reference/hcl/blocks/expansion/) unit per region:
+
+```hcl
+# live/terragrunt.stack.hcl
+
+locals {
+  regions = ["us-east-1", "us-west-2", "eu-west-1"]
+}
+
+unit "app" {
+  expansion {
+    for_each = toset(local.regions)
+  }
+
+  source = "../units/app"
+  path   = "app/${each.key}"
+
+  values = {
+    region = each.key
+  }
+}
+```
+
+<FileTree>
+
+- units
+  - app
+    - terragrunt.hcl
+- live
+  - terragrunt.stack.hcl
+  - .terragrunt-stack
+    - app
+      - us-east-1
+        - terragrunt.hcl
+      - us-west-2
+        - terragrunt.hcl
+      - eu-west-1
+        - terragrunt.hcl
+
+</FileTree>
+
+Removing `"us-west-2"` from `local.regions`:
+
+```hcl
+# live/terragrunt.stack.hcl
+
+locals {
+  regions = ["us-east-1", "eu-west-1"]
+}
+```
+
+The stack in `HEAD^` generates `app/us-west-2` and the stack in `HEAD` does not, so `terragrunt run --filter '[HEAD^...HEAD]' --filter-allow-destroy -- plan` runs the equivalent of `terragrunt run -- plan -destroy` in `app/us-west-2` in the temporary worktree generated for `HEAD^`:
+
+<FileTree>
+
+- _HEAD^-worktree_ temporary worktree for `HEAD^`
+  - units
+    - app
+      - terragrunt.hcl
+  - live
+    - terragrunt.stack.hcl
+    - .terragrunt-stack
+      - app
+        - us-east-1
+          - terragrunt.hcl
+        - **us-west-2**
+          - **terragrunt.hcl**
+        - eu-west-1
+          - terragrunt.hcl
+
+</FileTree>
+
+### Changed files read by a stack
+
+Terragrunt also compares the generated stacks when the stack file itself is unchanged but the diff includes [a file the stack reads](/features/filter/attributes#files-read-by-stacks). e.g. a stack that reads its regions from `regions.hcl`:
+
+<FileTree>
+
+- units
+  - app
+    - terragrunt.hcl
+- live
+  - terragrunt.stack.hcl
+  - regions.hcl
+  - .terragrunt-stack
+    - app
+      - us-east-1
+        - terragrunt.hcl
+      - us-west-2
+        - terragrunt.hcl
+      - eu-west-1
+        - terragrunt.hcl
+
+</FileTree>
+
+```hcl
+# live/terragrunt.stack.hcl
+
+locals {
+  regions = read_terragrunt_config("regions.hcl").locals.regions
+}
+```
+
+Removing `"us-west-2"` from `regions.hcl` orphans `app/us-west-2` in the same way, and `terragrunt run --filter '[HEAD^...HEAD]' --filter-allow-destroy -- plan` runs the equivalent of `terragrunt run -- plan -destroy` in `app/us-west-2` in the temporary worktree generated for `HEAD^`:
+
+<FileTree>
+
+- _HEAD^-worktree_ temporary worktree for `HEAD^`
+  - units
+    - app
+      - terragrunt.hcl
+  - live
+    - terragrunt.stack.hcl
+    - regions.hcl
+    - .terragrunt-stack
+      - app
+        - us-east-1
+          - terragrunt.hcl
+        - **us-west-2**
+          - **terragrunt.hcl**
+        - eu-west-1
+          - terragrunt.hcl
+
+</FileTree>
+
+### Changes outside the diff
+
+If an expansion shrinks because of something outside the diff, Terragrunt cannot find the orphan. e.g. a stack that reads its regions from an environment variable:
+
+<FileTree>
+
+- units
+  - app
+    - terragrunt.hcl
+- live
+  - terragrunt.stack.hcl
+  - .terragrunt-stack
+    - app
+      - us-east-1
+        - terragrunt.hcl
+      - us-west-2
+        - terragrunt.hcl
+      - eu-west-1
+        - terragrunt.hcl
+
+</FileTree>
+
+```hcl
+# live/terragrunt.stack.hcl
+
+locals {
+  regions = split(",", get_env("REGIONS"))
+}
+```
+
+Changing `REGIONS` from `us-east-1,us-west-2,eu-west-1` to `us-east-1,eu-west-1` changes no file in the repository, so `[HEAD^...HEAD]` does not select `app/us-west-2` and its infrastructure stays deployed. The same happens with a values file outside the repository. Destroy those components yourself.
+
+## Narrowing Git expressions
+
+Consider a branch that removes `"us-west-2"` and `"eu-west-1"` from `local.regions` in the `live` stack, and deletes the `staging/cache` unit. `[main...HEAD]` alone selects the three orphans in bold:
+
+<FileTree>
+
+- units
+  - app
+    - terragrunt.hcl
+- live
+  - terragrunt.stack.hcl
+  - .terragrunt-stack
+    - app
+      - us-east-1
+        - terragrunt.hcl
+      - **us-west-2**
+        - **terragrunt.hcl**
+      - **eu-west-1**
+        - **terragrunt.hcl**
+- staging
+  - **cache**
+    - **terragrunt.hcl**
+
+</FileTree>
+
+To limit the search to part of the repository, intersect the Git expression with another expression using `|` in the same `--filter`. The intersection applies to every component the Git expression selects, including orphans, which you can select by their generated path:
+
+```bash
+terragrunt run --all --filter '[main...HEAD] | ./live/**' --filter-allow-destroy -- apply
+terragrunt run --all --filter '[main...HEAD] | ./live/.terragrunt-stack/app/us-west-2' --filter-allow-destroy -- apply
+```
+
+The first command destroys `app/us-west-2` and `app/eu-west-1`, and skips `staging/cache`. The second destroys only `app/us-west-2`.
+
+<Aside type="caution" title="Paths are relative to the worktree root">
+
+Path expressions combined with a Git expression resolve against the root of each worktree, not against the directory you run Terragrunt from. `./live/**` means the same thing whether you run Terragrunt from the repository root or from `live/prod`.
+
+A path relative to your current directory could point at a directory that doesn't exist in one of the references. e.g. a branch that adds the `live/prod` stack and deletes the `live/staging/cache` unit, run from `live/prod`:
+
+<FileTree>
+
+- live
+  - prod you run Terragrunt here
+    - terragrunt.stack.hcl
+  - staging
+    - vpc
+      - terragrunt.hcl
+
+</FileTree>
+
+The worktree for `main` has no `live/prod` directory to resolve a relative path against, but it still holds the orphan in `live/staging/cache`:
+
+<FileTree>
+
+- _main-worktree_ temporary worktree for `main`
+  - live
+    - staging
+      - **cache**
+        - **terragrunt.hcl**
+      - vpc
+        - terragrunt.hcl
+
+</FileTree>
+
+Resolving from the worktree root keeps every path valid in both references, so `--filter '[main...HEAD] | ./live/staging/**'` selects `live/staging/cache` from any directory.
+
+An inline `(dir)` [boundary](/features/filter/graph) on a Git expression resolves the same way. `--filter '(./live/staging)...[main...HEAD]'` limits discovery to `live/staging` from any directory, even when that directory exists in only one of the references. A boundary that is not a directory in either reference is an error.
+
+</Aside>
+
+Filters in a [`.terragrunt-filters` file](/features/filter/filters-file) also apply in the worktree for each reference. e.g. a repository that keeps unit templates in `catalog`:
+
+<FileTree>
+
+- catalog
+  - units
+    - app
+      - terragrunt.hcl
+- live
+  - terragrunt.stack.hcl
+
+</FileTree>
+
+```text
+# .terragrunt-filters
+
+!./catalog/**
+```
+
+`terragrunt run --filter '[main...HEAD]' --filter-allow-destroy -- plan` skips everything under `catalog`, in both worktrees, even when the diff changes or deletes a unit there.
+
+<Aside type="tip" title="Excluding a catalog">
+  A catalog unit is a template for stacks to generate from, not something to run directly. It often reads `values`, which only exist in a generated unit, so Terragrunt cannot parse it on its own. Without the exclusion, a Git expression selects any catalog unit the diff touches, and the run fails on it. Committing `!./catalog/**` to `.terragrunt-filters` keeps every run away from the catalog, including runs with Git expressions.
+</Aside>
+
+## The `--filter-affected` flag
+
+For the common use case of comparing the default branch (typically `main`) with `HEAD`, you can use the `--filter-affected` flag as a convenient shorthand:
+
+```bash
+# Find components affected by changes between main and HEAD
+terragrunt find --filter-affected
+
+# Equivalent to:
+terragrunt find --filter '[main...HEAD]'
+```
+
+The `--filter-affected` flag automatically detects your repository's default branch and compares it with `HEAD`.
+

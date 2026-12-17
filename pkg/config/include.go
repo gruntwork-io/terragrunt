@@ -1,0 +1,954 @@
+package config
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/gruntwork-io/terragrunt/internal/codegen"
+	"github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
+	"github.com/gruntwork-io/terragrunt/pkg/log"
+
+	"dario.cat/mergo"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclwrite"
+
+	"maps"
+
+	"errors"
+
+	"github.com/gruntwork-io/terragrunt/internal/util"
+)
+
+const bareIncludeKey = ""
+
+var fieldsCopyLocks = util.NewKeyLocks()
+
+// MergeIncludedDependencies is a partial merge of the included config to handle dependencies. This only merges the
+// dependency block configurations between the included config and the child config. This allows us to merge the two
+// dependencies prior to retrieving the outputs, allowing you to have partial configuration that is overridden by a
+// child. The blocks of each included config come from included.
+func MergeIncludedDependencies(
+	ctx context.Context,
+	l log.Logger,
+	pctx *ParsingContext,
+	childDependencies Dependencies,
+	included IncludedDependencies,
+) (Dependencies, error) {
+	if pctx.includes == nil {
+		return nil, errors.New(
+			"you reached an impossible condition. This is most likely a bug in terragrunt. Please open an issue at github.com/gruntwork-io/terragrunt with this error message. Code: HANDLE_INCLUDE_DEPENDENCY_NIL_INCLUDE_CONFIG",
+		)
+	}
+	// We merge in the include blocks in reverse order here. The expectation is that the bottom most elements override
+	// those in earlier includes, so we need to merge bottom up instead of top down to ensure this.
+	includeList := pctx.includes.List
+	baseDependencyBlock := childDependencies
+
+	for _, includeConfig := range slices.Backward(includeList) {
+		mergeStrategy, err := includeConfig.GetMergeStrategy()
+		if err != nil {
+			return nil, err
+		}
+
+		includePath := util.RelPathForLog(pctx.RootWorkingDir, includeConfig.Path, pctx.LogShowAbsPaths)
+
+		switch mergeStrategy {
+		case NoMerge:
+			l.Debugf("Included config %s has strategy no merge: not merging config in for dependency.", includePath)
+
+			continue
+		case ShallowMerge:
+			l.Debugf(
+				"Included config %s has strategy shallow merge: merging config in (shallow) for dependency.",
+				includePath,
+			)
+		case DeepMerge:
+			l.Debugf(
+				"Included config %s has strategy deep merge: merging config in (deep) for dependency.",
+				includePath,
+			)
+		case DeepMergeMapOnly:
+			return nil, IncludeMergeStrategyNotSupportedError(mergeStrategy)
+		default:
+			return nil, fmt.Errorf(
+				"you reached an impossible condition. This is most likely a bug in terragrunt. "+
+					"Please open an issue at github.com/gruntwork-io/terragrunt with this error message. "+
+					"Code: UNKNOWN_MERGE_STRATEGY_%s_DEPENDENCY",
+				mergeStrategy,
+			)
+		}
+
+		includedDependencies, err := included(ctx, l, &includeConfig)
+		if err != nil {
+			return nil, err
+		}
+
+		if mergeStrategy == ShallowMerge {
+			baseDependencyBlock = mergeDependencyBlocks(includedDependencies, baseDependencyBlock)
+
+			continue
+		}
+
+		mergedDependencyBlock, err := deepMergeDependencyBlocks(
+			includedDependencies,
+			baseDependencyBlock,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		baseDependencyBlock = mergedDependencyBlock
+	}
+
+	return baseDependencyBlock, nil
+}
+
+// Merge performs a shallow merge of the given sourceConfig into the targetConfig. sourceConfig will override common
+// attributes defined in the targetConfig. Note that this will modify the targetConfig.
+// NOTE: the following attributes are deliberately omitted from the merge operation, as they are handled differently in
+// the parser:
+//   - locals [These blocks are not merged by design]
+//
+// NOTE: dependencies block is a special case and is merged deeply. This is necessary to ensure the configstack system
+// works correctly, as it uses the `Dependencies` list to track the dependencies of modules for graph building purposes.
+// This list includes the dependencies added from dependency blocks, which is handled in a different stage.
+func (cfg *TerragruntConfig) Merge(l log.Logger, sourceConfig *TerragruntConfig) error {
+	// Merge simple attributes first
+	if sourceConfig.DownloadDir != "" {
+		cfg.DownloadDir = sourceConfig.DownloadDir
+	}
+
+	if sourceConfig.IamRole != "" {
+		cfg.IamRole = sourceConfig.IamRole
+	}
+
+	if sourceConfig.IamAssumeRoleDuration != nil {
+		cfg.IamAssumeRoleDuration = sourceConfig.IamAssumeRoleDuration
+	}
+
+	if sourceConfig.IamAssumeRoleSessionName != "" {
+		cfg.IamAssumeRoleSessionName = sourceConfig.IamAssumeRoleSessionName
+	}
+
+	if sourceConfig.IamWebIdentityToken != "" {
+		cfg.IamWebIdentityToken = sourceConfig.IamWebIdentityToken
+	}
+
+	if sourceConfig.TerraformVersionConstraint != "" {
+		cfg.TerraformVersionConstraint = sourceConfig.TerraformVersionConstraint
+	}
+
+	if sourceConfig.TerraformBinary != "" {
+		cfg.TerraformBinary = sourceConfig.TerraformBinary
+	}
+
+	if sourceConfig.PreventDestroy != nil {
+		cfg.PreventDestroy = sourceConfig.PreventDestroy
+	}
+
+	if sourceConfig.TerragruntVersionConstraint != "" {
+		cfg.TerragruntVersionConstraint = sourceConfig.TerragruntVersionConstraint
+	}
+
+	if sourceConfig.Engine != nil {
+		cfg.Engine = sourceConfig.Engine.Clone()
+	}
+
+	if sourceConfig.Exclude != nil {
+		cfg.Exclude = sourceConfig.Exclude.Clone()
+	}
+
+	if sourceConfig.Errors != nil {
+		cfg.Errors = sourceConfig.Errors.Clone()
+	}
+
+	if sourceConfig.Outputs != nil {
+		cfg.Outputs = sourceConfig.Outputs.Clone()
+	}
+
+	if sourceConfig.RemoteState != nil {
+		cfg.RemoteState = sourceConfig.RemoteState
+	}
+
+	if sourceConfig.Terraform != nil {
+		if cfg.Terraform == nil {
+			cfg.Terraform = sourceConfig.Terraform
+		} else {
+			MergeTerraformAttributes(cfg.Terraform, sourceConfig.Terraform)
+
+			mergeExtraArgs(l, sourceConfig.Terraform.ExtraArgs, &cfg.Terraform.ExtraArgs)
+
+			mergeHooks(l, sourceConfig.Terraform.BeforeHooks, &cfg.Terraform.BeforeHooks)
+			mergeHooks(l, sourceConfig.Terraform.AfterHooks, &cfg.Terraform.AfterHooks)
+			mergeErrorHooks(l, sourceConfig.Terraform.ErrorHooks, &cfg.Terraform.ErrorHooks)
+		}
+	}
+
+	// Dependency blocks are shallow merged by name
+	cfg.TerragruntDependencies = mergeDependencyBlocks(
+		cfg.TerragruntDependencies,
+		sourceConfig.TerragruntDependencies,
+	)
+
+	cfg.Dependencies = mergeModuleDependencies(cfg.Dependencies, sourceConfig.Dependencies)
+
+	cfg.FeatureFlags = mergeFeatureFlags(cfg.FeatureFlags, sourceConfig.FeatureFlags)
+
+	// Merge the generate configs. This is a shallow merge. Meaning, if the child has the same name generate block, then the
+	// child's generate block will override the parent's block.
+
+	err := validateGenerateConfigs(&sourceConfig.GenerateConfigs, &cfg.GenerateConfigs)
+	if err != nil {
+		return err
+	}
+
+	maps.Copy(cfg.GenerateConfigs, sourceConfig.GenerateConfigs)
+
+	if sourceConfig.Inputs != nil {
+		cfg.Inputs = mergeInputs(sourceConfig.Inputs, cfg.Inputs)
+	}
+
+	cfg.mergeVariables(sourceConfig.Inputs, sourceConfig.Variables)
+	cfg.InputSources = mergeInputSources(cfg.InputSources, sourceConfig.InputSources)
+
+	CopyFieldsMetadata(sourceConfig, cfg)
+
+	return nil
+}
+
+// DeepMerge performs a deep merge of the given sourceConfig into the targetConfig. Deep merge is defined as follows:
+//   - For simple types, the source overrides the target.
+//   - For lists, the two attribute lists are combined together in concatenation.
+//   - For maps, the two maps are combined together recursively. That is, if the map keys overlap, then a deep merge is
+//     performed on the map value.
+//   - Note that some structs are not deep mergeable due to an implementation detail. This will change in the future. The
+//     following structs have this limitation:
+//   - remote_state
+//   - generate
+//   - Note that the following attributes are deliberately omitted from the merge operation, as they are handled
+//     differently in the parser:
+//   - dependency blocks (TerragruntDependencies) [These blocks need to retrieve outputs, so we need to merge during
+//     the parsing step, not after the full config is decoded]
+//   - locals [These blocks are not merged by design]
+func (cfg *TerragruntConfig) DeepMerge(l log.Logger, sourceConfig *TerragruntConfig) error {
+	// Merge simple attributes first
+	if sourceConfig.DownloadDir != "" {
+		cfg.DownloadDir = sourceConfig.DownloadDir
+	}
+
+	if sourceConfig.IamRole != "" {
+		cfg.IamRole = sourceConfig.IamRole
+	}
+
+	if sourceConfig.IamAssumeRoleDuration != nil {
+		cfg.IamAssumeRoleDuration = sourceConfig.IamAssumeRoleDuration
+	}
+
+	if sourceConfig.IamAssumeRoleSessionName != "" {
+		cfg.IamAssumeRoleSessionName = sourceConfig.IamAssumeRoleSessionName
+	}
+
+	if sourceConfig.IamWebIdentityToken != "" {
+		cfg.IamWebIdentityToken = sourceConfig.IamWebIdentityToken
+	}
+
+	if sourceConfig.TerraformVersionConstraint != "" {
+		cfg.TerraformVersionConstraint = sourceConfig.TerraformVersionConstraint
+	}
+
+	if sourceConfig.TerraformBinary != "" {
+		cfg.TerraformBinary = sourceConfig.TerraformBinary
+	}
+
+	if sourceConfig.PreventDestroy != nil {
+		cfg.PreventDestroy = sourceConfig.PreventDestroy
+	}
+
+	if sourceConfig.TerragruntVersionConstraint != "" {
+		cfg.TerragruntVersionConstraint = sourceConfig.TerragruntVersionConstraint
+	}
+
+	if sourceConfig.Engine != nil {
+		if cfg.Engine == nil {
+			cfg.Engine = &EngineConfig{}
+		}
+
+		cfg.Engine.Merge(sourceConfig.Engine)
+	}
+
+	if sourceConfig.Exclude != nil {
+		if cfg.Exclude == nil {
+			cfg.Exclude = &ExcludeConfig{}
+		}
+
+		cfg.Exclude.Merge(sourceConfig.Exclude)
+	}
+
+	if sourceConfig.Errors != nil {
+		if cfg.Errors == nil {
+			cfg.Errors = &ErrorsConfig{}
+		}
+
+		cfg.Errors.Merge(sourceConfig.Errors)
+	}
+
+	if sourceConfig.Outputs != nil {
+		if cfg.Outputs == nil {
+			cfg.Outputs = &OutputsConfig{}
+		}
+
+		cfg.Outputs.Merge(sourceConfig.Outputs)
+	}
+
+	cfg.Dependencies = mergeModuleDependencies(cfg.Dependencies, sourceConfig.Dependencies)
+
+	// Dependency blocks are deep merged by name
+	mergedDeps, err := deepMergeDependencyBlocks(
+		cfg.TerragruntDependencies,
+		sourceConfig.TerragruntDependencies,
+	)
+	if err != nil {
+		return err
+	}
+
+	cfg.TerragruntDependencies = mergedDeps
+
+	mergedFlags, err := deepMergeFeatureBlocks(cfg.FeatureFlags, sourceConfig.FeatureFlags)
+	if err != nil {
+		return err
+	}
+
+	cfg.FeatureFlags = mergedFlags
+
+	// Handle complex structs by recursively merging the structs together
+	if sourceConfig.Terraform != nil {
+		if cfg.Terraform == nil {
+			cfg.Terraform = sourceConfig.Terraform
+		} else {
+			MergeTerraformAttributes(cfg.Terraform, sourceConfig.Terraform)
+
+			if sourceConfig.Terraform.IncludeInCopy != nil {
+				srcList := *sourceConfig.Terraform.IncludeInCopy
+
+				if cfg.Terraform.IncludeInCopy != nil {
+					targetList := *cfg.Terraform.IncludeInCopy
+					combinedList := slices.Concat(srcList, targetList)
+					cfg.Terraform.IncludeInCopy = &combinedList
+				} else {
+					cfg.Terraform.IncludeInCopy = &srcList
+				}
+			}
+
+			if sourceConfig.Terraform.ExcludeFromCopy != nil {
+				srcList := *sourceConfig.Terraform.ExcludeFromCopy
+
+				if cfg.Terraform.ExcludeFromCopy != nil {
+					targetList := *cfg.Terraform.ExcludeFromCopy
+					combinedList := slices.Concat(srcList, targetList)
+					cfg.Terraform.ExcludeFromCopy = &combinedList
+				} else {
+					cfg.Terraform.ExcludeFromCopy = &srcList
+				}
+			}
+
+			mergeExtraArgs(l, sourceConfig.Terraform.ExtraArgs, &cfg.Terraform.ExtraArgs)
+
+			mergeHooks(l, sourceConfig.Terraform.BeforeHooks, &cfg.Terraform.BeforeHooks)
+			mergeHooks(l, sourceConfig.Terraform.AfterHooks, &cfg.Terraform.AfterHooks)
+			mergeErrorHooks(l, sourceConfig.Terraform.ErrorHooks, &cfg.Terraform.ErrorHooks)
+		}
+	}
+
+	inputs, variables, err := cfg.deepMergedDefinitions(sourceConfig)
+	if err != nil {
+		return err
+	}
+
+	if sourceConfig.Inputs != nil {
+		cfg.Inputs = mergeInputs(inputs, cfg.Inputs)
+	}
+
+	cfg.mergeVariables(inputs, variables)
+	cfg.InputSources = mergeInputSources(cfg.InputSources, sourceConfig.InputSources)
+
+	// MAINTAINER'S NOTE: The following structs cannot be deep merged due to an implementation detail (they do not
+	// support nil attributes, so we can't determine if an attribute was intentionally set, or was defaulted from
+	// unspecified - this is especially problematic for bool attributes).
+	if sourceConfig.RemoteState != nil {
+		cfg.RemoteState = sourceConfig.RemoteState
+	}
+
+	maps.Copy(cfg.GenerateConfigs, sourceConfig.GenerateConfigs)
+
+	CopyFieldsMetadata(sourceConfig, cfg)
+
+	return nil
+}
+
+// mergeModuleDependencies appends the paths of source that target lacks to target and returns it. The result never
+// shares a slice with source.
+func mergeModuleDependencies(target, source *ModuleDependencies) *ModuleDependencies {
+	if source == nil {
+		return target
+	}
+
+	if target == nil {
+		return &ModuleDependencies{Paths: slices.Clone(source.Paths)}
+	}
+
+	target.Merge(source)
+
+	return target
+}
+
+// merge feature flags by name.
+func mergeFeatureFlags(targetFlags []*FeatureFlag, sourceFlags []*FeatureFlag) []*FeatureFlag {
+	if sourceFlags == nil && targetFlags == nil {
+		return nil
+	}
+
+	keys := make([]string, 0, len(targetFlags))
+
+	flagBlocks := make(map[string]*FeatureFlag)
+	for _, flags := range targetFlags {
+		flagBlocks[flags.Name] = flags
+		keys = append(keys, flags.Name)
+	}
+
+	for _, dep := range sourceFlags {
+		_, hasSameKey := flagBlocks[dep.Name]
+		if !hasSameKey {
+			keys = append(keys, dep.Name)
+		}
+
+		flagBlocks[dep.Name] = dep
+	}
+
+	combinedFlags := make([]*FeatureFlag, 0, len(keys))
+
+	for _, key := range keys {
+		combinedFlags = append(combinedFlags, flagBlocks[key])
+	}
+
+	return combinedFlags
+}
+
+// Merge dependency blocks shallowly. If the source list has the same name as the target, it will override the
+// dependency block in the target. Otherwise, the blocks are appended.
+func mergeDependencyBlocks(
+	targetDependencies []Dependency,
+	sourceDependencies []Dependency,
+) []Dependency {
+	// We track the keys so that the dependencies are added in order, with those in target prepending those in
+	// source. This is not strictly necessary, but it makes testing easier by making the output list more
+	// predictable.
+	keys := make([]string, 0, len(targetDependencies)+len(sourceDependencies))
+
+	dependencyBlocks := make(map[string]Dependency)
+	for _, dep := range targetDependencies {
+		dependencyBlocks[dep.Address()] = dep
+		keys = append(keys, dep.Address())
+	}
+
+	for _, dep := range sourceDependencies {
+		_, hasSameKey := dependencyBlocks[dep.Address()]
+		if !hasSameKey {
+			keys = append(keys, dep.Address())
+		}
+		// Regardless of what is in dependencyBlocks, we will always override the key with source
+		dependencyBlocks[dep.Address()] = dep
+	}
+	// Now convert the map to list and set target
+	combinedDeps := make([]Dependency, 0, len(keys))
+	for _, key := range keys {
+		combinedDeps = append(combinedDeps, dependencyBlocks[key])
+	}
+
+	return combinedDeps
+}
+
+// Merge dependency blocks deeply. This works almost the same as mergeDependencyBlocks, except it will recursively merge
+// attributes of the dependency struct if they share the same name.
+func deepMergeDependencyBlocks(
+	targetDependencies []Dependency,
+	sourceDependencies []Dependency,
+) ([]Dependency, error) {
+	// We track the keys so that the dependencies are added in order, with those in target prepending those in
+	// source. This is not strictly necessary, but it makes testing easier by making the output list more
+	// predictable.
+	keys := make([]string, 0, len(targetDependencies)+len(sourceDependencies))
+
+	dependencyBlocks := make(map[string]Dependency)
+	for _, dep := range targetDependencies {
+		dependencyBlocks[dep.Address()] = dep
+		keys = append(keys, dep.Address())
+	}
+
+	for _, dep := range sourceDependencies {
+		sameKeyDep, hasSameKey := dependencyBlocks[dep.Address()]
+		if hasSameKey {
+			sameKeyDepPtr := &sameKeyDep
+			if err := sameKeyDepPtr.DeepMerge(&dep); err != nil {
+				return nil, err
+			}
+
+			dependencyBlocks[dep.Address()] = *sameKeyDepPtr
+		} else {
+			dependencyBlocks[dep.Address()] = dep
+			keys = append(keys, dep.Address())
+		}
+	}
+
+	// Now convert the map to list and set target
+	combinedDeps := make([]Dependency, 0, len(keys))
+	for _, key := range keys {
+		combinedDeps = append(combinedDeps, dependencyBlocks[key])
+	}
+
+	return combinedDeps, nil
+}
+
+// Merge the extra arguments.
+//
+// If a child's extra_arguments has the same name a parent's extra_arguments,
+// then the child's extra_arguments will be selected (and the parent's ignored)
+// If a child's extra_arguments has a different name from all of the parent's extra_arguments,
+// then the child's extra_arguments will be added to the end  of the parents.
+// Therefore, terragrunt will put the child extra_arguments after the parent's
+// extra_arguments on the terraform cli.
+// Therefore, if .tfvar files from both the parent and child contain a variable
+// with the same name, the value from the child will win.
+func mergeExtraArgs(
+	l log.Logger,
+	childExtraArgs []TerraformExtraArguments,
+	parentExtraArgs *[]TerraformExtraArguments,
+) {
+	result := *parentExtraArgs
+	for _, child := range childExtraArgs {
+		parentExtraArgsWithSameName := getIndexOfExtraArgsWithName(result, child.Name)
+		if parentExtraArgsWithSameName != -1 {
+			// If the parent contains an extra_arguments with the same name as the child,
+			// then override the parent's extra_arguments with the child's.
+			l.Debugf("extra_arguments '%v' from child overriding parent", child.Name)
+			result[parentExtraArgsWithSameName] = child
+		} else {
+			// If the parent does not contain an extra_arguments with the same name as the child
+			// then add the child to the end.
+			// This ensures the child extra_arguments are added to the command line after the parent extra_arguments.
+			result = append(result, child)
+		}
+	}
+
+	*parentExtraArgs = result
+}
+
+// MergeTerraformAttributes copies the scalar terraform block attributes that are set on sourceConfig onto cfg.
+// Attributes that sourceConfig leaves unset keep their value in cfg.
+func MergeTerraformAttributes(cfg, sourceConfig *TerraformConfig) {
+	if sourceConfig.Source != nil {
+		cfg.Source = sourceConfig.Source
+	}
+
+	if sourceConfig.Version != nil {
+		cfg.Version = sourceConfig.Version
+	}
+
+	if sourceConfig.CopyTerraformLockFile != nil {
+		cfg.CopyTerraformLockFile = sourceConfig.CopyTerraformLockFile
+	}
+
+	if sourceConfig.NoDotTerragruntCache != nil {
+		cfg.NoDotTerragruntCache = sourceConfig.NoDotTerragruntCache
+	}
+}
+
+func mergeInputs(childInputs map[string]any, parentInputs map[string]any) map[string]any {
+	out := map[string]any{}
+
+	maps.Copy(out, parentInputs)
+
+	maps.Copy(out, childInputs)
+
+	return out
+}
+
+func deepMergeInputs(
+	childInputs map[string]any,
+	parentInputs map[string]any,
+) (map[string]any, error) {
+	out := dropEntriesReplacedByLists(parentInputs, childInputs)
+
+	err := mergo.Merge(&out, childInputs, mergo.WithAppendSlice, mergo.WithOverride)
+
+	return out, err
+}
+
+// dropEntriesReplacedByLists returns a copy of target without each entry that source sets to a list where target holds
+// a value that is not a list. It applies the same rule inside every key where both hold a map, and copies those maps.
+//
+// [mergo.WithAppendSlice] fails on such an entry with "cannot append two slices with different type". Once the entry
+// is gone, mergo copies the list from source, so the later value wins as it does for any other change of type.
+func dropEntriesReplacedByLists(target, source map[string]any) map[string]any {
+	out := make(map[string]any, len(target))
+	maps.Copy(out, target)
+
+	for key, sourceValue := range source {
+		targetValue, found := out[key]
+		if !found {
+			continue
+		}
+
+		sourceMap, sourceIsMap := sourceValue.(map[string]any)
+		targetMap, targetIsMap := targetValue.(map[string]any)
+
+		if sourceIsMap && targetIsMap {
+			out[key] = dropEntriesReplacedByLists(targetMap, sourceMap)
+
+			continue
+		}
+
+		if isList(sourceValue) && !isList(targetValue) {
+			delete(out, key)
+		}
+	}
+
+	return out
+}
+
+func isList(value any) bool {
+	return reflect.ValueOf(value).Kind() == reflect.Slice
+}
+
+// Merge the hooks (before_hook and after_hook).
+//
+// If a child's hook (before_hook or after_hook) has the same name a parent's hook,
+// then the child's hook will be selected (and the parent's ignored)
+// If a child's hook has a different name from all of the parent's hooks,
+// then the child's hook will be added to the end of the parent's.
+// Therefore, the child with the same name overrides the parent
+func mergeHooks(l log.Logger, childHooks []Hook, parentHooks *[]Hook) {
+	result := *parentHooks
+	for _, child := range childHooks {
+		parentHookWithSameName := getIndexOfHookWithName(result, child.Name)
+		if parentHookWithSameName != -1 {
+			// If the parent contains a hook with the same name as the child,
+			// then override the parent's hook with the child's.
+			l.Debugf("hook '%v' from child overriding parent", child.Name)
+			result[parentHookWithSameName] = child
+		} else {
+			// If the parent does not contain a hook with the same name as the child
+			// then add the child to the end.
+			result = append(result, child)
+		}
+	}
+
+	*parentHooks = result
+}
+
+// Merge the error hooks (error_hook).
+// Does the same thing as mergeHooks but for error hooks
+// TODO: Figure out more DRY way to do this
+func mergeErrorHooks(l log.Logger, childHooks []ErrorHook, parentHooks *[]ErrorHook) {
+	result := *parentHooks
+	for _, child := range childHooks {
+		parentHookWithSameName := getIndexOfErrorHookWithName(result, child.Name)
+		if parentHookWithSameName != -1 {
+			// If the parent contains a hook with the same name as the child,
+			// then override the parent's hook with the child's.
+			l.Debugf("hook '%v' from child overriding parent", child.Name)
+			result[parentHookWithSameName] = child
+		} else {
+			// If the parent does not contain a hook with the same name as the child
+			// then add the child to the end.
+			result = append(result, child)
+		}
+	}
+
+	*parentHooks = result
+}
+
+// getTrackInclude converts the terragrunt include blocks into TrackInclude structs that differentiate between an
+// included config in the current parsing ctx, and an included config that was passed through from a previous
+// parsing ctx.
+//
+// Each include's Path is normalized to an absolute path here, resolved against the directory of the current config
+// file. Downstream consumers can rely on IncludeConfig.Path being absolute and need not redo this resolution.
+func getTrackInclude(
+	ctx *ParsingContext,
+	terragruntIncludeList IncludeConfigs,
+	includeFromChild *IncludeConfig,
+) (*TrackInclude, error) {
+	configDir := filepath.Dir(ctx.TerragruntConfigPath)
+
+	normalizedList := make(IncludeConfigs, len(terragruntIncludeList))
+	includedPaths := make([]string, 0, len(terragruntIncludeList))
+	terragruntIncludeMap := make(map[string]IncludeConfig, len(terragruntIncludeList))
+
+	for i, tgInc := range terragruntIncludeList {
+		if tgInc.Path != "" && !filepath.IsAbs(tgInc.Path) {
+			tgInc.Path = filepath.Clean(filepath.Join(configDir, tgInc.Path))
+		}
+
+		normalizedList[i] = tgInc
+		includedPaths = append(includedPaths, tgInc.Path)
+		terragruntIncludeMap[tgInc.Name] = tgInc
+	}
+
+	hasInclude := len(normalizedList) > 0
+
+	trackInc := TrackInclude{
+		CurrentList: normalizedList,
+		CurrentMap:  terragruntIncludeMap,
+	}
+
+	switch {
+	case hasInclude && includeFromChild != nil:
+		// tgInc appears in a parent that is already included, which means a nested include block. This is not
+		// something we currently support.
+		err := TooManyLevelsOfInheritanceError{
+			ConfigPath:             ctx.TerragruntConfigPath,
+			FirstLevelIncludePath:  includeFromChild.Path,
+			SecondLevelIncludePath: strings.Join(includedPaths, ","),
+		}
+
+		return &TrackInclude{}, err
+	case hasInclude && includeFromChild == nil:
+		// Current parsing ctx where there is no included config already loaded.
+	case !hasInclude:
+		trackInc.Original = includeFromChild
+	}
+
+	return &trackInc, nil
+}
+
+// updateBareIncludeBlock searches the parsed terragrunt contents for a bare include block (include without a label),
+// and convert it to one with empty string as the label. This is necessary because the hcl parser is strictly enforces
+// label counts when parsing out labels with a go struct.
+//
+// Returns the updated contents, a boolean indicated whether anything changed, and an error (if any).
+func updateBareIncludeBlock(file *hclparse.File) error {
+	// To save us from doing a lot of extra work, first going to check to see if the file has a naked include, first.
+	// If it doesn't, we aren't going to bother fully parsing the file.
+	if !detectBareIncludeUsage(file) {
+		return nil
+	}
+
+	var (
+		codeWasUpdated bool
+		content        []byte
+		err            error
+	)
+
+	switch filepath.Ext(file.ConfigPath) {
+	case ".json":
+		content, codeWasUpdated, err = updateBareIncludeBlockJSON(file.Bytes)
+		if err != nil {
+			return err
+		}
+	default:
+		hclFile, diags := hclwrite.ParseConfig(file.Bytes, file.ConfigPath, hcl.InitialPos)
+		if diags.HasErrors() {
+			return diags
+		}
+
+		for _, block := range hclFile.Body().Blocks() {
+			if block.Type() == MetadataInclude && len(block.Labels()) == 0 {
+				if codeWasUpdated {
+					return MultipleBareIncludeBlocksErr{}
+				}
+
+				block.SetLabels([]string{bareIncludeKey})
+
+				codeWasUpdated = true
+			}
+		}
+
+		content = hclFile.Bytes()
+	}
+
+	if !codeWasUpdated {
+		return nil
+	}
+
+	return file.Update(content)
+}
+
+// updateBareIncludeBlockJSON implements the logic for updateBareIncludeBlock when the terragrunt.hcl configuration is
+// encoded in json. The json version of this function is fairly complex due to the flexibility in how the blocks are
+// encoded. That is, all of the following are valid encodings of a terragrunt.hcl.json file that has a bare include
+// block:
+//
+// Case 1: a single include block as top level:
+//
+//	{
+//	  "include": {
+//	    "path": "foo"
+//	  }
+//	}
+//
+// Case 2: a single include block in list:
+//
+//	{
+//	  "include": [
+//	    {"path": "foo"}
+//	  ]
+//	}
+//
+// Case 3: mixed bare and labeled include block as list:
+//
+//	{
+//	  "include": [
+//	    {"path": "foo"},
+//	    {
+//	      "labeled": {"path": "bar"}
+//	    }
+//	  ]
+//	}
+//
+// For simplicity of implementation, we focus on handling Case 1 and 2, and ignore Case 3. If we see Case 3, we will
+// error out. Instead, the user should handle this case explicitly using the object encoding instead of list encoding:
+//
+//	{
+//	  "include": {
+//	    "": {"path": "foo"},
+//	    "labeled": {"path": "bar"}
+//	  }
+//	}
+//
+// If the multiple include blocks are encoded in this way in the json configuration, nothing needs to be done by this
+// function.
+func updateBareIncludeBlockJSON(fileBytes []byte) ([]byte, bool, error) {
+	var parsed map[string]any
+	if err := json.Unmarshal(fileBytes, &parsed); err != nil {
+		return nil, false, err
+	}
+
+	includeBlock, hasKey := parsed[MetadataInclude]
+	if !hasKey {
+		// No include block, so don't do anything
+		return fileBytes, false, nil
+	}
+
+	switch typed := includeBlock.(type) {
+	case []any:
+		if len(typed) == 0 {
+			// No include block, so don't do anything
+			return nil, false, nil
+		} else if len(typed) > 1 {
+			// Could be multiple bare includes, or Case 3. We simplify the handling of this case by erroring out,
+			// ignoring the possibility of Case 3, which, while valid HCL encoding, is too complex to detect and handle
+			// here. Instead we will recommend users use the object encoding.
+			return nil, false, MultipleBareIncludeBlocksErr{}
+		}
+
+		// Make sure this is Case 2, and not Case 3 with a single labeled block. If Case 2, update to inject the labeled
+		// version. Otherwise, return without modifying.
+		singleBlock := typed[0]
+		if jsonIsIncludeBlock(singleBlock) {
+			return updateSingleBareIncludeInParsedJSON(parsed, singleBlock)
+		}
+
+		return nil, false, nil
+	case map[string]any:
+		if len(typed) == 0 {
+			// No include block, so don't do anything
+			return nil, false, nil
+		}
+
+		// We will only update the include block if we detect the object to represent an include block. Otherwise, the
+		// blocks are labeled so we can pass forward to the tg parser step.
+		if jsonIsIncludeBlock(typed) {
+			return updateSingleBareIncludeInParsedJSON(parsed, typed)
+		}
+
+		return nil, false, nil
+	}
+
+	return nil, false, IncludeIsNotABlockErr{parsed: includeBlock}
+}
+
+// updateSingleBareIncludeInParsedJSON replaces the include attribute into a block with the label "" in the json. Note that we
+// can directly assign to the map with the single "" key without worrying about the possibility of other include blocks
+// since we will only call this function if there is only one include block, and that is a bare block with no labels.
+func updateSingleBareIncludeInParsedJSON(parsed map[string]any, newVal any) ([]byte, bool, error) {
+	parsed[MetadataInclude] = map[string]any{bareIncludeKey: newVal}
+	updatedBytes, err := json.Marshal(parsed)
+
+	return updatedBytes, true, err
+}
+
+// jsonIsIncludeBlock checks if the arbitrary json data is the include block. The data is determined to be an include
+// block if:
+// - It is an object
+// - Has the 'path' attribute
+// - The 'path' attribute is a string
+func jsonIsIncludeBlock(jsonData any) bool {
+	typed, isMap := jsonData.(map[string]any)
+	if isMap {
+		pathAttr, hasPath := typed["path"]
+		if hasPath {
+			_, pathIsString := pathAttr.(string)
+			return pathIsString
+		}
+	}
+
+	return false
+}
+
+// CopyFieldsMetadata Copy fields metadata between TerragruntConfig instances.
+func CopyFieldsMetadata(sourceConfig *TerragruntConfig, targetConfig *TerragruntConfig) {
+	fieldsCopyLocks.Lock(targetConfig.DownloadDir)
+	defer fieldsCopyLocks.Unlock(targetConfig.DownloadDir)
+
+	if sourceConfig.FieldsMetadata != nil {
+		if targetConfig.FieldsMetadata == nil {
+			targetConfig.FieldsMetadata = map[string]map[string]any{}
+		}
+
+		maps.Copy(targetConfig.FieldsMetadata, sourceConfig.FieldsMetadata)
+	}
+}
+
+// validateGenerateConfigs Validate if exists duplicate generate configs.
+func validateGenerateConfigs(
+	sourceConfig *map[string]codegen.GenerateConfig,
+	targetConfig *map[string]codegen.GenerateConfig,
+) error {
+	var duplicatedNames []string
+
+	for key := range *targetConfig {
+		if _, found := (*sourceConfig)[key]; found {
+			duplicatedNames = append(duplicatedNames, key)
+		}
+	}
+
+	if len(duplicatedNames) != 0 {
+		return DuplicatedGenerateBlocksError{duplicatedNames}
+	}
+
+	return nil
+}
+
+// Custom error types
+
+// MultipleBareIncludeBlocksErr reports a config with more than one `include` block without a label. In HCL JSON,
+// it also reports an `include` array of more than one block; the object encoding avoids it.
+type MultipleBareIncludeBlocksErr struct{}
+
+func (err MultipleBareIncludeBlocksErr) Error() string {
+	return "Multiple bare include blocks (include blocks without label) is not supported."
+}
+
+// IncludeIsNotABlockErr reports an HCL JSON config whose `include` key is neither an array nor an object.
+type IncludeIsNotABlockErr struct {
+	parsed any
+}
+
+func (err IncludeIsNotABlockErr) Error() string {
+	return fmt.Sprintf("Parsed include is not a block: %v", err.parsed)
+}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"sync"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/log/format/options"
 	"github.com/gruntwork-io/terragrunt/pkg/log/format/placeholders"
@@ -13,13 +12,15 @@ import (
 // Formatter implements logrus.Formatter.
 var _ log.Formatter = new(Formatter)
 
+// Formatter writes each log entry as one line built from its placeholders, which
+// [Formatter.SetFormat] or [Formatter.SetCustomFormat] replace.
 type Formatter struct {
+	relativePather *options.RelativePather
 	baseDir        string
 	placeholders   placeholders.Placeholders
+	mu             sync.Mutex
 	disabledColors bool
 	disabledOutput bool
-	relativePather *options.RelativePather
-	mu             sync.Mutex
 }
 
 // NewFormatter returns a new Formatter instance with default values.
@@ -55,11 +56,11 @@ func (formatter *Formatter) Format(entry *log.Entry) ([]byte, error) {
 
 	if str != "" {
 		if _, err := buf.WriteString(str); err != nil {
-			return nil, errors.New(err)
+			return nil, err
 		}
 
 		if err := buf.WriteByte('\n'); err != nil {
-			return nil, errors.New(err)
+			return nil, err
 		}
 	}
 

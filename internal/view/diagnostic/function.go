@@ -15,13 +15,14 @@ type FunctionParam struct {
 	// Name is a name for the function which is used primarily for documentation purposes.
 	Name string `json:"name"`
 
-	// Type is a type constraint which is a static approximation of the possibly-dynamic type of the parameter
-	Type json.RawMessage `json:"type"`
-
 	Description     string `json:"description,omitempty"`
 	DescriptionKind string `json:"description_kind,omitempty"`
+
+	// Type is a type constraint which is a static approximation of the possibly-dynamic type of the parameter
+	Type json.RawMessage `json:"type"`
 }
 
+// DescribeFunctionParam returns the [FunctionParam] for p. A type that fails to marshal is reported as "dynamic".
 func DescribeFunctionParam(p *function.Parameter) FunctionParam {
 	ret := FunctionParam{
 		Name: p.Name,
@@ -39,17 +40,17 @@ func DescribeFunctionParam(p *function.Parameter) FunctionParam {
 
 // Function is a description of the JSON representation of the signature of a function callable from the Terraform language.
 type Function struct {
+	VariadicParam *FunctionParam `json:"variadic_param,omitempty"`
+
 	// Name is the leaf name of the function, without any namespace prefix.
 	Name string `json:"name"`
 
-	Params        []FunctionParam `json:"params"`
-	VariadicParam *FunctionParam  `json:"variadic_param,omitempty"`
+	Description     string          `json:"description,omitempty"`
+	DescriptionKind string          `json:"description_kind,omitempty"`
+	Params          []FunctionParam `json:"params"`
 
 	// ReturnType is type constraint which is a static approximation of the possibly-dynamic return type of the function.
 	ReturnType json.RawMessage `json:"return_type"`
-
-	Description     string `json:"description,omitempty"`
-	DescriptionKind string `json:"description_kind,omitempty"`
 }
 
 // DescribeFunction returns a description of the signature of the given cty function, as a pointer to this package's serializable type Function.
@@ -91,13 +92,15 @@ func DescribeFunction(name string, f function.Function) *Function {
 
 // FunctionCall represents a function call whose information is being included as part of a diagnostic snippet.
 type FunctionCall struct {
+	// Signature is a description of the signature of the function that was/ called, if any.:
+	Signature *Function `json:"signature,omitempty"`
+
 	// CalledAs is the full name that was used to call this function, potentially including namespace prefixes if the function does not belong to the default function namespace.
 	CalledAs string `json:"called_as"`
-
-	// Signature is a description of the signature of the function that was/ called, if any.
-	Signature *Function `json:"signature,omitempty"`
 }
 
+// DescribeFunctionCall returns the function call hclDiag reports, with the function's signature when the evaluation
+// context defines it. It returns nil when hclDiag is not about a function call.
 func DescribeFunctionCall(hclDiag *hcl.Diagnostic) *FunctionCall {
 	callInfo := ExtraInfo[hclsyntax.FunctionCallDiagExtra](hclDiag)
 	if callInfo == nil || callInfo.CalledFunctionName() == "" {
@@ -107,14 +110,17 @@ func DescribeFunctionCall(hclDiag *hcl.Diagnostic) *FunctionCall {
 	calledAs := callInfo.CalledFunctionName()
 
 	baseName := calledAs
-	if idx := strings.LastIndex(baseName, "::"); idx >= 0 {
-		baseName = baseName[idx+2:]
+	if _, bare, ok := strings.CutLast(calledAs, "::"); ok {
+		baseName = bare
 	}
 
 	var signature *Function
 
-	if f, ok := hclDiag.EvalContext.Functions[calledAs]; ok {
-		signature = DescribeFunction(baseName, f)
+	for evalCtx := hclDiag.EvalContext; evalCtx != nil; evalCtx = evalCtx.Parent() {
+		if f, ok := evalCtx.Functions[calledAs]; ok {
+			signature = DescribeFunction(baseName, f)
+			break
+		}
 	}
 
 	return &FunctionCall{

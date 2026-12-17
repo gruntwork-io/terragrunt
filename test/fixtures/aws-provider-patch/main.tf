@@ -1,10 +1,19 @@
+terraform {
+  required_providers {
+    aws = {
+      source  = "registry.opentofu.org/hashicorp/aws"
+      version = "6.56.0"
+    }
+  }
+}
+
 provider "aws" {
   region              = var.primary_aws_region
   allowed_account_ids = var.allowed_account_ids
 }
 
 module "example_module" {
-  source = "github.com/gruntwork-io/terragrunt.git//test/fixtures/aws-provider-patch/example-module?ref=__BRANCH_NAME__"
+  source = "git::__MIRROR_URL__//test/fixtures/aws-provider-patch/example-module?ref=__BRANCH_NAME__"
 
   allowed_account_ids  = var.allowed_account_ids
   secondary_aws_region = var.secondary_aws_region

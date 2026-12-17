@@ -1,0 +1,2 @@
+# Ignore lock files to allow tests to run with both OpenTofu and Terraform
+.terraform.lock.hcl

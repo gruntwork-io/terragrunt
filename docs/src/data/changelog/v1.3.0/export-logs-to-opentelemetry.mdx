@@ -1,0 +1,21 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Export logs to OpenTelemetry
+
+Terragrunt exports its logs as OpenTelemetry log records, next to traces and metrics. Select an exporter with `TG_TELEMETRY_LOGS_EXPORTER`: `console`, `otlpHttp`, or `otlpGrpc`.
+
+```bash
+export TG_TELEMETRY_TRACE_EXPORTER=otlpHttp
+export TG_TELEMETRY_LOGS_EXPORTER=otlpHttp
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+terragrunt run --all -- apply
+```
+
+Each record of a unit carries the trace and span IDs of that unit's span, so a failed unit's logs link to its span in the backend. Records logged outside a unit link to the root command span.
+
+`TG_TELEMETRY_LOGS_EXPORTER` defaults to `none`, so runs that do not set it export no logs, including runs that already export traces or metrics. Runs that set it without the experiment now export logs, where Terragrunt ignored the variable before. An unknown exporter name or an invalid `OTEL_BLRP_*` buffer size in those runs now fails the command.
+
+Previously gated behind the `otel-logs` experiment, log export no longer requires `--experiment otel-logs`. See [OpenTelemetry](/troubleshooting/open-telemetry) for endpoints, headers, buffer sizes, and a local collector example.

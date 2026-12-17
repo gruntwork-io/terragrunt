@@ -10,7 +10,8 @@ const (
 
 	// fieldTagValueRequired forces to make deep copy of the field even if the field type is disallowed by the option.
 	fieldTagValueRequired = "required"
-	// fieldTagValueShadowCopy specifies that the dst field should be assigned the src field pointer instead of deep copying.
+	// fieldTagValueShadowCopy specifies that the dst field should be assigned
+	// the src field pointer instead of deep copying.
 	fieldTagValueShadowCopy = "shadowcopy"
 	// fieldTagValueSkip specifies that the dst field should have a null value, regardless of the src value.
 	fieldTagValueSkip      = "skip"
@@ -20,6 +21,7 @@ const (
 // Option represents an option to customize deep copied results.
 type Option func(*Config)
 
+// Config is the set of rules an [Option] adjusts: which types to shadow copy and which to skip.
 type Config struct {
 	shadowCopyTypes []reflect.Type
 	skippingTypes   []reflect.Type
@@ -29,10 +31,12 @@ type Config struct {
 	tagPriorityOnce bool
 }
 
+// Cloner deep copies values of type T according to its [Config].
 type Cloner[T any] struct {
 	*Config
 }
 
+// Clone returns a deep copy of src, honoring the `clone` struct tags and the [Config] rules.
 func (cloner *Cloner[T]) Clone(src T) T {
 	var dst T
 
@@ -114,11 +118,12 @@ func (cloner *Cloner[T]) cloneValue(src reflect.Value) reflect.Value {
 		return cloner.cloneArray(src)
 	case reflect.Map:
 		return cloner.cloneMap(src)
-	case reflect.Ptr, reflect.UnsafePointer:
+	case reflect.Pointer, reflect.UnsafePointer:
 		return cloner.clonePointer(src)
 	case reflect.Struct:
 		return cloner.cloneStruct(src)
-	case reflect.Invalid, reflect.Uintptr, reflect.Complex64, reflect.Complex128, reflect.Chan, reflect.Func, reflect.Interface:
+	case reflect.Invalid, reflect.Uintptr, reflect.Complex64, reflect.Complex128,
+		reflect.Chan, reflect.Func, reflect.Interface:
 	}
 
 	return src
@@ -153,8 +158,8 @@ func (cloner *Cloner[T]) cloneBool(src reflect.Value) reflect.Value {
 }
 
 func (cloner *Cloner[T]) cloneString(src reflect.Value) reflect.Value {
-	if src, ok := src.Interface().(string); ok {
-		return reflect.ValueOf(strings.Clone(src))
+	if s, ok := reflect.TypeAssert[string](src); ok {
+		return reflect.ValueOf(strings.Clone(s))
 	}
 
 	return src

@@ -1,0 +1,48 @@
+// Clean Markdown for the generated per-release changelog pages
+// (`/process/changelog/<version>`), rendered by the sibling `[version].astro`
+// route from the `changelog` collection. Renders the curated `ReleaseEntries`
+// (the human-written release notes) to Markdown.
+//
+// The HTML page also appends a GitHub-derived "Pull Requests" section; we omit
+// it here to keep the `.md` free of build-time GitHub API dependencies — the
+// curated entries are the meaningful content for this format.
+
+import type { APIRoute, GetStaticPaths } from 'astro';
+import { getCollection } from 'astro:content';
+import ReleaseEntries from '@components/ReleaseEntries.astro';
+import { entriesForVersion, uniqueVersions } from '@lib/changelog';
+import { getLatestVersion } from '@lib/release';
+import { markdownResponse } from '@lib/generated-pages';
+import { componentToMarkdown } from '@lib/page-to-markdown';
+import { isReleased } from '@lib/versions';
+
+export const prerender = true;
+
+export const getStaticPaths = (async () => {
+	// Mirror `[version].astro`: include only released versions in a production
+	// build (DEV additionally shows unreleased ones).
+	const showUnreleased = import.meta.env.DEV;
+	const latestVersion = await getLatestVersion();
+
+	const entries = await getCollection('changelog');
+	const versions = uniqueVersions(entries).filter(
+		(version) => showUnreleased || isReleased(version, latestVersion),
+	);
+
+	return versions.map((version) => ({ params: { version }, props: { version } }));
+}) satisfies GetStaticPaths;
+
+export const GET: APIRoute = async (context) => {
+	const { version } = context.props as { version: string };
+
+	const allEntries = await getCollection('changelog');
+	const entries = entriesForVersion(allEntries, version);
+
+	const body = await componentToMarkdown(ReleaseEntries, { entries }, context);
+
+	return markdownResponse({
+		title: version,
+		description: `Notable changes in Terragrunt ${version}.`,
+		body,
+	});
+};

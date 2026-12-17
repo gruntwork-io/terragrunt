@@ -2,9 +2,10 @@ package controls
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"sync/atomic"
 
-	"github.com/gruntwork-io/terragrunt/internal/errors"
 	"github.com/gruntwork-io/terragrunt/internal/strict"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 )
@@ -13,11 +14,27 @@ var _ = strict.Control(new(Control))
 
 // Control is the simplest implementation of the `strict.Control` interface.
 type Control struct {
+	// warnedDetails holds every detail WarnDetail has logged, so a unit parsed more than once
+	// logs each of its details once.
+	warnedDetails sync.Map
+
+	// Error is the Error that will be returned when the Control is Enabled.
+	Error error
+
 	// Name is the name of the control.
 	Name string
 
 	// Description is the description of the control.
 	Description string
+
+	// Warning is a Warning that will be logged when the Control is not Enabled.
+	Warning string
+
+	// Subcontrols are child controls.
+	Subcontrols strict.Controls
+
+	// OnceWarn is used to prevent the warning message from being displayed multiple times.
+	OnceWarn sync.Once
 
 	// Status of the strict Control.
 	Status strict.Status
@@ -25,25 +42,9 @@ type Control struct {
 	// Enabled indicates whether the control is enabled.
 	Enabled bool
 
-	// Category is the category of the control.
-	// It is used to group controls by some name, like the command name
-	Category *strict.Category
-
-	// Subcontrols are child controls.
-	// Child elements inherit parent behavior such as status and enabled state
-	Subcontrols strict.Controls
-
-	// Error is the Error that will be returned when the Control is Enabled.
-	Error error
-
-	// Warning is a Warning that will be logged when the Control is not Enabled.
-	Warning string
-
-	// OnceWarn is used to prevent the warning message from being displayed multiple times.
-	OnceWarn sync.Once
-
 	// Suppress suppresses the warning message from being displayed.
-	Suppress bool
+	// Uses int32 for atomic operations (0 = false, 1 = true)
+	suppress atomic.Int32
 }
 
 // String implements `fmt.Stringer` interface.
@@ -71,16 +72,6 @@ func (ctrl *Control) GetEnabled() bool {
 	return ctrl.Enabled
 }
 
-// GetCategory implements `strict.Control` interface.
-func (ctrl *Control) GetCategory() *strict.Category {
-	return ctrl.Category
-}
-
-// SetCategory implements `strict.Control` interface.
-func (ctrl *Control) SetCategory(category *strict.Category) {
-	ctrl.Category = category
-}
-
 // Enable implements `strict.Control` interface.
 func (ctrl *Control) Enable() {
 	ctrl.Enabled = true
@@ -102,13 +93,31 @@ func (ctrl *Control) AddSubcontrols(newCtrls ...strict.Control) {
 
 // SuppressWarning suppresses the warning message from being displayed.
 func (ctrl *Control) SuppressWarning() {
-	ctrl.Suppress = true
+	ctrl.suppress.Store(1)
+}
+
+// isSuppressed returns true if warning is suppressed.
+func (ctrl *Control) isSuppressed() bool {
+	return ctrl.suppress.Load() == 1
+}
+
+// WarnDetail implements `strict.Control` interface.
+func (ctrl *Control) WarnDetail(l log.Logger, detail string) {
+	if ctrl.Enabled || ctrl.isSuppressed() {
+		return
+	}
+
+	if _, logged := ctrl.warnedDetails.LoadOrStore(detail, struct{}{}); logged {
+		return
+	}
+
+	l.Warn(detail)
 }
 
 // Evaluate implements `strict.Control` interface.
 func (ctrl *Control) Evaluate(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		return errors.Errorf("context error during evaluation: %w", err)
+		return fmt.Errorf("context error during evaluation: %w", err)
 	}
 
 	if ctrl == nil {
@@ -123,7 +132,10 @@ func (ctrl *Control) Evaluate(ctx context.Context) error {
 		return ctrl.Error
 	}
 
-	if logger := log.LoggerFromContext(ctx); logger != nil && ctrl.Warning != "" && !ctrl.Suppress {
+	if logger := log.LoggerFromContext(
+		ctx,
+	); logger != nil && ctrl.Warning != "" &&
+		!ctrl.isSuppressed() {
 		ctrl.OnceWarn.Do(func() {
 			logger.Warn(ctrl.Warning)
 		})

@@ -1,0 +1,25 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Hook type, source, and Terragrunt directory in hook environments
+
+Every `before_hook`, `after_hook`, and `error_hook` now receives three more [hook context](/features/units/hooks#hook-context) environment variables, alongside `TG_CTX_TF_PATH`, `TG_CTX_COMMAND`, and `TG_CTX_HOOK_NAME`:
+
+- `TG_CTX_HOOK_TYPE` holds `before_hook`, `after_hook`, or `error_hook`.
+- `TG_CTX_SOURCE` holds the unit's source: the `--source` value if set, otherwise `terraform.source` as written, after any `--source-map` replacement, otherwise `.`.
+- `TG_CTX_TERRAGRUNT_DIR` holds the directory of the unit's Terragrunt configuration.
+
+One script can now serve every hook type:
+
+```bash
+case "$TG_CTX_HOOK_TYPE" in
+  before_hook) echo "preparing $TG_CTX_TERRAGRUNT_DIR" ;;
+  error_hook)  echo "failure in $TG_CTX_TERRAGRUNT_DIR" ;;
+esac
+```
+
+Terragrunt sets these variables on every hook process, replacing any value of the same name in the environment Terragrunt runs in.
+
+Previously gated behind the `hook-context-env` experiment, these variables no longer require `--experiment hook-context-env`.

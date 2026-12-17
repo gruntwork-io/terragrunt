@@ -1,0 +1,69 @@
+---
+name: exec
+path: exec
+category: main
+sidebar:
+  order: 200
+description: Execute an arbitrary command, wrapped by Terragrunt.
+usage: |
+  Execute an arbitrary command, wrapped by Terragrunt.
+examples:
+  - description: |
+      Execute 'echo "Hello, Terragrunt!"' via Terragrunt.
+    code: |
+      terragrunt exec -- echo "Hello, Terragrunt!"
+  - description: |
+      Inspect `main.tf` file of module for Unit
+    code: |
+      terragrunt exec --in-download-dir -- cat main.tf
+flags:
+  - auth-provider-cmd
+  - config
+  - download-dir
+  - iam-assume-role
+  - iam-assume-role-duration
+  - iam-assume-role-session-name
+  - iam-assume-role-web-identity-token
+  - in-download-dir
+  - inputs-debug
+  - no-auto-init
+  - source
+  - source-map
+---
+
+## Difference between `run` and `exec`
+
+In contrast to the `run` command, which will always invoke OpenTofu/Terraform, the `exec` command allows for execution of any arbitrary command via Terragrunt.
+
+This can be useful, as it allows you full control over the process that is being orchestrated by Terragrunt, while taking advantage of Terragrunt's features such as dependency resolution, inputs, and more.
+
+## Interaction with configuration
+
+When using `exec`, you will have almost the exact same configuration context that you have when using `run`, including inputs.
+
+```hcl
+# terragrunt.hcl
+
+inputs = {
+  message = "Hello, Terragrunt!"
+}
+```
+
+Running the following command will show that the `message` input is available to the command:
+
+```bash
+$ terragrunt exec -- env | grep 'TF_VAR_message'
+TF_VAR_message=Hello, Terragrunt!
+```
+
+## Auto-init and exec
+
+By default, `exec` does not run `init` for the unit it targets. It reads configuration, downloads source, and sets inputs as environment variables, then runs your command from the working directory.
+
+Passing [`--in-download-dir`](/reference/cli/commands/exec#in-download-dir) runs the command in the download directory instead, and `exec` runs `init` there first when it detects that initialization is required. Pass [`--no-auto-init`](/reference/cli/commands/exec#no-auto-init) to skip it:
+
+```bash
+terragrunt exec --in-download-dir --no-auto-init -- cat main.tf
+```
+
+`--no-auto-init` also covers units named in `dependency` blocks. Terragrunt initializes a dependency when resolving its outputs requires it, with or without `--in-download-dir`. In either case Terragrunt logs a warning in place of `init`, and what runs next may fail if it needs an initialized directory.
