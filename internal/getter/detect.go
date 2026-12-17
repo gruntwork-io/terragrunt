@@ -97,9 +97,11 @@ func Detect(source, pwd string) (string, error) {
 //     reattached.
 func DetectWith(source, pwd string, detectors []Detector) (string, error) {
 	getForce, getSrc := SplitForcedGetter(source)
+	srcPath, _, _ := strings.Cut(getSrc, "?")
+	escapeDrivePath := filepath.IsAbs(srcPath) && strings.ContainsAny(srcPath, "#%")
 	getSrc, subDir := SourceDirSubdir(getSrc)
 
-	if u, err := URLParse(getSrc); err == nil && u.Scheme != "" {
+	if u, err := URLParse(getSrc); err == nil && u.Scheme != "" && !escapeDrivePath {
 		return source, nil
 	}
 

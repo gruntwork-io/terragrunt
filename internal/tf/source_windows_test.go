@@ -26,3 +26,38 @@ func TestToSourceURLKeepsDriveOfLocalPath(t *testing.T) {
 	assert.True(t, tf.IsLocalSource(sourceURL))
 	assert.Equal(t, modulePath, sourceURL.Path)
 }
+
+func TestToSourceURLEscapesDrivePath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		source    string
+		wantPath  string
+		wantQuery string
+	}{
+		{name: "hash", source: "C:/C#/app", wantPath: "C:/C#/app"},
+		{name: "percent", source: "C:/100%/app", wantPath: "C:/100%/app"},
+		{name: "literal escape", source: "D:/50%41/app", wantPath: "D:/50%41/app"},
+		{
+			name:      "subdirectory and query",
+			source:    "C:/modules//C#/50%41?ref=v%2F1",
+			wantPath:  "C:/modules//C#/50%41",
+			wantQuery: "ref=v%2F1",
+		},
+		{name: "explicit file URL", source: "file:///C:/C%23/app", wantPath: "C:/C#/app"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			u, err := tf.ToSourceURL(tc.source, venvtest.Root("/work"))
+			require.NoError(t, err)
+			require.True(t, tf.IsLocalSource(u))
+			require.Equal(t, tc.wantPath, u.Path)
+			require.Equal(t, tc.wantQuery, u.RawQuery)
+			require.Empty(t, u.Fragment)
+		})
+	}
+}
