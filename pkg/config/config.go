@@ -1494,16 +1494,53 @@ func adjustSourceWithMap(
 	source string,
 	modulePath string,
 ) (string, error) {
-	result, err := runcfg.AdjustSourceWithMap(sourceMap, source, modulePath)
-	if invalid, ok := errors.AsType[runcfg.InvalidSourceURLWithMapError](err); ok {
-		return result, InvalidSourceURLWithMapError(invalid)
+	// Skip logic if source map is not configured
+	if len(sourceMap) == 0 {
+		return source, nil
 	}
 
-	if invalid, ok := errors.AsType[runcfg.ParsingModulePathError](err); ok {
-		return result, ParsingModulePathError(invalid)
+	// Split the module source string into a valid URL and subdirectory (if // is present).
+	moduleURL, moduleSubdir := getter.SourceDirSubdir(source)
+
+	// if both URL and subdir are missing, something went terribly wrong
+	if moduleURL == "" && moduleSubdir == "" {
+		return "", InvalidSourceURLWithMapError{ModulePath: modulePath, ModuleSourceURL: source}
 	}
 
-	return result, err
+	// If module URL is missing, return the source as is as it will not match anything in the map.
+	if moduleURL == "" {
+		return source, nil
+	}
+
+	// Before looking up in sourceMap, make sure to drop any query parameters.
+	moduleURLParsed, err := url.Parse(moduleURL)
+	if err != nil {
+		return source, err
+	}
+
+	moduleURLParsed.RawQuery = ""
+	moduleURLQuery := moduleURLParsed.String()
+
+	// Check if there is an entry to replace the URL portion in the map. Return the source as is if there is no entry in
+	// the map.
+	sourcePath, hasKey := sourceMap[moduleURLQuery]
+	if !hasKey {
+		return source, nil
+	}
+
+	// Since there is a source mapping, replace the module URL portion with the entry in the map, and join with the
+	// subdir.
+	// If subdir is missing, check if we can obtain a valid module name from the URL portion.
+	if moduleSubdir == "" {
+		moduleSubdirFromURL, err := getModulePathFromSourceURL(moduleURL)
+		if err != nil {
+			return moduleSubdirFromURL, err
+		}
+
+		moduleSubdir = moduleSubdirFromURL
+	}
+
+	return util.JoinTerraformModulePath(sourcePath, moduleSubdir), nil
 }
 
 // GetDefaultConfigPath returns the path of the Terragrunt configuration file in workingDir, preferring

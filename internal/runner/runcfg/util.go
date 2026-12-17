@@ -151,18 +151,14 @@ func AdjustSourceWithMap(
 		return source, nil
 	}
 
-	moduleURLQuery, _, _ := strings.Cut(moduleURL, "?")
-
-	sourceIsURL := strings.Contains(moduleURLQuery, "://") && filepath.VolumeName(moduleURLQuery) == ""
-	if sourceIsURL {
-		parsed, err := url.Parse(moduleURL)
-		if err != nil {
-			return source, err
-		}
-
-		parsed.RawQuery = ""
-		moduleURLQuery = parsed.String()
+	// Before looking up in sourceMap, make sure to drop any query parameters.
+	moduleURLParsed, err := url.Parse(moduleURL)
+	if err != nil {
+		return source, err
 	}
+
+	moduleURLParsed.RawQuery = ""
+	moduleURLQuery := moduleURLParsed.String()
 
 	// Check if there is an entry to replace the URL portion in the map. Return the source as is if there is no entry in
 	// the map.
@@ -183,35 +179,7 @@ func AdjustSourceWithMap(
 		moduleSubdir = moduleSubdirFromURL
 	}
 
-	destination, query, hasQuery := strings.Cut(sourcePath, "?")
-	if strings.HasPrefix(moduleURLQuery, "file://") && !strings.Contains(destination, "://") {
-		decoded, err := url.PathUnescape(moduleSubdir)
-		if err != nil {
-			return source, err
-		}
-
-		// A literal question mark needs a file URL.
-		if strings.Contains(decoded, "?") {
-			destination, err = getter.Detect(destination, filepath.Dir(modulePath))
-			if err != nil {
-				return source, err
-			}
-		}
-
-		moduleSubdir = decoded
-		sourceIsURL = false
-	}
-
-	if !sourceIsURL && strings.Contains(destination, "://") && filepath.VolumeName(destination) == "" {
-		moduleSubdir = (&url.URL{Path: moduleSubdir}).EscapedPath()
-	}
-
-	mapped := util.JoinTerraformModulePath(destination, moduleSubdir)
-	if hasQuery {
-		mapped += "?" + query
-	}
-
-	return mapped, nil
+	return util.JoinTerraformModulePath(sourcePath, moduleSubdir), nil
 }
 
 // InvalidSourceURLWithMapError is an error type for invalid source URLs when using source map.

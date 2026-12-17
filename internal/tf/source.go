@@ -281,7 +281,7 @@ func NewSource(
 		// Always use canonical file paths for local source folders, rather than relative paths, to ensure
 		// that the same local folder always maps to the same download folder, no matter how the local folder
 		// path is specified
-		setSourcePath(rootSourceURL, filepath.ToSlash(filepath.Clean(rootSourceURL.Path)))
+		rootSourceURL.Path = filepath.ToSlash(filepath.Clean(rootSourceURL.Path))
 	}
 
 	rootPath, err := encodeSourceName(rootSourceURL)
@@ -389,13 +389,6 @@ func IsLocalSource(sourceURL *url.URL) bool {
 	return sourceURL.Scheme == "file"
 }
 
-func setSourcePath(u *url.URL, path string) {
-	u.Path = path
-	if IsLocalSource(u) {
-		u.RawPath = getter.FileURL(path).RawPath
-	}
-}
-
 // SplitSourceURL splits a source URL into the root repo and the path. The root repo is the part of the URL before the double-slash
 // (//), which typically represents the root of a modules repo (e.g. github.com/foo/infrastructure-modules) and the
 // path is everything after the double slash. If there is no double-slash in the URL, the root repo is the entire
@@ -416,18 +409,13 @@ func SplitSourceURL(l log.Logger, fsys vfs.FS, sourceURL *url.URL) (*url.URL, st
 		return sourceURL, "", nil
 	}
 
-	var volume string
-	if IsLocalSource(sourceURL) {
-		volume = sourceURL.Path[:len(filepath.VolumeName(sourceURL.Path))]
-	}
-
-	if root, subDir, found := strings.Cut(sourceURL.Path[len(volume):], "//"); found {
+	if root, subDir, found := strings.Cut(sourceURL.Path, "//"); found {
 		sourceURLModifiedPath, err := parseSourceURL(sourceURL.String())
 		if err != nil {
 			return nil, "", err
 		}
 
-		setSourcePath(sourceURLModifiedPath, volume+root)
+		sourceURLModifiedPath.Path = root
 
 		return sourceURLModifiedPath, subDir, nil
 	}

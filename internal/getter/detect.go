@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -32,24 +31,12 @@ func FileURL(p string) *url.URL {
 		p = "/" + p
 	}
 
-	u := &url.URL{Scheme: "file", Path: p}
-	if strings.HasPrefix(p, "//") {
-		// Protect the UNC prefix from the go-getter subdirectory split.
-		u.RawPath = "/%2F" + strings.TrimPrefix(u.EscapedPath(), "//")
-	}
-
-	return u
+	return &url.URL{Scheme: "file", Path: p}
 }
 
 // SourceDirSubdir splits a source URL on "//", returning the base URL and the
 // optional subdirectory selector.
 func SourceDirSubdir(src string) (string, string) {
-	if strings.HasPrefix(src, "//") && filepath.VolumeName(src) != "" {
-		root, subdir := getter.SourceDirSubdir(strings.TrimPrefix(src, "//"))
-
-		return "//" + root, subdir
-	}
-
 	return getter.SourceDirSubdir(src)
 }
 
@@ -92,6 +79,15 @@ func SubdirGlob(dst, subDir string) (string, error) {
 // source. Sources that already carry a valid URL scheme are returned
 // unchanged, matching v1's "Valid URL" early-return.
 func Detect(source, pwd string) (string, error) {
+	if filepath.IsAbs(source) && strings.ContainsAny(pwd, "#?%") {
+		dir := filepath.ToSlash(filepath.Clean(pwd))
+		rest, ok := strings.CutPrefix(filepath.ToSlash(source), dir)
+
+		if ok && (rest == "" || rest[0] == '/' || rest[0] == '?') {
+			source = (&url.URL{Path: dir}).EscapedPath() + rest
+		}
+	}
+
 	return DetectWith(source, pwd, defaultDetectors())
 }
 
@@ -110,12 +106,9 @@ func Detect(source, pwd string) (string, error) {
 //     reattached.
 func DetectWith(source, pwd string, detectors []Detector) (string, error) {
 	getForce, getSrc := SplitForcedGetter(source)
-	srcPath, _, _ := strings.Cut(getSrc, "?")
-	escapeDrivePath := filepath.VolumeName(srcPath) != "" &&
-		(!filepath.IsAbs(srcPath) || strings.ContainsAny(srcPath, "#%"))
 	getSrc, subDir := SourceDirSubdir(getSrc)
 
-	if u, err := URLParse(getSrc); err == nil && u.Scheme != "" && !escapeDrivePath {
+	if u, err := URLParse(getSrc); err == nil && u.Scheme != "" {
 		return source, nil
 	}
 
@@ -161,10 +154,6 @@ func rewriteDetectedResult(
 		}
 
 		u.Path += "//" + subDir
-		if u.Scheme == "file" {
-			u.RawPath = FileURL(u.Path).RawPath
-		}
-
 		result = u.String()
 	}
 
@@ -179,10 +168,6 @@ func rewriteDetectedResult(
 	return result, nil
 }
 
-const cloudHostLabel = `[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?`
-
-var cloudHost = regexp.MustCompile(`^` + cloudHostLabel + `(\.` + cloudHostLabel + `)*$`)
-
 // prefixedDetector decorates a Detector so its successful matches are
 // wrapped with a "<prefix>::" forced-getter marker, matching v1 detector
 // output. Used for the GCS and S3 detectors since v2 dropped their inline
@@ -190,15 +175,9 @@ var cloudHost = regexp.MustCompile(`^` + cloudHostLabel + `(\.` + cloudHostLabel
 type prefixedDetector struct {
 	Detector
 	prefix string
-	domain string
 }
 
 func (d prefixedDetector) Detect(src, pwd string) (string, bool, error) {
-	host, _, _ := strings.Cut(src, "/")
-	if (host != d.domain && !strings.HasSuffix(host, "."+d.domain)) || !cloudHost.MatchString(host) {
-		return "", false, nil
-	}
-
 	out, ok, err := d.Detector.Detect(src, pwd)
 	if !ok || err != nil {
 		return out, ok, err
@@ -216,34 +195,20 @@ type fileSchemeDetector struct {
 }
 
 func (d fileSchemeDetector) Detect(src, pwd string) (string, bool, error) {
-	srcPath, query, hasQuery := strings.Cut(src, "?")
-	if volume := filepath.VolumeName(srcPath); volume != "" && !filepath.IsAbs(srcPath) {
-		if !strings.EqualFold(volume, filepath.VolumeName(pwd)) {
-			dir, err := filepath.Abs(volume + ".")
-			if err != nil {
-				return "", false, err
-			}
-
-			pwd = dir
-		}
-
-		srcPath = filepath.Join(pwd, srcPath[len(volume):])
-	}
-
-	if hasQuery && srcPath == "" {
-		srcPath = "."
-	}
-
-	out, ok, err := d.Detector.Detect(srcPath, pwd)
+	out, ok, err := d.Detector.Detect(src, pwd)
 	if !ok || err != nil {
 		return out, ok, err
 	}
 
-	u := FileURL(out)
-	u.RawQuery = query
-	u.ForceQuery = hasQuery
+	if !filepath.IsAbs(src) && strings.ContainsAny(out, "#?%") {
+		// Escape only the part that the file detector added.
+		suffix := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(src)), "/")
+		if dir, ok := strings.CutSuffix(out, suffix); ok && strings.ContainsAny(dir, "#?%") {
+			out = (&url.URL{Path: dir}).EscapedPath() + suffix
+		}
+	}
 
-	return u.String(), true, nil
+	return "file://" + FileURL(out).Path, true, nil
 }
 
 // defaultDetectors is the detector chain Detect runs against by default.
@@ -259,8 +224,8 @@ func defaultDetectors() []Detector {
 		new(GitDetector),
 		new(detect.BitBucket),
 		new(GitLabDetector),
-		prefixedDetector{Detector: new(GCSDetector), prefix: "gcs", domain: "googleapis.com"},
-		prefixedDetector{Detector: new(S3Detector), prefix: "s3", domain: "amazonaws.com"},
+		prefixedDetector{Detector: new(GCSDetector), prefix: "gcs"},
+		prefixedDetector{Detector: new(S3Detector), prefix: "s3"},
 		fileSchemeDetector{Detector: new(FileDetector)},
 	}
 }

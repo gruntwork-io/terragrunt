@@ -1077,88 +1077,6 @@ func TestDownloadTerraformSourceProgressRelativePath(t *testing.T) {
 	assert.NotContains(t, logs.String(), moduleDir, logs)
 }
 
-func TestSourceMapPreservesLocalPaths(t *testing.T) {
-	t.Parallel()
-
-	configPath := venvtest.Root("/units/terragrunt.hcl")
-	sourceMap := map[string]string{
-		"https://example.com/a": "/mirror",
-		"../100%/modules":       "/local",
-		"../C#/50%41":           "/local",
-		"../ref":                "/tmp/50%41?ref=v1",
-		"../percent":            "/tmp/100%?ref=v1",
-		"../hash":               "/tmp/C#?ref=v1",
-		"../archive":            "/tmp/path?archive=false",
-		"file:///src":           "../local",
-		"../raw":                "file:///local",
-		"../src":                "https://example.com/repo?ref=v1",
-		"../git":                "git::https://example.com/repo.git",
-		"https://example.com/b": "https://example.com/repo?ref=v1",
-	}
-
-	for _, tc := range []struct {
-		source string
-		want   string
-	}{
-		{source: "//server/share/100%/x//app?ref=v1", want: "//server/share/100%/x//app?ref=v1"},
-		{source: "../100%/x", want: "../100%/x"},
-		{source: "../100%/modules//app?ref=v1", want: "/local//app"},
-		{source: "../C#/50%41//app?ref=v1", want: "/local//app"},
-		{source: "https://example.com/a//app?ref=v1", want: "/mirror//app"},
-		{source: "../ref//app", want: "/tmp/50%41//app?ref=v1"},
-		{source: "../percent//app", want: "/tmp/100%//app?ref=v1"},
-		{source: "../hash//app", want: "/tmp/C#//app?ref=v1"},
-		{source: "../archive//app", want: "/tmp/path//app?archive=false"},
-		{source: "file:///src//a%23b", want: "../local//a#b"},
-		{source: "file:///src//a%3Fb", want: getter.FileURL(venvtest.Root("/local")).String() + "//a%3Fb"},
-		{source: "../raw//a#b", want: "file:///local//a%23b"},
-		{source: "../raw//50%41", want: "file:///local//50%2541"},
-		{source: "../src//a#b", want: "https://example.com/repo//a%23b?ref=v1"},
-		{source: "../src//50%41", want: "https://example.com/repo//50%2541?ref=v1"},
-		{source: "../git//a b/c#d", want: "git::https://example.com/repo.git//a%20b/c%23d"},
-		{source: "https://example.com/b//a%23b?ref=old", want: "https://example.com/repo//a%23b?ref=v1"},
-	} {
-		t.Run("run/"+tc.source, func(t *testing.T) {
-			t.Parallel()
-
-			cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{Source: tc.source}}
-			got, err := runcfg.GetTerraformSourceURL("", sourceMap, configPath, cfg)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
-		})
-		t.Run("config/"+tc.source, func(t *testing.T) {
-			t.Parallel()
-
-			cfg := &config.TerragruntConfig{Terraform: &config.TerraformConfig{Source: &tc.source}}
-			got, err := config.GetTerraformSourceURL("", sourceMap, configPath, cfg)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
-		})
-	}
-}
-
-func TestDownloadFileURLWithAlternateEscapes(t *testing.T) {
-	t.Parallel()
-
-	v := venv.MemVenv()
-	l := logger.CreateLogger()
-	root := venvtest.Root("/virtual")
-	dir := filepath.Join(root, "my_app")
-	require.NoError(t, v.FS.MkdirAll(dir, 0o755))
-	require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(dir, "main.tf"), []byte("# source\n"), 0o644))
-
-	source := getter.FileURL(root).String() + "/my%5f%61pp"
-	dst := filepath.Join(root, "copy")
-	_, err := getter.GetAny(t.Context(), l, v, dst, source)
-	require.NoError(t, err)
-	require.True(t, vfs.Exists(v.FS, filepath.Join(dst, "main.tf")))
-
-	file := filepath.Join(root, "copy.tf")
-	_, err = getter.GetFile(t.Context(), l, v, file, source+"/main.tf")
-	require.NoError(t, err)
-	require.True(t, vfs.Exists(v.FS, file))
-}
-
 func TestDownloadTerraformSourceIfNecessaryURLCharactersInPath(t *testing.T) {
 	t.Parallel()
 
@@ -1171,6 +1089,7 @@ func TestDownloadTerraformSourceIfNecessaryURLCharactersInPath(t *testing.T) {
 		{name: "hash in the unit path", parent: "C#", source: ".", sourceDir: "app"},
 		{name: "percent sign in the unit path", parent: "100%", source: ".", sourceDir: "app"},
 		{name: "percent escape in the unit path", parent: "50%41", source: ".", sourceDir: "app"},
+		{name: "encoded space under a hash", parent: "C#", source: "../my%20module", sourceDir: "my module"},
 		{name: "relative source with a query", parent: "C#", source: "../modules/vpc?ref=v1", sourceDir: "modules/vpc"},
 	}
 
