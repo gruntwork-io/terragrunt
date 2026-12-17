@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -31,12 +32,24 @@ func FileURL(p string) *url.URL {
 		p = "/" + p
 	}
 
-	return &url.URL{Scheme: "file", Path: p}
+	u := &url.URL{Scheme: "file", Path: p}
+	if strings.HasPrefix(p, "//") {
+		// Protect the UNC prefix from the go-getter subdirectory split.
+		u.RawPath = "/%2F" + strings.TrimPrefix(u.EscapedPath(), "//")
+	}
+
+	return u
 }
 
 // SourceDirSubdir splits a source URL on "//", returning the base URL and the
 // optional subdirectory selector.
 func SourceDirSubdir(src string) (string, string) {
+	if strings.HasPrefix(src, "//") && filepath.VolumeName(src) != "" {
+		root, subdir := getter.SourceDirSubdir(strings.TrimPrefix(src, "//"))
+
+		return "//" + root, subdir
+	}
+
 	return getter.SourceDirSubdir(src)
 }
 
@@ -98,7 +111,8 @@ func Detect(source, pwd string) (string, error) {
 func DetectWith(source, pwd string, detectors []Detector) (string, error) {
 	getForce, getSrc := SplitForcedGetter(source)
 	srcPath, _, _ := strings.Cut(getSrc, "?")
-	escapeDrivePath := filepath.IsAbs(srcPath) && strings.ContainsAny(srcPath, "#%")
+	escapeDrivePath := filepath.VolumeName(srcPath) != "" &&
+		(!filepath.IsAbs(srcPath) || strings.ContainsAny(srcPath, "#%"))
 	getSrc, subDir := SourceDirSubdir(getSrc)
 
 	if u, err := URLParse(getSrc); err == nil && u.Scheme != "" && !escapeDrivePath {
@@ -147,6 +161,10 @@ func rewriteDetectedResult(
 		}
 
 		u.Path += "//" + subDir
+		if u.Scheme == "file" {
+			u.RawPath = FileURL(u.Path).RawPath
+		}
+
 		result = u.String()
 	}
 
@@ -161,6 +179,10 @@ func rewriteDetectedResult(
 	return result, nil
 }
 
+const cloudHostLabel = `[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?`
+
+var cloudHost = regexp.MustCompile(`^` + cloudHostLabel + `(\.` + cloudHostLabel + `)*$`)
+
 // prefixedDetector decorates a Detector so its successful matches are
 // wrapped with a "<prefix>::" forced-getter marker, matching v1 detector
 // output. Used for the GCS and S3 detectors since v2 dropped their inline
@@ -168,9 +190,15 @@ func rewriteDetectedResult(
 type prefixedDetector struct {
 	Detector
 	prefix string
+	domain string
 }
 
 func (d prefixedDetector) Detect(src, pwd string) (string, bool, error) {
+	host, _, _ := strings.Cut(src, "/")
+	if (host != d.domain && !strings.HasSuffix(host, "."+d.domain)) || !cloudHost.MatchString(host) {
+		return "", false, nil
+	}
+
 	out, ok, err := d.Detector.Detect(src, pwd)
 	if !ok || err != nil {
 		return out, ok, err
@@ -189,6 +217,19 @@ type fileSchemeDetector struct {
 
 func (d fileSchemeDetector) Detect(src, pwd string) (string, bool, error) {
 	srcPath, query, hasQuery := strings.Cut(src, "?")
+	if volume := filepath.VolumeName(srcPath); volume != "" && !filepath.IsAbs(srcPath) {
+		if !strings.EqualFold(volume, filepath.VolumeName(pwd)) {
+			dir, err := filepath.Abs(volume + ".")
+			if err != nil {
+				return "", false, err
+			}
+
+			pwd = dir
+		}
+
+		srcPath = filepath.Join(pwd, srcPath[len(volume):])
+	}
+
 	if hasQuery && srcPath == "" {
 		srcPath = "."
 	}
@@ -218,8 +259,8 @@ func defaultDetectors() []Detector {
 		new(GitDetector),
 		new(detect.BitBucket),
 		new(GitLabDetector),
-		prefixedDetector{Detector: new(GCSDetector), prefix: "gcs"},
-		prefixedDetector{Detector: new(S3Detector), prefix: "s3"},
+		prefixedDetector{Detector: new(GCSDetector), prefix: "gcs", domain: "googleapis.com"},
+		prefixedDetector{Detector: new(S3Detector), prefix: "s3", domain: "amazonaws.com"},
 		fileSchemeDetector{Detector: new(FileDetector)},
 	}
 }

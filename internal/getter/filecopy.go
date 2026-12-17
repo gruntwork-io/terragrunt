@@ -51,12 +51,7 @@ type FileCopyGetter struct {
 
 // Get copies the source directory referenced by req into req.Dst.
 func (g *FileCopyGetter) Get(_ context.Context, req *getter.Request) error {
-	u := req.URL()
-
-	path := u.Path
-	if u.RawPath != "" {
-		path = u.RawPath
-	}
+	path := req.URL().Path
 
 	fi, err := g.FS.Stat(path)
 	if err != nil {
@@ -86,12 +81,7 @@ func (g *FileCopyGetter) Get(_ context.Context, req *getter.Request) error {
 // FileGetter would do the same, but it reaches for os directly, so a
 // virtual filesystem would never see the write.
 func (g *FileCopyGetter) GetFile(_ context.Context, req *getter.Request) error {
-	u := req.URL()
-
-	path := u.Path
-	if u.RawPath != "" {
-		path = u.RawPath
-	}
+	path := req.URL().Path
 
 	fi, err := g.FS.Stat(path)
 	if err != nil {
@@ -117,12 +107,7 @@ func (g *FileCopyGetter) GetFile(_ context.Context, req *getter.Request) error {
 // FileGetter probes the same way, but through os rather than the filesystem
 // this getter was built with.
 func (g *FileCopyGetter) Mode(_ context.Context, u *url.URL) (getter.Mode, error) {
-	path := u.Path
-	if u.RawPath != "" {
-		path = u.RawPath
-	}
-
-	fi, err := g.FS.Stat(path)
+	fi, err := g.FS.Stat(u.Path)
 	if err != nil {
 		return 0, err
 	}

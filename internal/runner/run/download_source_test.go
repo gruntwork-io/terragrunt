@@ -1077,6 +1077,66 @@ func TestDownloadTerraformSourceProgressRelativePath(t *testing.T) {
 	assert.NotContains(t, logs.String(), moduleDir, logs)
 }
 
+func TestSourceMapPreservesLocalPaths(t *testing.T) {
+	t.Parallel()
+
+	sourceMap := map[string]string{
+		"https://example.com/a": "/mirror",
+		"../100%/modules":       "/local",
+		"../C#/50%41":           "/local",
+	}
+
+	for _, tc := range []struct {
+		source string
+		want   string
+	}{
+		{source: "//server/share/100%/x//app?ref=v1", want: "//server/share/100%/x//app?ref=v1"},
+		{source: "../100%/x", want: "../100%/x"},
+		{source: "../100%/modules//app?ref=v1", want: "/local//app"},
+		{source: "../C#/50%41//app?ref=v1", want: "/local//app"},
+		{source: "https://example.com/a//app?ref=v1", want: "/mirror//app"},
+	} {
+		t.Run("run/"+tc.source, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{Source: tc.source}}
+			got, err := runcfg.GetTerraformSourceURL("", sourceMap, "terragrunt.hcl", cfg)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+		t.Run("config/"+tc.source, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &config.TerragruntConfig{Terraform: &config.TerraformConfig{Source: &tc.source}}
+			got, err := config.GetTerraformSourceURL("", sourceMap, "terragrunt.hcl", cfg)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDownloadFileURLWithAlternateEscapes(t *testing.T) {
+	t.Parallel()
+
+	v := venv.MemVenv()
+	l := logger.CreateLogger()
+	root := venvtest.Root("/virtual")
+	dir := filepath.Join(root, "my_app")
+	require.NoError(t, v.FS.MkdirAll(dir, 0o755))
+	require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(dir, "main.tf"), []byte("# source\n"), 0o644))
+
+	source := getter.FileURL(root).String() + "/my%5f%61pp"
+	dst := filepath.Join(root, "copy")
+	_, err := getter.GetAny(t.Context(), l, v, dst, source)
+	require.NoError(t, err)
+	require.True(t, vfs.Exists(v.FS, filepath.Join(dst, "main.tf")))
+
+	file := filepath.Join(root, "copy.tf")
+	_, err = getter.GetFile(t.Context(), l, v, file, source+"/main.tf")
+	require.NoError(t, err)
+	require.True(t, vfs.Exists(v.FS, file))
+}
+
 func TestDownloadTerraformSourceIfNecessaryURLCharactersInPath(t *testing.T) {
 	t.Parallel()
 

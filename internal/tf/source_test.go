@@ -583,6 +583,48 @@ func TestToSourceURLEscapesFilePath(t *testing.T) {
 		{name: "percent escape in the working directory", parent: "50%41", source: ".", wantPath: "app"},
 		{name: "question mark in the working directory", parent: "q?", source: ".", wantPath: "app"},
 		{name: "hash in the source", parent: "plain", source: "../C#/vpc", wantPath: "C#/vpc"},
+		{
+			name:     "S3 hostname in a relative path",
+			parent:   "plain",
+			source:   "../mirror.amazonaws.com/bucket/key#1",
+			wantPath: "mirror.amazonaws.com/bucket/key#1",
+		},
+		{
+			name:     "GCS hostname in a relative path",
+			parent:   "plain",
+			source:   "./googleapis.com/v1/bucket/obj%41",
+			wantPath: "app/googleapis.com/v1/bucket/obj%41",
+		},
+		{
+			name:     "cloud hostname below a module directory",
+			parent:   "plain",
+			source:   "vendor/mirror.amazonaws.com/mod#1",
+			wantPath: "app/vendor/mirror.amazonaws.com/mod#1",
+		},
+		{
+			name:     "hash in a directory with a GCS suffix",
+			parent:   "plain",
+			source:   "C#.googleapis.com/storage/v1/bucket/key",
+			wantPath: "app/C#.googleapis.com/storage/v1/bucket/key",
+		},
+		{
+			name:     "percent in a directory with an S3 suffix",
+			parent:   "plain",
+			source:   "100%.amazonaws.com/bucket/key",
+			wantPath: "app/100%.amazonaws.com/bucket/key",
+		},
+		{
+			name:     "invalid GCS label",
+			parent:   "plain",
+			source:   "foo-.googleapis.com/dir#1",
+			wantPath: "app/foo-.googleapis.com/dir#1",
+		},
+		{
+			name:     "invalid S3 label",
+			parent:   "plain",
+			source:   "-foo.amazonaws.com/bucket/key",
+			wantPath: "app/-foo.amazonaws.com/bucket/key",
+		},
 		{name: "query without a path", parent: "plain", source: "?ref=v1", wantPath: "app", wantQuery: "ref=v1"},
 		{name: "empty query", parent: "plain", source: "./vpc?", wantPath: "app/vpc"},
 		{

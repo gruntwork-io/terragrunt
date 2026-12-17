@@ -151,14 +151,16 @@ func AdjustSourceWithMap(
 		return source, nil
 	}
 
-	// Before looking up in sourceMap, make sure to drop any query parameters.
-	moduleURLParsed, err := url.Parse(moduleURL)
-	if err != nil {
-		return source, err
-	}
+	moduleURLQuery, _, _ := strings.Cut(moduleURL, "?")
+	if strings.Contains(moduleURLQuery, "://") && filepath.VolumeName(moduleURLQuery) == "" {
+		parsed, err := url.Parse(moduleURL)
+		if err != nil {
+			return source, err
+		}
 
-	moduleURLParsed.RawQuery = ""
-	moduleURLQuery := moduleURLParsed.String()
+		parsed.RawQuery = ""
+		moduleURLQuery = parsed.String()
+	}
 
 	// Check if there is an entry to replace the URL portion in the map. Return the source as is if there is no entry in
 	// the map.
