@@ -132,6 +132,40 @@ unit "cache" {
 			},
 		},
 		{
+			name: "unit config in the last copy of a recursive stack",
+			base: map[string]string{
+				"catalog/units/u0/terragrunt.hcl": "inputs = {}\n",
+				"catalog/units/u1/terragrunt.hcl": "inputs = {}\n",
+				"catalog/units/u2/terragrunt.hcl": "inputs = {}\n",
+				"catalog/stacks/repeat/terragrunt.stack.hcl": `unit "u" {
+  source = "${get_repo_root()}/catalog/units/u${values.n}"
+  path   = "u"
+}
+
+stack "next" {
+  source  = "${get_repo_root()}/catalog/stacks/repeat"
+  path    = "next"
+  enabled = values.n > 0
+  values  = { n = values.n - 1 }
+}
+`,
+				"other/terragrunt.stack.hcl": `stack "first" {
+  source = "../catalog/stacks/repeat"
+  path   = "first"
+  values = { n = 2 }
+}
+`,
+			},
+			writes: map[string]string{"catalog/units/u0/terragrunt.hcl": "inputs = { name = \"new\" }\n"},
+			want: []string{
+				"other",
+				"other/.terragrunt-stack/first",
+				"other/.terragrunt-stack/first/.terragrunt-stack/next",
+				"other/.terragrunt-stack/first/.terragrunt-stack/next/.terragrunt-stack/next",
+				"other/.terragrunt-stack/first/.terragrunt-stack/next/.terragrunt-stack/next/.terragrunt-stack/u",
+			},
+		},
+		{
 			name:   "module of a unit source",
 			writes: map[string]string{"catalog/modules/app/main.tf": "variable \"name\" {}\n"},
 			want:   []string{"live/.terragrunt-stack/app"},
@@ -250,6 +284,60 @@ func TestWorktreePhase_Integration_StackSourceUnderSymlink(t *testing.T) {
 			opts := options.NewTerragruntOptions()
 			opts.NoCAS = tc.noCAS
 			paths, _ := discoverChangedComponents(t, root, opts, "!./catalog/**")
+			require.ElementsMatch(t, tc.want, paths)
+		})
+	}
+}
+
+func TestWorktreePhase_Integration_ChangedParentLink(t *testing.T) {
+	t.Parallel()
+
+	if helpers.IsWindows() {
+		t.Skip("Windows requires permission to create symlinks")
+	}
+
+	for _, tc := range []struct {
+		parent string
+		config string
+		want   []string
+	}{
+		{
+			parent: "units",
+			config: "app/terragrunt.hcl",
+			want:   []string{"live", "live/.terragrunt-stack/app", "live/.terragrunt-stack/data"},
+		},
+		{
+			parent: "stacks",
+			config: "data/terragrunt.stack.hcl",
+			want:   []string{"live", "live/.terragrunt-stack/data"},
+		},
+	} {
+		t.Run(tc.parent, func(t *testing.T) {
+			t.Parallel()
+
+			root, runner := setupGitRepo(t)
+			helpers.CopyDir(t, stackSourceFixture, root)
+
+			fsys := venvtest.NewOSWithEmptyEnv().FS
+			link := filepath.Join(root, "catalog", tc.parent)
+			v1 := filepath.Join(root, "catalog", "templates-v1")
+			v2 := filepath.Join(root, "catalog", "templates-v2")
+
+			require.NoError(t, fsys.Rename(link, v1))
+			helpers.CopyDir(t, v1, v2)
+
+			path := filepath.Join(v2, tc.config)
+			contents, err := vfs.ReadFile(fsys, path)
+			require.NoError(t, err)
+			require.NoError(t, vfs.WriteFile(fsys, path, append(contents, '\n'), 0o644))
+			require.NoError(t, vfs.Symlink(fsys, "templates-v1", link))
+			commitChanges(t, runner, "Add two templates and link the first")
+
+			require.NoError(t, fsys.Remove(link))
+			require.NoError(t, vfs.Symlink(fsys, "templates-v2", link))
+			commitChanges(t, runner, "Change only the link to the second template")
+
+			paths, _ := discoverChangedComponents(t, root, options.NewTerragruntOptions(), "!./catalog/**")
 			require.ElementsMatch(t, tc.want, paths)
 		})
 	}

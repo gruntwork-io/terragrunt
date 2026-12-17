@@ -223,6 +223,42 @@ unit "db" {
 			want: []string{"catalog/stacks/terragrunt-dir/terragrunt.stack.hcl", "catalog/units/db/terragrunt.hcl"},
 		},
 		{
+			name: "two stack sources that alternate until the last unit",
+			files: map[string]string{
+				"catalog/stacks/a/terragrunt.stack.hcl": `unit "picked" {
+  source = "${get_repo_root()}/catalog/units/${values.unit}"
+  path   = "picked"
+}
+
+stack "b" {
+  source  = "${get_repo_root()}/catalog/stacks/b"
+  path    = "b"
+  enabled = values.unit == "db"
+}
+`,
+				"catalog/stacks/b/terragrunt.stack.hcl": `stack "a" {
+  source = "${get_repo_root()}/catalog/stacks/a"
+  path   = "a"
+  values = { unit = "off" }
+}
+`,
+			},
+			stackCfg: func(string) *config.StackConfig {
+				return &config.StackConfig{Stacks: []*config.Stack{{
+					Name:   "a",
+					Source: "../catalog/stacks/a",
+					Path:   "a",
+					Values: new(cty.ObjectVal(map[string]cty.Value{"unit": cty.StringVal("db")})),
+				}}}
+			},
+			want: []string{
+				"catalog/stacks/a/terragrunt.stack.hcl",
+				"catalog/stacks/b/terragrunt.stack.hcl",
+				"catalog/units/db/terragrunt.hcl",
+				"catalog/units/off/terragrunt.hcl",
+			},
+		},
+		{
 			name: "stack sources that form a cycle",
 			files: map[string]string{
 				"catalog/stacks/a/terragrunt.stack.hcl": `stack "b" {
@@ -330,6 +366,28 @@ func TestMarkStackSourcesAsReadThroughSourceLink(t *testing.T) {
 		"catalog/stacks/alias",
 		"catalog/stacks/alias/terragrunt.stack.hcl",
 		"catalog/stacks/data/terragrunt.stack.hcl",
+		"catalog/units/db/terragrunt.hcl",
+	}), pctx.FilesRead.Paths())
+}
+
+func TestMarkStackSourcesAsReadThroughParentLinks(t *testing.T) {
+	t.Parallel()
+
+	fsys, root := loadStackSourceFixture(t)
+	stackFile := filepath.Join(root, "live", config.DefaultStackFile)
+	require.NoError(t, vfs.Symlink(fsys, "units", filepath.Join(root, "catalog", "current")))
+	require.NoError(t, vfs.Symlink(fsys, "current", filepath.Join(root, "catalog", "alias")))
+
+	ctx, pctx := newTestParsingContext(t, stackFile)
+	pctx = pctx.WithFileReadTracking()
+	v := venvtest.NewWithOSFS().WithFS(fsys)
+	stackCfg := &config.StackConfig{Units: []*config.Unit{{Name: "db", Source: "../catalog/alias/db"}}}
+
+	require.NoError(t, markFixtureStackSources(ctx, v, pctx, stackFile, stackCfg))
+	require.ElementsMatch(t, fixturePaths(root, []string{
+		"catalog/alias",
+		"catalog/current",
+		"catalog/alias/db/terragrunt.hcl",
 		"catalog/units/db/terragrunt.hcl",
 	}), pctx.FilesRead.Paths())
 }

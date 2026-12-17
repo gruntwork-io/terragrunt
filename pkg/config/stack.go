@@ -1643,8 +1643,8 @@ func MarkStackSourcesAsRead(
 		pctx,
 		stackFilePath,
 		stackCfg,
-		map[string][]string{},
-		map[string]struct{}{},
+		map[string][]stackSourceFile{},
+		map[string]*stackSourceVisits{},
 		maxDepth,
 		0,
 	)
@@ -2850,6 +2850,19 @@ func localComponentSource(sourceDir, src string) string {
 	return filepath.Clean(filepath.Join(sourceDir, src))
 }
 
+type stackSourceFile struct {
+	path     string
+	contents []byte
+}
+
+// Recursive siblings share the limit for each active source.
+const maxStackSourceVisits = 128
+
+type stackSourceVisits struct {
+	values []*cty.Value
+	count  int
+}
+
 // markStackSourcesAsRead checks for cycles on the current stack path only.
 func markStackSourcesAsRead(
 	ctx context.Context,
@@ -2860,8 +2873,8 @@ func markStackSourcesAsRead(
 	pctx *ParsingContext,
 	stackFilePath string,
 	stackCfg *StackConfig,
-	walked map[string][]string,
-	ancestors map[string]struct{},
+	walked map[string][]stackSourceFile,
+	ancestors map[string]*stackSourceVisits,
 	maxDepth int,
 	depth int,
 ) error {
@@ -2901,9 +2914,23 @@ func markStackSourcesAsRead(
 		}
 
 		resolved := vfs.ResolveForCompare(view.FS, dir)
-		if _, ok := ancestors[resolved]; ok {
+
+		visits := ancestors[resolved]
+		if visits == nil {
+			visits = &stackSourceVisits{}
+		}
+
+		if visits.count > 0 && (depth >= maxDepth || visits.count >= min(maxDepth, maxStackSourceVisits)) {
 			continue
 		}
+
+		if slices.ContainsFunc(visits.values, func(previous *cty.Value) bool {
+			return previous == stack.Values || previous != nil && stack.Values != nil && previous.RawEquals(*stack.Values)
+		}) {
+			continue
+		}
+
+		visits.count++
 
 		generatedDir := stack.GeneratedPath(filepath.Dir(stackFilePath))
 
@@ -2916,7 +2943,8 @@ func markStackSourcesAsRead(
 
 		nestedFile := filepath.Join(generatedDir, DefaultStackFile)
 
-		ancestors[resolved] = struct{}{}
+		ancestors[resolved] = visits
+		visits.values = append(visits.values, stack.Values)
 		err = markStackSourcesAsRead(
 			ctx,
 			l,
@@ -2932,7 +2960,10 @@ func markStackSourcesAsRead(
 			depth+1,
 		)
 
-		delete(ancestors, resolved)
+		visits.values = visits.values[:len(visits.values)-1]
+		if len(visits.values) == 0 {
+			delete(ancestors, resolved)
+		}
 
 		if err != nil {
 			errs = append(errs, err)
@@ -2951,7 +2982,7 @@ func readGeneratedStack(
 	s *Store,
 	pctx *ParsingContext,
 	sourceDir string,
-	files []string,
+	files []stackSourceFile,
 	generatedDir string,
 	values *cty.Value,
 ) (*StackConfig, error) {
@@ -2963,14 +2994,19 @@ func readGeneratedStack(
 		}
 	}
 
-	for _, file := range files {
-		contents, err := vfs.ReadFile(view.FS, file)
-		if err != nil {
-			return nil, err
+	for i := range files {
+		file := &files[i]
+		if file.contents == nil {
+			contents, err := vfs.ReadFile(view.FS, file.path)
+			if err != nil {
+				return nil, err
+			}
+
+			file.contents = contents
 		}
 
-		dest := filepath.Join(generatedDir, strings.TrimPrefix(file, sourceDir))
-		if err := vfs.WriteFile(layer, dest, contents, configContentPerm); err != nil {
+		dest := filepath.Join(generatedDir, strings.TrimPrefix(file.path, sourceDir))
+		if err := vfs.WriteFile(layer, dest, file.contents, configContentPerm); err != nil {
 			return nil, err
 		}
 	}
@@ -2985,6 +3021,24 @@ func readGeneratedStack(
 	return ReadStackConfigFile(ctx, l, view, s, parsePctx, filepath.Join(generatedDir, DefaultStackFile))
 }
 
+// stackSourceFS records each link that the path resolver follows.
+type stackSourceFS struct {
+	vfs.FS
+	reads *FilesRead
+}
+
+func (f stackSourceFS) LstatIfPossible(name string) (os.FileInfo, bool, error) {
+	info, err := vfs.Lstat(f.FS, name)
+
+	return info, err == nil, err
+}
+
+func (f stackSourceFS) ReadlinkIfPossible(name string) (string, error) {
+	f.reads.Add(name)
+
+	return vfs.Readlink(f.FS, name)
+}
+
 // markSourceAsRead marks the files of a block source as read once and returns its dir, or "" if it is not local.
 func markSourceAsRead(
 	ctx context.Context,
@@ -2992,7 +3046,7 @@ func markSourceAsRead(
 	pctx *ParsingContext,
 	stackFilePath string,
 	source string,
-	walked map[string][]string,
+	walked map[string][]stackSourceFile,
 ) (string, error) {
 	source, err := adjustSourceWithMap(pctx.SourceMap, source, stackFilePath)
 	if err != nil {
@@ -3025,18 +3079,16 @@ func markSourceAsRead(
 		return vfs.ValidateResolvedSymlinkTarget(v.FS, root, path)
 	}
 
-	if info, err := vfs.Lstat(v.FS, dir); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		pctx.FilesRead.Add(dir)
-	}
+	tracked := stackSourceFS{FS: v.FS, reads: pctx.FilesRead}
 
-	resolvePaths := vfs.ResolveForCompare(v.FS, dir) != dir
+	resolvePaths := vfs.ResolveForCompare(tracked, dir) != dir
 	if resolvePaths {
 		if err := checkLink(dir); err != nil {
 			return "", err
 		}
 	}
 
-	var files []string
+	var files []stackSourceFile
 
 	visit := sourceFileVisitor(func(path string, entry fs.DirEntry) error {
 		pctx.FilesRead.Add(path)
@@ -3057,10 +3109,10 @@ func markSourceAsRead(
 			return nil
 		}
 
-		files = append(files, path)
+		files = append(files, stackSourceFile{path: path})
 
 		if resolvePaths {
-			pctx.FilesRead.Add(vfs.ResolveForCompare(v.FS, path))
+			pctx.FilesRead.Add(vfs.ResolveForCompare(tracked, path))
 		}
 
 		return nil

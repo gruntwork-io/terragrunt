@@ -150,7 +150,13 @@ Terragrunt tracks reads anywhere in a stack file and in the stack files it inclu
 
 <Since version="v1.3.0">
 
-A stack also reads the files in the local `source` directory of each enabled `unit` and `stack` block, e.g. `../catalog/units/app/terragrunt.hcl` in the stack above. When the source of a `stack` block holds a stack file, the stack also reads the local sources of the blocks in that file. Terragrunt does not follow a `stack` block whose source is also the source of a stack that contains it. A stack that nests its own source adds only the reads of its first copy. Terragrunt skips `.git`, `.terraform`, and `.terragrunt-cache` directories, and does not mark the files of a remote source as read.
+A stack reads the files in the local `source` directory of each enabled `unit` and `stack` block. In the example above, a change to `../catalog/units/app/terragrunt.hcl` selects the stack. A change to a symlink on the path to that directory also selects the stack.
+
+Terragrunt follows local sources in nested stacks. If a nested stack uses the same source with different `values`, Terragrunt checks the sources for each set of values. For example, a recursive stack can select a different unit at each level.
+
+Terragrunt stops a branch when a stack repeats the same source and values as an ancestor. To limit recursion, Terragrunt checks up to 128 copies of a source across its recursive branches. Separate stacks that use the same source each have their own limit.
+
+Terragrunt skips `.git`, `.terraform`, and `.terragrunt-cache` directories. It does not track files in remote sources.
 
 </Since>
 
