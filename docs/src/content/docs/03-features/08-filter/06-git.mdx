@@ -328,7 +328,9 @@ Removing `"us-west-2"` from `regions.hcl` orphans `app/us-west-2` in the same wa
 
 <Since version="v1.3.0">
 
-The files a stack reads include the files in the local source of each `unit` and `stack` block, and of the blocks in a nested stack file. A change to `units/app/terragrunt.hcl` selects `live` and the three units it generates from `units/app`, also when a `!./units/**` filter excludes the unit templates.
+A stack reads the files in the local source of each enabled `unit` and `stack` block. This rule also applies to enabled blocks in nested stacks.
+
+A change to `units/app/terragrunt.hcl` selects `live` and the three units it generates from `units/app`. The filter `!./units/**` excludes the templates but keeps the stack and its generated units.
 
 </Since>
 

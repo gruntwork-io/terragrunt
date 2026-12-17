@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -309,6 +310,49 @@ unit "db" {
 	}
 }
 
+func TestMarkStackSourcesAsReadThroughSourceLink(t *testing.T) {
+	t.Parallel()
+
+	fsys, root := loadStackSourceFixture(t)
+	stackFile := filepath.Join(root, "live", config.DefaultStackFile)
+	link := filepath.Join(root, "catalog", "stacks", "alias")
+	require.NoError(t, vfs.Symlink(fsys, "data", link))
+
+	ctx, pctx := newTestParsingContext(t, stackFile)
+	pctx = pctx.WithFileReadTracking()
+	require.NoError(t, pctx.Experiments.EnableExperiment(experiment.Symlinks))
+
+	v := venvtest.NewWithOSFS().WithFS(fsys)
+	stackCfg := &config.StackConfig{Stacks: []*config.Stack{{Name: "data", Source: "../catalog/stacks/alias"}}}
+
+	require.NoError(t, markFixtureStackSources(ctx, v, pctx, stackFile, stackCfg))
+	require.ElementsMatch(t, fixturePaths(root, []string{
+		"catalog/stacks/alias",
+		"catalog/stacks/alias/terragrunt.stack.hcl",
+		"catalog/stacks/data/terragrunt.stack.hcl",
+		"catalog/units/db/terragrunt.hcl",
+	}), pctx.FilesRead.Paths())
+}
+
+func TestMarkStackSourcesAsReadRejectsLinkOutsideRepository(t *testing.T) {
+	t.Parallel()
+
+	fsys, root := loadStackSourceFixture(t)
+	stackFile := filepath.Join(root, "live", config.DefaultStackFile)
+	link := filepath.Join(root, "catalog", "stacks", "alias")
+	outside := filepath.Join(filepath.Dir(root), "outside")
+	require.NoError(t, vfs.WriteFile(fsys, filepath.Join(outside, config.DefaultStackFile), nil, 0o644))
+	require.NoError(t, vfs.Symlink(fsys, outside, link))
+
+	ctx, pctx := newTestParsingContext(t, stackFile)
+	pctx = pctx.WithFileReadTracking()
+	v := venvtest.NewWithOSFS().WithFS(fsys)
+	stackCfg := &config.StackConfig{Stacks: []*config.Stack{{Name: "data", Source: "../catalog/stacks/alias"}}}
+
+	require.ErrorIs(t, markFixtureStackSources(ctx, v, pctx, stackFile, stackCfg), vfs.ErrSymlinkEscapes)
+	require.Equal(t, []string{link}, pctx.FilesRead.Paths())
+}
+
 func TestMarkStackSourcesAsReadWithoutTracking(t *testing.T) {
 	t.Parallel()
 
@@ -345,6 +389,41 @@ func TestMarkStackSourcesAsReadSkipsUnreadableDirectory(t *testing.T) {
 		fixturePaths(root, []string{"catalog/units/app/old.hcl", "catalog/units/app/terragrunt.hcl"}),
 		pctx.FilesRead.Paths(),
 	)
+}
+
+func TestMarkStackSourcesAsReadSkipsUnreadableDirectoryInNestedStack(t *testing.T) {
+	t.Parallel()
+
+	fsys, root := loadStackSourceFixture(t)
+	stackFile := filepath.Join(root, "live", config.DefaultStackFile)
+	unreadable := filepath.Join(root, "catalog", "stacks", "data", "private")
+	require.NoError(t, vfs.WriteFile(fsys, filepath.Join(unreadable, "extra.hcl"), []byte("locals {}"), 0o644))
+
+	ctx, pctx := newTestParsingContext(t, stackFile)
+	pctx = pctx.WithFileReadTracking()
+	v := venvtest.NewWithOSFS().WithFS(openErrorFS{FS: fsys, failPath: unreadable})
+	stackCfg := &config.StackConfig{Stacks: []*config.Stack{{Name: "data", Source: "../catalog/stacks/data"}}}
+
+	require.NoError(t, markFixtureStackSources(ctx, v, pctx, stackFile, stackCfg))
+	require.ElementsMatch(t, fixturePaths(root, []string{
+		"catalog/stacks/data/terragrunt.stack.hcl",
+		"catalog/units/db/terragrunt.hcl",
+	}), pctx.FilesRead.Paths())
+}
+
+func TestMarkStackSourcesAsReadReportsUnreadableNestedStackFile(t *testing.T) {
+	t.Parallel()
+
+	fsys, root := loadStackSourceFixture(t)
+	stackFile := filepath.Join(root, "live", config.DefaultStackFile)
+	nestedFile := filepath.Join(root, "catalog", "stacks", "data", config.DefaultStackFile)
+
+	ctx, pctx := newTestParsingContext(t, stackFile)
+	pctx = pctx.WithFileReadTracking()
+	v := venvtest.NewWithOSFS().WithFS(openErrorFS{FS: fsys, failPath: nestedFile})
+	stackCfg := &config.StackConfig{Stacks: []*config.Stack{{Name: "data", Source: "../catalog/stacks/data"}}}
+
+	require.ErrorIs(t, markFixtureStackSources(ctx, v, pctx, stackFile, stackCfg), errOpenFailed)
 }
 
 func TestMarkStackSourcesAsReadReportsInvalidSource(t *testing.T) {

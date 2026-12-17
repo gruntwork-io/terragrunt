@@ -2637,12 +2637,19 @@ func markLocalModuleSourceAsRead(v *venv.Venv, pctx *ParsingContext, rawSource s
 		return nil
 	}
 
-	err := walkSourceFiles(v, pctx, moduleDir, func(path string) {
-		if _, ok := moduleSourceReadExtensions[moduleSourceFileExtension(filepath.Base(path))]; ok {
+	walkFunc := vfs.WalkDir
+	if pctx.Experiments.Evaluate(experiment.Symlinks) {
+		walkFunc = vfs.WalkDirWithSymlinks
+	}
+
+	visit := sourceFileVisitor(func(path string, entry fs.DirEntry) error {
+		if _, ok := moduleSourceReadExtensions[moduleSourceFileExtension(entry.Name())]; ok {
 			pctx.FilesRead.Add(path)
 		}
+
+		return nil
 	})
-	if err != nil {
+	if err := walkFunc(v.FS, moduleDir, visit); err != nil {
 		return fmt.Errorf("marking files of module source %s as read: %w", moduleDir, err)
 	}
 
@@ -3047,14 +3054,9 @@ func hasSiblingAutoInclude(pctx *ParsingContext) bool {
 	return pctx.includes != nil && pctx.includes.AutoIncludePath != ""
 }
 
-// walkSourceFiles skips unreadable entries and cache directories.
-func walkSourceFiles(v *venv.Venv, pctx *ParsingContext, dir string, visit func(path string)) error {
-	walkFunc := vfs.WalkDir
-	if pctx.Experiments.Evaluate(experiment.Symlinks) {
-		walkFunc = vfs.WalkDirWithSymlinks
-	}
-
-	return walkFunc(v.FS, dir, func(path string, d fs.DirEntry, walkErr error) error {
+// sourceFileVisitor skips unreadable entries and cache directories.
+func sourceFileVisitor(visit func(string, fs.DirEntry) error) fs.WalkDirFunc {
+	return func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
@@ -3067,8 +3069,6 @@ func walkSourceFiles(v *venv.Venv, pctx *ParsingContext, dir string, visit func(
 			return util.SkipDirIfIgnorable(d.Name())
 		}
 
-		visit(path)
-
-		return nil
-	})
+		return visit(path, d)
+	}
 }

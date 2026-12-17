@@ -172,8 +172,28 @@ func TestStackExpansionGitFilterSelectsRemovedInstance(t *testing.T) {
 	}
 }
 
-// Both worktrees use the same environment and omit the old shard.
+// The longer Git range includes the removal of the api shard.
 func TestStackExpansionGitFilterNeedsTheStackFileInTheDiff(t *testing.T) {
+	t.Parallel()
+
+	tmpDir, runner := setupExpansionFilterRepo(t)
+	stackFile := filepath.Join(tmpDir, "live", "terragrunt.stack.hcl")
+	writeExpansionFilterFile(t, stackFile, expansionFilterStack(`["web", "api"]`))
+	commitExpansionFilterChanges(t, runner, "Expand the stack over web and api")
+
+	writeExpansionFilterFile(t, stackFile, expansionFilterStack(`["web"]`))
+	commitExpansionFilterChanges(t, runner, "Remove the api shard")
+
+	writeExpansionFilterFile(t, filepath.Join(tmpDir, "catalog", "units", "app", "extra.hcl"), "locals {}\n")
+	commitExpansionFilterChanges(t, runner, "Add a file to the unit source")
+
+	const orphan = "live/.terragrunt-stack/shard/api"
+
+	require.NotContains(t, runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~1...HEAD]'"), orphan)
+	require.Contains(t, runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~2...HEAD]'"), orphan)
+}
+
+func TestStackExpansionGitFilterOmitsOrphanAfterEnvironmentChange(t *testing.T) {
 	// t.Setenv rules out t.Parallel: the iteration set is driven from the environment.
 	tmpDir, runner := setupExpansionFilterRepo(t)
 

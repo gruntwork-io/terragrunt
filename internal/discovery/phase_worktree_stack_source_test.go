@@ -170,7 +170,7 @@ unit "cache" {
 
 			commitChanges(t, runner, "Change the catalog")
 
-			paths, _ := discoverChangedComponents(t, root, "!./catalog/**")
+			paths, _ := discoverChangedComponents(t, root, options.NewTerragruntOptions(), "!./catalog/**")
 			require.ElementsMatch(t, tc.want, paths)
 		})
 	}
@@ -183,22 +183,76 @@ func TestWorktreePhase_Integration_StackSourceUnderSymlink(t *testing.T) {
 		t.Skip("Windows requires permission to create symlinks")
 	}
 
-	root, runner := setupGitRepo(t)
-	helpers.CopyDir(t, stackSourceFixture, root)
+	app := []string{"live", "live/.terragrunt-stack/app"}
 
-	fsys := venvtest.NewOSWithEmptyEnv().FS
-	units := filepath.Join(root, "catalog", "units")
-	templates := filepath.Join(root, "catalog", "templates")
-	require.NoError(t, fsys.Rename(units, templates))
-	require.NoError(t, vfs.Symlink(fsys, "templates", units))
-	commitChanges(t, runner, "Link the unit catalog")
+	for _, tc := range []struct {
+		name    string
+		link    string
+		target  string
+		changed string
+		want    []string
+		noCAS   bool
+	}{
+		{
+			name:    "parent of the unit source",
+			link:    "units",
+			target:  "templates",
+			changed: "templates/app/terragrunt.hcl",
+			want:    app,
+		},
+		{
+			name:    "unit source root",
+			link:    "units/app",
+			target:  "template",
+			changed: "units/template/terragrunt.hcl",
+			want:    app,
+			noCAS:   true,
+		},
+		{
+			name:    "directory inside the unit source",
+			link:    "units/app/files",
+			target:  "../assets",
+			changed: "units/assets/data.json",
+			want:    app,
+			noCAS:   true,
+		},
+		{
+			name:    "nested stack source root",
+			link:    "stacks/data",
+			target:  "template",
+			changed: "units/db/terragrunt.hcl",
+			want: []string{
+				"live",
+				"live/.terragrunt-stack/data",
+				"live/.terragrunt-stack/data/.terragrunt-stack/db",
+			},
+			noCAS: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	app := filepath.Join(templates, "app", "terragrunt.hcl")
-	require.NoError(t, vfs.WriteFile(fsys, app, []byte(`inputs = { name = "app-x" }`), 0o644))
-	commitChanges(t, runner, "Change the app template")
+			root, runner := setupGitRepo(t)
+			helpers.CopyDir(t, stackSourceFixture, root)
 
-	paths, _ := discoverChangedComponents(t, root, "!./catalog/**")
-	require.ElementsMatch(t, []string{"live", "live/.terragrunt-stack/app"}, paths)
+			fsys := venvtest.NewOSWithEmptyEnv().FS
+			link := filepath.Join(root, "catalog", tc.link)
+			require.NoError(t, fsys.Rename(link, filepath.Join(filepath.Dir(link), tc.target)))
+			require.NoError(t, vfs.Symlink(fsys, tc.target, link))
+			commitChanges(t, runner, "Link the catalog source")
+
+			file := filepath.Join(root, "catalog", tc.changed)
+			contents, err := vfs.ReadFile(fsys, file)
+			require.NoError(t, err)
+			require.NoError(t, vfs.WriteFile(fsys, file, append(contents, '\n'), 0o644))
+			commitChanges(t, runner, "Change the source file")
+
+			opts := options.NewTerragruntOptions()
+			opts.NoCAS = tc.noCAS
+			paths, _ := discoverChangedComponents(t, root, opts, "!./catalog/**")
+			require.ElementsMatch(t, tc.want, paths)
+		})
+	}
 }
 
 func TestWorktreePhase_Integration_StackNotGeneratedForUnreadChanges(t *testing.T) {
@@ -212,7 +266,7 @@ func TestWorktreePhase_Integration_StackNotGeneratedForUnreadChanges(t *testing.
 	require.NoError(t, os.WriteFile(unitConfig, []byte("inputs = {\n  name = \"standalone-x\"\n}\n"), 0o644))
 	commitChanges(t, runner, "Change the standalone unit")
 
-	paths, w := discoverChangedComponents(t, root)
+	paths, w := discoverChangedComponents(t, root, options.NewTerragruntOptions())
 	require.ElementsMatch(t, []string{"live/standalone"}, paths)
 	require.Empty(t, w.ReadingAffectedStacks)
 
@@ -225,7 +279,9 @@ func TestWorktreePhase_Integration_StackNotGeneratedForUnreadChanges(t *testing.
 }
 
 // discoverChangedComponents returns the repository paths of the components [HEAD~1...HEAD] selects, and the worktrees.
-func discoverChangedComponents(t *testing.T, root string, extraFilters ...string) ([]string, *worktrees.Worktrees) {
+func discoverChangedComponents(
+	t *testing.T, root string, opts *options.TerragruntOptions, extraFilters ...string,
+) ([]string, *worktrees.Worktrees) {
 	t.Helper()
 
 	l := logger.CreateLogger()
@@ -236,7 +292,6 @@ func discoverChangedComponents(t *testing.T, root string, extraFilters ...string
 	filters, err := filter.ParseFilterQueries(l, append([]string{"[HEAD~1...HEAD]"}, extraFilters...))
 	require.NoError(t, err)
 
-	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = root
 	opts.RootWorkingDir = root
 	opts.Filters = filters
