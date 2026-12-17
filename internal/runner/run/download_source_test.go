@@ -1091,6 +1091,9 @@ func TestSourceMapPreservesLocalPaths(t *testing.T) {
 		"../archive":            "/tmp/path?archive=false",
 		"file:///src":           "../local",
 		"../raw":                "file:///local",
+		"../src":                "https://example.com/repo?ref=v1",
+		"../git":                "git::https://example.com/repo.git",
+		"https://example.com/b": "https://example.com/repo?ref=v1",
 	}
 
 	for _, tc := range []struct {
@@ -1110,6 +1113,10 @@ func TestSourceMapPreservesLocalPaths(t *testing.T) {
 		{source: "file:///src//a%3Fb", want: getter.FileURL(venvtest.Root("/local")).String() + "//a%3Fb"},
 		{source: "../raw//a#b", want: "file:///local//a%23b"},
 		{source: "../raw//50%41", want: "file:///local//50%2541"},
+		{source: "../src//a#b", want: "https://example.com/repo//a%23b?ref=v1"},
+		{source: "../src//50%41", want: "https://example.com/repo//50%2541?ref=v1"},
+		{source: "../git//a b/c#d", want: "git::https://example.com/repo.git//a%20b/c%23d"},
+		{source: "https://example.com/b//a%23b?ref=old", want: "https://example.com/repo//a%23b?ref=v1"},
 	} {
 		t.Run("run/"+tc.source, func(t *testing.T) {
 			t.Parallel()

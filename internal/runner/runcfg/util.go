@@ -202,7 +202,7 @@ func AdjustSourceWithMap(
 		sourceIsURL = false
 	}
 
-	if !sourceIsURL && strings.HasPrefix(destination, "file://") {
+	if !sourceIsURL && strings.Contains(destination, "://") && filepath.VolumeName(destination) == "" {
 		moduleSubdir = (&url.URL{Path: moduleSubdir}).EscapedPath()
 	}
 
