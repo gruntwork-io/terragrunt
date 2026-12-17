@@ -1394,26 +1394,47 @@ func collectUnitOutput(
 
 	jsonBytes, err := getOutputJSONWithCaching(ctx, l, v, s, pctx, unitConfigPath)
 	if err != nil {
-		if !shouldFallBackToMockOutputs(pctx, err) || !read.dep.shouldReturnMockOutputs(pctx) {
+		if !shouldFallBackToMockOutputs(pctx, err) {
 			return cty.NilVal, false, StackUnitOutputFetchError{UnitName: unit.Name, Err: err}
 		}
 
-		mock, ok, mockErr := read.stackUnitMock(pctx, dependencyConfig, unitAddress)
-		if mockErr != nil {
-			return cty.NilVal, false, mockErr
+		if read.dep.shouldReturnMockOutputs(pctx) {
+			mock, ok, mockErr := read.stackUnitMock(pctx, dependencyConfig, unitAddress)
+			if mockErr != nil {
+				return cty.NilVal, false, mockErr
+			}
+
+			if ok {
+				return mock, true, nil
+			}
+
+			l.Warnf(
+				"Stack unit %s has no remote state at %s yet, skipping",
+				unit.Name,
+				unitConfigPath,
+			)
+
+			return cty.NilVal, false, nil
 		}
 
-		if ok {
-			return mock, true, nil
+		// A unit that declares no outputs contributes none, so a state object that does not
+		// exist yet leaves it out of the stack outputs, as an empty state does, instead of
+		// failing the dependent. The dependent setting a mock entry for the unit that the
+		// current command may not read still fails: those outputs are expected, and dropping
+		// the unit silently would hide that the unit has not been applied.
+		if !read.declaresOutputs() {
+			if _, hasMock, mockErr := unitAddress.mock(dependencyConfig); mockErr == nil && !hasMock {
+				l.Warnf(
+					"Stack unit %s has no remote state at %s yet and declares no outputs, skipping",
+					unit.Name,
+					unitConfigPath,
+				)
+
+				return cty.NilVal, false, nil
+			}
 		}
 
-		l.Warnf(
-			"Stack unit %s has no remote state at %s yet, skipping",
-			unit.Name,
-			unitConfigPath,
-		)
-
-		return cty.NilVal, false, nil
+		return cty.NilVal, false, StackUnitOutputFetchError{UnitName: unit.Name, Err: err}
 	}
 
 	outputMap, err := TerraformOutputJSONToCtyValueMap(unitConfigPath, jsonBytes)

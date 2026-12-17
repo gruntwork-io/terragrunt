@@ -194,6 +194,11 @@ func stackUnitRead(
 	return unitDep.withDeclared(pctx, declared), nil
 }
 
+// declaresOutputs reports whether the unit d reads declares an output in its outputs block.
+func (d declaredDependency) declaresOutputs() bool {
+	return d.outputs != nil && d.outputs.config != nil && len(d.outputs.config.Outputs) > 0
+}
+
 // stackUnitMock returns the mock value of the stack unit at address, false when the command reads none.
 func (d declaredDependency) stackUnitMock(
 	pctx *ParsingContext,
