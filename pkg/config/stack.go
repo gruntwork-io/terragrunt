@@ -1569,13 +1569,7 @@ func copyFiles(
 		return nil
 	}
 
-	localSrc := cp.src
-
-	if !filepath.IsAbs(cp.src) {
-		localSrc = filepath.Join(cp.sourceDir, cp.src)
-	}
-
-	localSrc = filepath.Clean(localSrc)
+	localSrc := localComponentSource(cp.sourceDir, cp.src)
 
 	if err := util.CopyFolderContentsWithFilter(
 		l,
@@ -1619,6 +1613,40 @@ func isLocal(fsys vfs.FS, workingDir, src string) bool {
 	}
 
 	return strings.HasPrefix(src, "file://")
+}
+
+// MarkStackSourcesAsRead marks the files in the local sources of the blocks of stackCfg and its nested stacks as read.
+func MarkStackSourcesAsRead(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *Store,
+	pctx *ParsingContext,
+	stackFilePath string,
+	stackCfg *StackConfig,
+	maxDepth int,
+) error {
+	if !pctx.FilesRead.Tracking() {
+		return nil
+	}
+
+	layer := vfs.NewMemMapFS()
+	view := v.WithFS(vfs.NewOverlayFS(v.FS, layer))
+
+	return markStackSourcesAsRead(
+		ctx,
+		l,
+		view,
+		layer,
+		s,
+		pctx,
+		stackFilePath,
+		stackCfg,
+		map[string]struct{}{},
+		map[string]struct{}{},
+		maxDepth,
+		0,
+	)
 }
 
 // ReadOutputs retrieves the OpenTofu/Terraform output JSON for this unit, converts it into a map of cty.Values,
@@ -2810,4 +2838,208 @@ func casFailureIsFinal(err error) bool {
 		errors.Is(err, cas.ErrRewriteIncomplete) ||
 		errors.Is(err, getter.ErrSubdirNotResolved) ||
 		errors.As(err, &packageErr)
+}
+
+// localComponentSource returns the directory of a local unit or stack source, resolved against sourceDir.
+func localComponentSource(sourceDir, src string) string {
+	if filepath.IsAbs(src) {
+		return filepath.Clean(src)
+	}
+
+	return filepath.Clean(filepath.Join(sourceDir, src))
+}
+
+// markStackSourcesAsRead checks for cycles on the current stack path only.
+func markStackSourcesAsRead(
+	ctx context.Context,
+	l log.Logger,
+	view *venv.Venv,
+	layer vfs.FS,
+	s *Store,
+	pctx *ParsingContext,
+	stackFilePath string,
+	stackCfg *StackConfig,
+	walked map[string]struct{},
+	ancestors map[string]struct{},
+	maxDepth int,
+	depth int,
+) error {
+	if depth > maxDepth {
+		return inthclparse.StackRecursionDepthExceededError{
+			MaxDepth: maxDepth,
+			StackDir: filepath.Dir(stackFilePath),
+		}
+	}
+
+	var errs []error
+
+	for _, unit := range stackCfg.Units {
+		if !unit.IsEnabled() {
+			continue
+		}
+
+		if _, err := markSourceAsRead(view, pctx, stackFilePath, unit.Source, walked); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	for _, stack := range stackCfg.Stacks {
+		if !stack.IsEnabled() {
+			continue
+		}
+
+		dir, err := markSourceAsRead(view, pctx, stackFilePath, stack.Source, walked)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		if dir == "" || !vfs.Exists(view.FS, filepath.Join(dir, DefaultStackFile)) {
+			continue
+		}
+
+		if _, ok := ancestors[dir]; ok {
+			continue
+		}
+
+		generatedDir := stack.GeneratedPath(filepath.Dir(stackFilePath))
+
+		nestedCfg, err := readGeneratedStack(ctx, l, view, layer, s, pctx, dir, generatedDir, stack.Values)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("reading the sources of %s: %w", filepath.Join(dir, DefaultStackFile), err))
+
+			continue
+		}
+
+		nestedFile := filepath.Join(generatedDir, DefaultStackFile)
+
+		ancestors[dir] = struct{}{}
+		err = markStackSourcesAsRead(
+			ctx,
+			l,
+			view,
+			layer,
+			s,
+			pctx,
+			nestedFile,
+			nestedCfg,
+			walked,
+			ancestors,
+			maxDepth,
+			depth+1,
+		)
+
+		delete(ancestors, dir)
+
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// readGeneratedStack copies sourceDir and values to generatedDir in layer and reads the stack file in view untracked.
+func readGeneratedStack(
+	ctx context.Context,
+	l log.Logger,
+	view *venv.Venv,
+	layer vfs.FS,
+	s *Store,
+	pctx *ParsingContext,
+	sourceDir string,
+	generatedDir string,
+	values *cty.Value,
+) (*StackConfig, error) {
+	if util.HasPathPrefix(generatedDir, sourceDir) {
+		return nil, util.CopyDestinationInsideSourceError{
+			Source:      sourceDir,
+			Destination: generatedDir,
+			RelDest:     strings.TrimPrefix(generatedDir, sourceDir+string(filepath.Separator)),
+		}
+	}
+
+	var files []string
+
+	err := vfs.WalkDir(view.FS, sourceDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if d.IsDir() {
+			return util.SkipDirIfIgnorable(d.Name())
+		}
+
+		if vfs.IsFile(view.FS, path) {
+			files = append(files, path)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	for _, file := range files {
+		contents, err := vfs.ReadFile(view.FS, file)
+		if err != nil {
+			return nil, err
+		}
+
+		dest := filepath.Join(generatedDir, strings.TrimPrefix(file, sourceDir))
+		if err := vfs.WriteFile(layer, dest, contents, configContentPerm); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := writeValues(l, layer, values, generatedDir); err != nil {
+		return nil, err
+	}
+
+	parsePctx := pctx.Clone()
+	parsePctx.FilesRead = nil
+
+	return ReadStackConfigFile(ctx, l, view, s, parsePctx, filepath.Join(generatedDir, DefaultStackFile))
+}
+
+// markSourceAsRead marks the files of a block source as read once and returns its dir, or "" if it is not local.
+func markSourceAsRead(
+	v *venv.Venv,
+	pctx *ParsingContext,
+	stackFilePath string,
+	source string,
+	walked map[string]struct{},
+) (string, error) {
+	source, err := adjustSourceWithMap(pctx.SourceMap, source, stackFilePath)
+	if err != nil {
+		return "", err
+	}
+
+	dir := localComponentSource(filepath.Dir(stackFilePath), source)
+	if !vfs.Exists(v.FS, dir) {
+		return "", nil
+	}
+
+	if _, ok := walked[dir]; ok {
+		return dir, nil
+	}
+
+	walked[dir] = struct{}{}
+
+	resolved := vfs.ResolveForCompare(v.FS, dir)
+
+	err = walkSourceFiles(v, pctx, dir, func(path string) {
+		pctx.FilesRead.Add(path)
+
+		// Git records files under the target path of a directory symlink.
+		if resolved != dir && path != dir {
+			pctx.FilesRead.Add(filepath.Join(resolved, strings.TrimPrefix(path, dir)))
+		}
+	})
+	if err != nil {
+		return "", fmt.Errorf("marking files of %s as read: %w", dir, err)
+	}
+
+	return dir, nil
 }

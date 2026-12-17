@@ -365,6 +365,20 @@ func trackStackComponentReads(
 		return nil
 	}
 
+	err = config.MarkStackSourcesAsRead(
+		ctx,
+		l,
+		v,
+		s,
+		pctx,
+		stackFilePath,
+		stackCfg,
+		inthclparse.DefaultMaxStackRecursionDepth,
+	)
+	if err != nil {
+		l.Debugf("Discovery: read tracking for the sources of %s is incomplete: %v", stackFilePath, err)
+	}
+
 	autoIncludes, err := config.StackAutoIncludes(ctx, l, v, s, pctx, stackFilePath, stackCfg)
 	if err != nil {
 		l.Debugf("Discovery: read tracking for %s stopped early: %v", stackFilePath, err)

@@ -2637,33 +2637,10 @@ func markLocalModuleSourceAsRead(v *venv.Venv, pctx *ParsingContext, rawSource s
 		return nil
 	}
 
-	walkFunc := vfs.WalkDir
-	if pctx.Experiments.Evaluate(experiment.Symlinks) {
-		walkFunc = vfs.WalkDirWithSymlinks
-	}
-
-	err := walkFunc(v.FS, moduleDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			// Skip unreadable entries rather than aborting the whole walk.
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-
-			return nil
+	err := walkSourceFiles(v, pctx, moduleDir, func(path string) {
+		if _, ok := moduleSourceReadExtensions[moduleSourceFileExtension(filepath.Base(path))]; ok {
+			pctx.FilesRead.Add(path)
 		}
-
-		if d.IsDir() {
-			return util.SkipDirIfIgnorable(d.Name())
-		}
-
-		ext := moduleSourceFileExtension(d.Name())
-		if _, ok := moduleSourceReadExtensions[ext]; !ok {
-			return nil
-		}
-
-		pctx.FilesRead.Add(path)
-
-		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("marking files of module source %s as read: %w", moduleDir, err)
@@ -3068,4 +3045,30 @@ func siblingAutoIncludePath(pctx *ParsingContext, cfgPath string) (string, bool)
 // hasSiblingAutoInclude reports whether a sibling autoinclude is registered for this parse.
 func hasSiblingAutoInclude(pctx *ParsingContext) bool {
 	return pctx.includes != nil && pctx.includes.AutoIncludePath != ""
+}
+
+// walkSourceFiles skips unreadable entries and cache directories.
+func walkSourceFiles(v *venv.Venv, pctx *ParsingContext, dir string, visit func(path string)) error {
+	walkFunc := vfs.WalkDir
+	if pctx.Experiments.Evaluate(experiment.Symlinks) {
+		walkFunc = vfs.WalkDirWithSymlinks
+	}
+
+	return walkFunc(v.FS, dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+
+			return nil
+		}
+
+		if d.IsDir() {
+			return util.SkipDirIfIgnorable(d.Name())
+		}
+
+		visit(path)
+
+		return nil
+	})
 }

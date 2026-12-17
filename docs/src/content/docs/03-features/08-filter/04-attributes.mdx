@@ -8,6 +8,7 @@ sidebar:
 
 import { Aside } from '@astrojs/starlight/components';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
+import Since from '@components/Since.astro';
 
 Match units and stacks by their configuration attributes.
 
@@ -146,6 +147,12 @@ unit "app" {
 ```
 
 Terragrunt tracks reads anywhere in a stack file and in the stack files it includes, except inside [`autoinclude`](/reference/hcl/blocks/autoinclude/) blocks.
+
+<Since version="v1.3.0">
+
+A stack also reads the files in the local `source` directory of each enabled `unit` and `stack` block, e.g. `../catalog/units/app/terragrunt.hcl` in the stack above. When the source of a `stack` block holds a stack file, the stack also reads the local sources of the blocks in that file. Terragrunt does not follow a `stack` block whose source is also the source of a stack that contains it. A stack that nests its own source adds only the reads of its first copy. Terragrunt skips `.git`, `.terraform`, and `.terragrunt-cache` directories, and does not mark the files of a remote source as read.
+
+</Since>
 
 <Aside type="caution">
 A file read inside an `autoinclude` block is not marked as read. Terragrunt reads the file when it generates the stack and writes its content into the generated unit, so the unit does not read the file either. When the file changes, reading filters and Git filters do not regenerate the stack, and the unit keeps the old content. Read the file in `locals` and reference the local from the `autoinclude` block:

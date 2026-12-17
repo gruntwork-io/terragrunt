@@ -172,10 +172,7 @@ func TestStackExpansionGitFilterSelectsRemovedInstance(t *testing.T) {
 	}
 }
 
-// TestStackExpansionGitFilterNeedsTheStackFileInTheDiff pins the limit of orphan discovery.
-// An iteration set driven from outside the repository shrinks without touching the stack file
-// or anything it reads. The diff then gives Terragrunt nothing to compare, and the instance
-// that disappeared never shows up, even though its directory is still on disk.
+// Both worktrees use the same environment and omit the old shard.
 func TestStackExpansionGitFilterNeedsTheStackFileInTheDiff(t *testing.T) {
 	// t.Setenv rules out t.Parallel: the iteration set is driven from the environment.
 	tmpDir, runner := setupExpansionFilterRepo(t)
@@ -203,9 +200,9 @@ func TestStackExpansionGitFilterNeedsTheStackFileInTheDiff(t *testing.T) {
 
 	require.DirExists(t, filepath.Join(tmpDir, "live", ".terragrunt-stack", "shard", "api"))
 
-	assert.ElementsMatch(
+	require.ElementsMatch(
 		t,
-		[]string{"catalog/units/app"},
+		[]string{"catalog/units/app", "live", "live/.terragrunt-stack/shard/web"},
 		runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~1...HEAD]'"),
 	)
 }
@@ -370,9 +367,9 @@ func TestStackExpansionSelectionIgnoresStaleGeneratedDirectory(t *testing.T) {
 	)
 	commitExpansionFilterChanges(t, runner, "Touch the catalog unit")
 
-	assert.ElementsMatch(
+	require.ElementsMatch(
 		t,
-		[]string{"catalog/units/app"},
+		[]string{"catalog/units/app", "live", "live/.terragrunt-stack/shard/web"},
 		runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~1...HEAD]'"),
 	)
 }

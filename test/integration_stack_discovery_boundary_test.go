@@ -139,9 +139,10 @@ func TestStackDiscoveryBoundaryGitFilterSkipsCatalog(t *testing.T) {
 			expected: []string{"live/accounts/my-account"},
 		},
 		{
-			name:    "find with catalog stack file change",
-			changed: boundaryStackCatalogFile,
-			command: "find",
+			name:     "find with catalog stack file change",
+			changed:  boundaryStackCatalogFile,
+			command:  "find",
+			expected: []string{"live/accounts/my-account", boundaryStackGeneratedDir},
 		},
 		{name: "stack generate with read file change", changed: boundaryStackRolesFile, command: "stack generate"},
 		{name: "stack generate with live stack file change", changed: boundaryStackLiveStackFile, command: "stack generate"},
@@ -214,6 +215,12 @@ func TestStackDiscoveryBoundaryGitFilterBoundsTargets(t *testing.T) {
 			name:    "changed catalog unit outside the boundary",
 			changed: boundaryStackCatalogUnit,
 			args:    boundaryStackBoundedFilter,
+			expected: []string{
+				"live/accounts/my-account",
+				boundaryStackGeneratedDir,
+				boundaryStackGeneratedDir + "/.terragrunt-stack/account",
+				boundaryStackRolesUnitDir,
+			},
 		},
 		{
 			name:    "removed catalog unit outside the boundary",

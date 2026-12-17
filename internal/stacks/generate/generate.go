@@ -206,7 +206,9 @@ func (g *Generator) generateStacks(
 	}
 
 	// The two sides of a pair can generate the same nested stack at different levels, so matching waits for the last one.
-	return recordGeneratedReadingAffected(l, wts, slices.Collect(maps.Values(foundStacks)))
+	recordGeneratedReadingAffected(l, wts, slices.Collect(maps.Values(foundStacks)))
+
+	return nil
 }
 
 // warnOnRepeatedClaims logs a warning when a stack file is claimed by more than
@@ -655,12 +657,7 @@ func appendStackFilePaths(
 	return dst, nil
 }
 
-// worktreeStacksToGenerate returns a slice of stacks that need to be generated from the worktree stacks.
-// When reading filters are present (a stack reads a file that was added, changed, or deleted in the diff),
-// it also identifies which stacks are affected and records them on the Worktrees object so that the worktree
-// discovery phase can walk them for unit-level changes. A changed or added file is matched against the "to"
-// stacks; a deleted file is matched against the "from" stacks, since that is the only side where it still
-// exists. The stack walk boundary from stackOpts, mirrored into each worktree, restricts both sets of stacks.
+// worktreeStacksToGenerate selects stacks within the boundary and records pairs that read files in the diff.
 func worktreeStacksToGenerate(
 	ctx context.Context,
 	l log.Logger,
@@ -755,13 +752,14 @@ func worktreeStacksToGenerate(
 	for _, pair := range w.WorktreePairs {
 		fromFilters, toFilters := pair.FromFilters, pair.ToFilters
 
-		// Evaluate every reading filter, not just the first: a stack matches one filter per file it reads.
-		// The from filters mix deleted-file reading filters with path filters for genuine removals, so the
-		// partition isolates the reading ones.
 		toReadFilters, _ := toFilters.PartitionReadingFilters()
 		deletedReadFilters, _ := fromFilters.PartitionReadingFilters()
+		generateAll := len(toReadFilters) > 0 || len(deletedReadFilters) > 0
 
-		if len(toReadFilters) == 0 && len(deletedReadFilters) == 0 {
+		fromReads, toReads := pair.StackReads()
+		readsStacks := len(fromReads) > 0 || len(toReads) > 0
+
+		if !generateAll && !readsStacks {
 			continue
 		}
 
@@ -781,7 +779,7 @@ func worktreeStacksToGenerate(
 				s,
 				opts,
 				pair.FromWorktree,
-				len(deletedReadFilters) > 0,
+				len(deletedReadFilters) > 0 || readsStacks,
 				boundary,
 			)
 			if err != nil {
@@ -797,7 +795,7 @@ func worktreeStacksToGenerate(
 				s,
 				opts,
 				pair.ToWorktree,
-				len(toReadFilters) > 0,
+				len(toReadFilters) > 0 || readsStacks,
 				boundary,
 			)
 			if err != nil {
@@ -806,17 +804,23 @@ func worktreeStacksToGenerate(
 				return nil
 			}
 
-			for _, c := range allFromStacks {
-				stacksToGenerate.EnsureComponent(c)
+			if generateAll {
+				for _, c := range slices.Concat(allFromStacks, allToStacks) {
+					stacksToGenerate.EnsureComponent(c)
+				}
 			}
 
-			for _, c := range allToStacks {
-				stacksToGenerate.EnsureComponent(c)
-			}
-
-			if err := recordReadingAffectedPairs(l, pair, allFromStacks, allToStacks, recordReadingAffected); err != nil {
-				recordErr(err)
-			}
+			recordReadingAffectedPairs(
+				l,
+				pair,
+				allFromStacks,
+				allToStacks,
+				func(fromStack, toStack *component.Stack, rel string) {
+					stacksToGenerate.EnsureComponent(fromStack)
+					stacksToGenerate.EnsureComponent(toStack)
+					recordReadingAffected(fromStack, toStack, rel)
+				},
+			)
 
 			return nil
 		})
@@ -835,11 +839,7 @@ func worktreeStacksToGenerate(
 	return stacksToGenerate.ToComponents(), nil
 }
 
-// discoverStacksUnder discovers the stacks under the symlink-resolved stackDir. A directory inside a
-// comparison worktree is walked like the rest of that worktree, parsing stacks when any pair reading that
-// worktree has reading filters for it, since pairs whose expressions share a reference share its worktree.
-// Any other directory is walked like the working directory, keeping the user's stack filters and discovery
-// boundary. workingDir is opts.WorkingDir with symlinks resolved.
+// discoverStacksUnder tracks stack reads for all Git expressions that share a worktree.
 func discoverStacksUnder(
 	ctx context.Context,
 	l log.Logger,
@@ -857,18 +857,20 @@ func discoverStacksUnder(
 
 	if wts != nil {
 		for _, pair := range wts.WorktreePairs {
+			fromReads, toReads := pair.StackReads()
+
 			if pair.ToWorktree.Path != "" && vfs.Within(v.FS, pair.ToWorktree.Path, stackDir) {
 				toReadFilters, _ := pair.ToFilters.PartitionReadingFilters()
 
 				wt = &pair.ToWorktree
-				readFiles = readFiles || len(toReadFilters) > 0
+				readFiles = readFiles || len(toReadFilters) > 0 || len(toReads) > 0
 			}
 
 			if pair.FromWorktree.Path != "" && vfs.Within(v.FS, pair.FromWorktree.Path, stackDir) {
 				deletedReadFilters, _ := pair.FromFilters.PartitionReadingFilters()
 
 				wt = &pair.FromWorktree
-				readFiles = readFiles || len(deletedReadFilters) > 0
+				readFiles = readFiles || len(deletedReadFilters) > 0 || len(fromReads) > 0
 			}
 		}
 	}
@@ -922,9 +924,9 @@ func discoverWorktreeStacksUnder(
 // recordGeneratedReadingAffected records the stacks found after generation that read a file diffed by their
 // comparison pair, as worktreeStacksToGenerate does for the stacks that exist before generation. A pair that
 // is already recorded or changed in the diff is skipped.
-func recordGeneratedReadingAffected(l log.Logger, wts *worktrees.Worktrees, stacks component.Components) error {
+func recordGeneratedReadingAffected(l log.Logger, wts *worktrees.Worktrees, stacks component.Components) {
 	if wts == nil {
-		return nil
+		return
 	}
 
 	byWorktree := make(map[string]component.Components, len(stacks))
@@ -961,19 +963,14 @@ func recordGeneratedReadingAffected(l log.Logger, wts *worktrees.Worktrees, stac
 	}
 
 	for _, pair := range wts.WorktreePairs {
-		err := recordReadingAffectedPairs(
+		recordReadingAffectedPairs(
 			l,
 			pair,
 			byWorktree[pair.FromWorktree.Path],
 			byWorktree[pair.ToWorktree.Path],
 			record,
 		)
-		if err != nil {
-			return err
-		}
 	}
-
-	return nil
 }
 
 // recordReadingAffectedPairs passes record each stack in toStacks that reads a file changed or added by
@@ -985,17 +982,11 @@ func recordReadingAffectedPairs(
 	fromStacks component.Components,
 	toStacks component.Components,
 	record func(fromStack, toStack *component.Stack, rel string),
-) error {
-	toReadFilters, _ := pair.ToFilters.PartitionReadingFilters()
-	deletedReadFilters, _ := pair.FromFilters.PartitionReadingFilters()
-
-	matchedToStacks, err := stacksReadingFiles(l, toReadFilters, toStacks)
-	if err != nil {
-		return err
-	}
+) {
+	fromReads, toReads := pair.StackReads()
 
 	// A stack missing from the "from" side is a fresh addition already covered by stackDiff.Added.
-	for _, toStack := range matchedToStacks {
+	for _, toStack := range stacksReadingPaths(l, toStacks, pair.ToWorktree.Path, toReads) {
 		rel, err := filepath.Rel(pair.ToWorktree.Path, toStack.Path())
 		if err != nil {
 			continue
@@ -1009,13 +1000,8 @@ func recordReadingAffectedPairs(
 		record(fromStack, toStack, rel)
 	}
 
-	matchedFromStacks, err := stacksReadingFiles(l, deletedReadFilters, fromStacks)
-	if err != nil {
-		return err
-	}
-
 	// A stack missing from the "to" side is a genuine removal already covered by stackDiff.Removed.
-	for _, fromStack := range matchedFromStacks {
+	for _, fromStack := range stacksReadingPaths(l, fromStacks, pair.FromWorktree.Path, fromReads) {
 		rel, err := filepath.Rel(pair.FromWorktree.Path, fromStack.Path())
 		if err != nil {
 			continue
@@ -1028,8 +1014,6 @@ func recordReadingAffectedPairs(
 
 		record(fromStack, toStack, rel)
 	}
-
-	return nil
 }
 
 // discoverStacks discovers stacks in a worktree.
@@ -1112,39 +1096,43 @@ func findStackByRelPath(
 	return nil
 }
 
-// stacksReadingFiles returns the stacks among components that read a file targeted by any of the given
-// reading filters, deduplicated by path. The components must have been discovered with readFiles enabled
-// so their Reading attribute is populated.
-func stacksReadingFiles(
+// stacksReadingPaths matches reads against exact paths relative to the worktree root.
+func stacksReadingPaths(
 	l log.Logger,
-	readingFilters filter.Filters,
 	components component.Components,
-) ([]*component.Stack, error) {
-	seen := make(map[string]struct{})
-	matched := make([]*component.Stack, 0, len(readingFilters))
+	worktreePath string,
+	paths []string,
+) []*component.Stack {
+	if len(paths) == 0 {
+		return nil
+	}
 
-	for _, f := range readingFilters {
-		evaluated, err := filter.Evaluate(l, filter.EvaluationContext{}, f.Expression(), components)
-		if err != nil {
-			return nil, err
+	diffed := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		diffed[p] = struct{}{}
+	}
+
+	matched := make([]*component.Stack, 0, len(components))
+
+	for _, c := range components {
+		stack, ok := c.(*component.Stack)
+		if !ok {
+			continue
 		}
 
-		for _, c := range evaluated {
-			stack, ok := c.(*component.Stack)
-			if !ok {
-				continue
-			}
+		if slices.ContainsFunc(stack.Reading(), func(read string) bool {
+			rel, err := filepath.Rel(worktreePath, read)
+			_, ok := diffed[filepath.ToSlash(rel)]
 
-			if _, ok := seen[stack.Path()]; ok {
-				continue
-			}
+			return err == nil && ok
+		}) {
+			l.Debugf("Stack %s reads a file the diff changes", stack.Path())
 
-			seen[stack.Path()] = struct{}{}
 			matched = append(matched, stack)
 		}
 	}
 
-	return matched, nil
+	return matched
 }
 
 // StackDiscoveryFilters returns the filters that select which stacks a generation run

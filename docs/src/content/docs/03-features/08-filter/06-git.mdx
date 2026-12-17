@@ -8,6 +8,7 @@ sidebar:
 
 import { Aside } from '@astrojs/starlight/components';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
+import Since from '@components/Since.astro';
 
 Match units and stacks based on changes between Git references. This is useful for targeting infrastructure that has been modified, added, or removed between commits, branches, or tags.
 
@@ -324,6 +325,12 @@ Removing `"us-west-2"` from `regions.hcl` orphans `app/us-west-2` in the same wa
           - terragrunt.hcl
 
 </FileTree>
+
+<Since version="v1.3.0">
+
+The files a stack reads include the files in the local source of each `unit` and `stack` block, and of the blocks in a nested stack file. A change to `units/app/terragrunt.hcl` selects `live` and the three units it generates from `units/app`, also when a `!./units/**` filter excludes the unit templates.
+
+</Since>
 
 ### Changes outside the diff
 
