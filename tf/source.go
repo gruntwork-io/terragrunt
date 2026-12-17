@@ -238,7 +238,7 @@ func ToSourceURL(source string, workingDir string) (*url.URL, error) {
 
 	// The go-getter library is what Terraform's init command uses to download source URLs. Use that library to
 	// parse the URL.
-	rawSourceURLWithGetter, err := getter.Detect(source, workingDir, getter.Detectors)
+	rawSourceURLWithGetter, err := getter.Detect(source, workingDir, sourceDetectors)
 	if err != nil {
 		return nil, errors.New(err)
 	}
@@ -365,4 +365,32 @@ func getForcedGetter(sourceURL string) (string, string) {
 	}
 
 	return "", sourceURL
+}
+
+// sourceDetectors is getter.Detectors with fileDetector in place of getter.FileDetector.
+var sourceDetectors = []getter.Detector{
+	new(getter.GitHubDetector),
+	new(getter.GitLabDetector),
+	new(getter.GitDetector),
+	new(getter.BitBucketDetector),
+	new(getter.S3Detector),
+	new(getter.GCSDetector),
+	new(fileDetector),
+}
+
+// fileDetector is getter.FileDetector with an escaped path in the file URL.
+type fileDetector struct{}
+
+func (fileDetector) Detect(src, pwd string) (string, bool, error) {
+	// The go-getter query in src, such as archive=false, is not part of the path.
+	srcPath, query, _ := strings.Cut(src, "?")
+
+	out, ok, err := new(getter.FileDetector).Detect(srcPath, pwd)
+	if !ok || err != nil {
+		return out, ok, err
+	}
+
+	u := &url.URL{Scheme: "file", Path: strings.TrimPrefix(out, "file://"), RawQuery: query}
+
+	return u.String(), true, nil
 }

@@ -502,6 +502,53 @@ func copyFolder(t *testing.T, src string, dest string) {
 	require.NoError(t, err)
 }
 
+func TestDownloadTerraformSourceIfNecessaryURLCharactersInPath(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		parent    string
+		source    string
+		sourceDir string
+	}{
+		{name: "hash in the unit path", parent: "C#", source: ".", sourceDir: "app"},
+		{name: "percent sign in the unit path", parent: "100%", source: ".", sourceDir: "app"},
+		{name: "percent escape in the unit path", parent: "50%41", source: ".", sourceDir: "app"},
+		{name: "relative source with a query", parent: "C#", source: "../modules/vpc?ref=v1", sourceDir: "modules/vpc"},
+	}
+
+	logger := log.New()
+	logger.SetOptions(log.WithOutput(io.Discard))
+
+	// The cases run in sequence: go-getter v1 shares its getters between downloads.
+	for _, tc := range testCases {
+		root := filepath.Join(tmpDir(t), tc.parent)
+		unitDir := filepath.Join(root, "app")
+		sourceDir := filepath.Join(root, filepath.FromSlash(tc.sourceDir))
+
+		require.NoError(t, os.MkdirAll(unitDir, 0o755), tc.name)
+		require.NoError(t, os.MkdirAll(sourceDir, 0o755), tc.name)
+		require.NoError(t, os.WriteFile(filepath.Join(sourceDir, "main.tf"), []byte("# source\n"), 0o644), tc.name)
+
+		terraformSource, err := tf.NewSource(tc.source, filepath.Join(unitDir, ".terragrunt-cache"), unitDir, logger, false)
+		require.NoError(t, err, tc.name)
+
+		terragruntOptions, err := options.NewTerragruntOptionsForTest(filepath.Join(unitDir, "terragrunt.hcl"))
+		require.NoError(t, err, tc.name)
+
+		terragruntOptions.Logger = logger
+
+		err = run.DownloadTerraformSourceIfNecessary(
+			context.Background(),
+			terraformSource,
+			terragruntOptions,
+			&config.TerragruntConfig{Terraform: &config.TerraformConfig{}},
+		)
+		require.NoError(t, err, tc.name)
+		assert.FileExists(t, filepath.Join(terraformSource.WorkingDir, "main.tf"), tc.name)
+	}
+}
+
 // TestUpdateGettersExcludeFromCopy verifies the correct behavior of updateGetters with ExcludeFromCopy configuration
 func TestUpdateGettersExcludeFromCopy(t *testing.T) {
 	t.Parallel()

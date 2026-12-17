@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -112,4 +115,61 @@ func TestRegressionSupportForGitRemoteCodecommit(t *testing.T) {
 
 	require.Equal(t, "git::codecommit::ap-northeast-1://my_app_modules", actualRootRepo.String())
 	require.Equal(t, "my-app/modules/main-module", actualModulePath)
+}
+
+func TestToSourceURLEscapesFilePath(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		parent    string
+		source    string
+		wantPath  string
+		wantQuery string
+	}{
+		{name: "hash in the working directory", parent: "C#", source: ".", wantPath: "app"},
+		{name: "percent sign in the working directory", parent: "100%", source: ".", wantPath: "app"},
+		{name: "percent escape in the working directory", parent: "50%41", source: ".", wantPath: "app"},
+		{name: "question mark in the working directory", parent: "q?", source: ".", wantPath: "app"},
+		{
+			name:      "query after a plain source",
+			parent:    "plain",
+			source:    "../modules/vpc?archive=false",
+			wantPath:  "modules/vpc",
+			wantQuery: "archive=false",
+		},
+		{
+			name:      "query after a source with a hash",
+			parent:    "C#",
+			source:    "../modules/vpc?archive=false",
+			wantPath:  "modules/vpc",
+			wantQuery: "archive=false",
+		},
+		{
+			name:      "query after a subdir",
+			parent:    "C#",
+			source:    "../modules//vpc?ref=v1",
+			wantPath:  "modules//vpc",
+			wantQuery: "ref=v1",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if runtime.GOOS == "windows" && strings.Contains(tc.parent, "?") {
+				t.Skip("Windows does not allow ? in a file name")
+			}
+
+			root := filepath.Join(t.TempDir(), tc.parent)
+
+			sourceURL, err := tf.ToSourceURL(tc.source, filepath.Join(root, "app"))
+			require.NoError(t, err)
+
+			assert.True(t, tf.IsLocalSource(sourceURL))
+			assert.Equal(t, filepath.ToSlash(root)+"/"+tc.wantPath, sourceURL.Path)
+			assert.Equal(t, tc.wantQuery, sourceURL.RawQuery)
+		})
+	}
 }
