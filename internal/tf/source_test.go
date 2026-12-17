@@ -655,7 +655,7 @@ func TestToSourceURLEscapesFilePath(t *testing.T) {
 			t.Parallel()
 
 			if runtime.GOOS == "windows" && strings.Contains(tc.parent, "?") {
-				t.Skip("Windows does not allow ? in a file name")
+				t.Skip("go-getter calls os.Lstat during URL conversion. Windows rejects ? in the directory name.")
 			}
 
 			root := venvtest.Root("/virtual/" + tc.parent)

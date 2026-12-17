@@ -152,7 +152,9 @@ func AdjustSourceWithMap(
 	}
 
 	moduleURLQuery, _, _ := strings.Cut(moduleURL, "?")
-	if strings.Contains(moduleURLQuery, "://") && filepath.VolumeName(moduleURLQuery) == "" {
+
+	sourceIsURL := strings.Contains(moduleURLQuery, "://") && filepath.VolumeName(moduleURLQuery) == ""
+	if sourceIsURL {
 		parsed, err := url.Parse(moduleURL)
 		if err != nil {
 			return source, err
@@ -181,7 +183,35 @@ func AdjustSourceWithMap(
 		moduleSubdir = moduleSubdirFromURL
 	}
 
-	return util.JoinTerraformModulePath(sourcePath, moduleSubdir), nil
+	destination, query, hasQuery := strings.Cut(sourcePath, "?")
+	if strings.HasPrefix(moduleURLQuery, "file://") && !strings.Contains(destination, "://") {
+		decoded, err := url.PathUnescape(moduleSubdir)
+		if err != nil {
+			return source, err
+		}
+
+		// A literal question mark needs a file URL.
+		if strings.Contains(decoded, "?") {
+			destination, err = getter.Detect(destination, filepath.Dir(modulePath))
+			if err != nil {
+				return source, err
+			}
+		}
+
+		moduleSubdir = decoded
+		sourceIsURL = false
+	}
+
+	if !sourceIsURL && strings.HasPrefix(destination, "file://") {
+		moduleSubdir = (&url.URL{Path: moduleSubdir}).EscapedPath()
+	}
+
+	mapped := util.JoinTerraformModulePath(destination, moduleSubdir)
+	if hasQuery {
+		mapped += "?" + query
+	}
+
+	return mapped, nil
 }
 
 // InvalidSourceURLWithMapError is an error type for invalid source URLs when using source map.

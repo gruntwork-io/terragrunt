@@ -276,6 +276,16 @@ func TestMergeSlices(t *testing.T) {
 	}
 }
 
+func TestSplitUrls(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, []string{"../src", "../100%?archive=false"}, util.SplitUrls("../src=../100%?archive=false", "="))
+	require.Equal(t, []string{"a", "b?ref=v1&depth=1"}, util.SplitUrls("a=b?ref=v1&depth=1", "="))
+	require.Equal(t, []string{"a?ref=v1", "b"}, util.SplitUrls("a?ref=v1=b", "="))
+	require.Equal(t, []string{"a?ref=v1"}, util.SplitUrls("a?ref=v1", "="))
+	require.Equal(t, []string{"a=b?ref=v1", "c=d", "e=f"}, util.SplitUrls("a=b?ref=v1,c=d,e=f", ","))
+}
+
 func TestMergeNamed(t *testing.T) {
 	t.Parallel()
 

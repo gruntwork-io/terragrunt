@@ -117,29 +117,19 @@ func FirstNonEmpty[S ~[]E, E comparable](list S) E {
 	return empty
 }
 
-// SplitUrls slices s into all substrings separated by sep and returns a slice of
-// the substrings between those separators.
-// Taking into account that the `=` sign can also be used as a git tag, e.g. `git@github.com/test.git?ref=feature`
+// SplitUrls preserves query parameters in source map destinations.
 func SplitUrls(s, sep string) []string {
-	masks := map[string]string{
-		"?ref=": "<ref-place-holder>",
+	if sep != "=" {
+		return strings.Split(s, sep)
 	}
 
-	// mask
-	for src, mask := range masks {
-		s = strings.ReplaceAll(s, src, mask)
-	}
-
-	urls := strings.Split(s, sep)
-
-	// unmask
-	for i := range urls {
-		for src, mask := range masks {
-			urls[i] = strings.ReplaceAll(urls[i], mask, src)
+	for i := range s {
+		if s[i] == '=' && !strings.HasSuffix(s[:i], "?ref") {
+			return []string{s[:i], s[i+1:]}
 		}
 	}
 
-	return urls
+	return []string{s}
 }
 
 // MergeNamed overrides base entries with same-name override entries, preserving base order and appending new override entries last.

@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Terragrunt preserves special characters in local module paths
+
+Terragrunt could select the wrong directory when a local path contained `#` or `%`. For example, Terragrunt read `../50%41` as `../50A`.
+
+Terragrunt now uses the literal directory name on Unix and Windows. With [`--source-map`](/reference/cli/commands/run#source-map), Terragrunt keeps the module subdirectory before the query string.

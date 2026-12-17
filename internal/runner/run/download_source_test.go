@@ -1080,10 +1080,17 @@ func TestDownloadTerraformSourceProgressRelativePath(t *testing.T) {
 func TestSourceMapPreservesLocalPaths(t *testing.T) {
 	t.Parallel()
 
+	configPath := venvtest.Root("/units/terragrunt.hcl")
 	sourceMap := map[string]string{
 		"https://example.com/a": "/mirror",
 		"../100%/modules":       "/local",
 		"../C#/50%41":           "/local",
+		"../ref":                "/tmp/50%41?ref=v1",
+		"../percent":            "/tmp/100%?ref=v1",
+		"../hash":               "/tmp/C#?ref=v1",
+		"../archive":            "/tmp/path?archive=false",
+		"file:///src":           "../local",
+		"../raw":                "file:///local",
 	}
 
 	for _, tc := range []struct {
@@ -1095,12 +1102,20 @@ func TestSourceMapPreservesLocalPaths(t *testing.T) {
 		{source: "../100%/modules//app?ref=v1", want: "/local//app"},
 		{source: "../C#/50%41//app?ref=v1", want: "/local//app"},
 		{source: "https://example.com/a//app?ref=v1", want: "/mirror//app"},
+		{source: "../ref//app", want: "/tmp/50%41//app?ref=v1"},
+		{source: "../percent//app", want: "/tmp/100%//app?ref=v1"},
+		{source: "../hash//app", want: "/tmp/C#//app?ref=v1"},
+		{source: "../archive//app", want: "/tmp/path//app?archive=false"},
+		{source: "file:///src//a%23b", want: "../local//a#b"},
+		{source: "file:///src//a%3Fb", want: getter.FileURL(venvtest.Root("/local")).String() + "//a%3Fb"},
+		{source: "../raw//a#b", want: "file:///local//a%23b"},
+		{source: "../raw//50%41", want: "file:///local//50%2541"},
 	} {
 		t.Run("run/"+tc.source, func(t *testing.T) {
 			t.Parallel()
 
 			cfg := &runcfg.RunConfig{Terraform: runcfg.TerraformConfig{Source: tc.source}}
-			got, err := runcfg.GetTerraformSourceURL("", sourceMap, "terragrunt.hcl", cfg)
+			got, err := runcfg.GetTerraformSourceURL("", sourceMap, configPath, cfg)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
@@ -1108,7 +1123,7 @@ func TestSourceMapPreservesLocalPaths(t *testing.T) {
 			t.Parallel()
 
 			cfg := &config.TerragruntConfig{Terraform: &config.TerraformConfig{Source: &tc.source}}
-			got, err := config.GetTerraformSourceURL("", sourceMap, "terragrunt.hcl", cfg)
+			got, err := config.GetTerraformSourceURL("", sourceMap, configPath, cfg)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
