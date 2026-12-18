@@ -172,11 +172,28 @@ func TestStackExpansionGitFilterSelectsRemovedInstance(t *testing.T) {
 	}
 }
 
-// TestStackExpansionGitFilterNeedsTheStackFileInTheDiff pins the limit of orphan discovery.
-// An iteration set driven from outside the repository shrinks without touching the stack file
-// or anything it reads. The diff then gives Terragrunt nothing to compare, and the instance
-// that disappeared never shows up, even though its directory is still on disk.
+// The longer Git range includes the removal of the api shard.
 func TestStackExpansionGitFilterNeedsTheStackFileInTheDiff(t *testing.T) {
+	t.Parallel()
+
+	tmpDir, runner := setupExpansionFilterRepo(t)
+	stackFile := filepath.Join(tmpDir, "live", "terragrunt.stack.hcl")
+	writeExpansionFilterFile(t, stackFile, expansionFilterStack(`["web", "api"]`))
+	commitExpansionFilterChanges(t, runner, "Expand the stack over web and api")
+
+	writeExpansionFilterFile(t, stackFile, expansionFilterStack(`["web"]`))
+	commitExpansionFilterChanges(t, runner, "Remove the api shard")
+
+	writeExpansionFilterFile(t, filepath.Join(tmpDir, "catalog", "units", "app", "extra.hcl"), "locals {}\n")
+	commitExpansionFilterChanges(t, runner, "Add a file to the unit source")
+
+	const orphan = "live/.terragrunt-stack/shard/api"
+
+	require.NotContains(t, runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~1...HEAD]'"), orphan)
+	require.Contains(t, runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~2...HEAD]'"), orphan)
+}
+
+func TestStackExpansionGitFilterOmitsOrphanAfterEnvironmentChange(t *testing.T) {
 	// t.Setenv rules out t.Parallel: the iteration set is driven from the environment.
 	tmpDir, runner := setupExpansionFilterRepo(t)
 
@@ -203,9 +220,9 @@ func TestStackExpansionGitFilterNeedsTheStackFileInTheDiff(t *testing.T) {
 
 	require.DirExists(t, filepath.Join(tmpDir, "live", ".terragrunt-stack", "shard", "api"))
 
-	assert.ElementsMatch(
+	require.ElementsMatch(
 		t,
-		[]string{"catalog/units/app"},
+		[]string{"catalog/units/app", "live", "live/.terragrunt-stack/shard/web"},
 		runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~1...HEAD]'"),
 	)
 }
@@ -370,9 +387,9 @@ func TestStackExpansionSelectionIgnoresStaleGeneratedDirectory(t *testing.T) {
 	)
 	commitExpansionFilterChanges(t, runner, "Touch the catalog unit")
 
-	assert.ElementsMatch(
+	require.ElementsMatch(
 		t,
-		[]string{"catalog/units/app"},
+		[]string{"catalog/units/app", "live", "live/.terragrunt-stack/shard/web"},
 		runExpansionFilterFind(t, tmpDir, "--filter '[HEAD~1...HEAD]'"),
 	)
 }
