@@ -226,6 +226,7 @@ func warnLocalStateWithGitRef(l log.Logger) {
 func NewFromComponents(
 	ctx context.Context,
 	l log.Logger,
+	v *venv.Venv,
 	opts *options.TerragruntOptions,
 	discovered component.Components,
 ) (*Runner, error) {
@@ -269,7 +270,7 @@ func NewFromComponents(
 	// Excluded units are dropped here so they are neither listed nor scheduled.
 	filtered := filterUnitsToComponents(units)
 
-	q, queueErr := queue.NewQueue(filtered)
+	q, queueErr := queue.NewQueue(v.FS, filtered)
 	if queueErr != nil {
 		return nil, queueErr
 	}

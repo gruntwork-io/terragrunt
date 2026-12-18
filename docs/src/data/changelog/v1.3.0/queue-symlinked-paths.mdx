@@ -1,0 +1,8 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Dependency order holds when a run starts through a symlinked directory
+
+When a stack was run through a symlinked directory, Terragrunt queued the units under the symlinked path but recorded their dependencies under the physical path. The two spellings did not match, so the queue treated each dependency as not queued and started dependent units without waiting for it. The queue now compares the symlink-resolved path of each unit and dependency, so a unit waits for its dependencies whichever spelling a path uses. Paths in logs and reports keep the spelling you typed.

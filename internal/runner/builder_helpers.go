@@ -147,6 +147,7 @@ func discoverWithRetry(
 func createRunner(
 	ctx context.Context,
 	l log.Logger,
+	v *venv.Venv,
 	opts *options.TerragruntOptions,
 	comps component.Components,
 ) (*Runner, error) {
@@ -158,7 +159,7 @@ func createRunner(
 	}, func(childCtx context.Context, l log.Logger) error {
 		var err2 error
 
-		rnr, err2 = NewFromComponents(childCtx, l, opts, comps)
+		rnr, err2 = NewFromComponents(childCtx, l, v, opts, comps)
 
 		return err2
 	})
