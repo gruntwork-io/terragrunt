@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -1340,6 +1341,80 @@ func TestPartialEval_TemplateDirectives(t *testing.T) {
 			"a generate-time-knowable directive template resolves to its literal",
 		)
 	})
+}
+
+func TestPartialEval_DeferredConditionalBranches(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name  string
+		src   string
+		want  string
+		calls []string
+	}{
+		{
+			name:  "known condition",
+			src:   `val = local.flag ? mark("a") : mark("b")`,
+			want:  `"a"`,
+			calls: []string{"a"},
+		},
+		{
+			name: "known condition with a deferred branch",
+			src:  `val = local.flag ? mark(dependency.vpc.outputs.id) : mark("b")`,
+			want: `mark(dependency.vpc.outputs.id)`,
+		},
+		{
+			name:  "deferred condition",
+			src:   `val = dependency.vpc.outputs.ready ? mark("a") : "b"`,
+			want:  `dependency.vpc.outputs.ready ? "a" : "b"`,
+			calls: []string{"a"},
+		},
+		{
+			name: "if directive with a deferred body",
+			src:  `val = "%{ if local.flag }${mark(dependency.vpc.outputs.id)}%{ endif }"`,
+			want: `"%{ if local.flag }${mark(dependency.vpc.outputs.id)}%{ endif }"`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srcBytes := []byte(tc.src)
+
+			file, diags := hclsyntax.ParseConfig(srcBytes, "test.hcl", hcl.Pos{Line: 1, Column: 1})
+			require.False(t, diags.HasErrors(), diags.Error())
+
+			hclhelper.DeferConditionalBranches(file)
+
+			body, ok := file.Body.(*hclsyntax.Body)
+			require.True(t, ok)
+			require.Contains(t, body.Attributes, "val")
+
+			var calls []string
+
+			evalCtx := buildEvalCtx()
+			evalCtx.Functions = map[string]function.Function{
+				"mark": function.New(&function.Spec{
+					Params: []function.Parameter{{Name: "name", Type: cty.String}},
+					Type:   function.StaticReturnType(cty.String),
+					Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+						calls = append(calls, args[0].AsString())
+
+						return args[0], nil
+					},
+				}),
+			}
+
+			out, err := hclparse.PartialEval(
+				body.Attributes["val"].Expr,
+				&hclparse.EvalArgs{SrcBytes: srcBytes, EvalCtx: evalCtx, Deferred: testDeferred},
+			)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(out))
+			assert.Equal(t, tc.calls, calls)
+		})
+	}
 }
 
 // buildEvalCtx creates an eval context with local.env = "production" and

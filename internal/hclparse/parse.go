@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/topo"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
@@ -232,6 +233,8 @@ func parseStackFileRoot(src []byte, filename string) (*StackFileHCL, error) {
 	if diags.HasErrors() {
 		return nil, FileParseError{FilePath: filename, Err: diags}
 	}
+
+	hclhelper.DeferConditionalBranches(file)
 
 	stackFile := &StackFileHCL{}
 	if decodeDiags := gohcl.DecodeBody(file.Body, nil, stackFile); decodeDiags.HasErrors() {

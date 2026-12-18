@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/gruntwork-io/terragrunt/internal/ctyhelper"
+	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
@@ -92,6 +93,8 @@ func (parser *Parser) ParseFromBytes(content []byte, configPath string) (file *F
 		hclFile, diags = parser.ParseHCL(content, configPath)
 		calls, roots, syntaxDiags = inspectSyntax(hclFile)
 		diags = append(diags, syntaxDiags...)
+
+		hclhelper.DeferConditionalBranches(hclFile)
 	}
 
 	file = &File{

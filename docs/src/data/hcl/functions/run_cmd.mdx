@@ -33,6 +33,25 @@ locals {
 }
 ```
 
+### Conditional expressions
+
+In a [conditional expression](https://opentofu.org/docs/language/expressions/conditionals/), Terragrunt runs only the command in the branch that the condition selects:
+
+```hcl
+# terragrunt.hcl
+
+locals {
+  public_ip = get_env("PUBLIC_IP", "") != "" ? get_env("PUBLIC_IP") : run_cmd("./get-public-ip.sh")
+}
+```
+
+When `PUBLIC_IP` is set, Terragrunt does not run `./get-public-ip.sh`.
+
+Terragrunt runs the commands in both branches in these cases:
+
+- The conditional is in a `.hcl.json` file.
+- The conditional is in an `autoinclude` block of a stack file, and Terragrunt cannot evaluate its condition during `terragrunt stack generate`, e.g. because the condition references `dependency` outputs.
+
 ### Options
 
 Pass options before the command, in any order:
