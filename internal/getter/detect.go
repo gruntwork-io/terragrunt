@@ -79,6 +79,15 @@ func SubdirGlob(dst, subDir string) (string, error) {
 // source. Sources that already carry a valid URL scheme are returned
 // unchanged, matching v1's "Valid URL" early-return.
 func Detect(source, pwd string) (string, error) {
+	if filepath.IsAbs(source) && strings.ContainsAny(pwd, "#?%") {
+		dir := filepath.ToSlash(filepath.Clean(pwd))
+		rest, ok := strings.CutPrefix(filepath.ToSlash(source), dir)
+
+		if ok && (rest == "" || rest[0] == '/' || rest[0] == '?') {
+			source = (&url.URL{Path: dir}).EscapedPath() + rest
+		}
+	}
+
 	return DetectWith(source, pwd, defaultDetectors())
 }
 
@@ -189,6 +198,14 @@ func (d fileSchemeDetector) Detect(src, pwd string) (string, bool, error) {
 	out, ok, err := d.Detector.Detect(src, pwd)
 	if !ok || err != nil {
 		return out, ok, err
+	}
+
+	if !filepath.IsAbs(src) && strings.ContainsAny(out, "#?%") {
+		// Escape only the part that the file detector added.
+		suffix := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(src)), "/")
+		if dir, ok := strings.CutSuffix(out, suffix); ok && strings.ContainsAny(dir, "#?%") {
+			out = (&url.URL{Path: dir}).EscapedPath() + suffix
+		}
 	}
 
 	return "file://" + FileURL(out).Path, true, nil

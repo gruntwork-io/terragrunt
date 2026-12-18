@@ -1077,6 +1077,64 @@ func TestDownloadTerraformSourceProgressRelativePath(t *testing.T) {
 	assert.NotContains(t, logs.String(), moduleDir, logs)
 }
 
+func TestDownloadTerraformSourceIfNecessaryURLCharactersInPath(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		parent    string
+		source    string
+		sourceDir string
+	}{
+		{name: "hash in the unit path", parent: "C#", source: ".", sourceDir: "app"},
+		{name: "percent sign in the unit path", parent: "100%", source: ".", sourceDir: "app"},
+		{name: "percent escape in the unit path", parent: "50%41", source: ".", sourceDir: "app"},
+		{name: "encoded space under a hash", parent: "C#", source: "../my%20module", sourceDir: "my module"},
+		{name: "relative source with a query", parent: "C#", source: "../modules/vpc?ref=v1", sourceDir: "modules/vpc"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkDownload := func(v *venv.Venv, root string) {
+				t.Helper()
+
+				unitDir := filepath.Join(root, "app")
+				sourceDir := filepath.Join(root, filepath.FromSlash(tc.sourceDir))
+
+				require.NoError(t, v.FS.MkdirAll(unitDir, 0o755))
+				require.NoError(t, v.FS.MkdirAll(sourceDir, 0o755))
+				require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(sourceDir, "main.tf"), []byte("# source\n"), 0o644))
+
+				opts, err := options.NewTerragruntOptionsForTest(filepath.Join(unitDir, "terragrunt.hcl"))
+				require.NoError(t, err)
+
+				opts.DownloadDir = filepath.Join(unitDir, ".terragrunt-cache")
+
+				l := logger.CreateLogger()
+				l.SetOptions(log.WithOutput(io.Discard))
+
+				updatedOpts, err := run.DownloadTerraformSource(
+					t.Context(),
+					l,
+					v,
+					tc.source,
+					configbridge.NewRunOptions(opts, tfimpl.Unknown),
+					&runcfg.RunConfig{Terraform: runcfg.TerraformConfig{}},
+					report.NewReport(),
+				)
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(updatedOpts.CacheDir, opts.DownloadDir), updatedOpts.CacheDir)
+				require.True(t, vfs.Exists(v.FS, filepath.Join(updatedOpts.CacheDir, "main.tf")))
+			}
+
+			checkDownload(venv.MemVenv(), venvtest.Root("/virtual/"+tc.parent))
+			checkDownload(venvtest.NewOSWithEmptyEnv(), filepath.Join(t.TempDir(), tc.parent))
+		})
+	}
+}
+
 // TestDownloadTerraformSourceCancelled checks that a cancelled run stops at the download dir lock without downloading.
 func TestDownloadTerraformSourceCancelled(t *testing.T) {
 	t.Parallel()

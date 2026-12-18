@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
+	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
 
 func TestSplitSourceUrl(t *testing.T) {
@@ -563,4 +566,85 @@ func memSource(t *testing.T, l log.Logger) (*tf.Source, vfs.FS, string) {
 	require.NoError(t, err)
 
 	return src, fsys, sourceDir
+}
+
+func TestToSourceURLEscapesFilePath(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		parent    string
+		source    string
+		wantPath  string
+		wantQuery string
+	}{
+		{name: "hash in the working directory", parent: "C#", source: ".", wantPath: "app"},
+		{name: "percent sign in the working directory", parent: "100%", source: ".", wantPath: "app"},
+		{name: "percent escape in the working directory", parent: "50%41", source: ".", wantPath: "app"},
+		{name: "question mark in the working directory", parent: "q?", source: ".", wantPath: "app"},
+		{name: "encoded space in a source", parent: "plain", source: "../my%20module", wantPath: "my module"},
+		{name: "encoded hash in a source", parent: "plain", source: "../C%23", wantPath: "C#"},
+		{name: "encoded space under a hash", parent: "C#", source: "../my%20module", wantPath: "my module"},
+		{name: "empty query", parent: "plain", source: "./vpc?", wantPath: "app/vpc"},
+		{
+			name:      "absolute source under the unit",
+			parent:    "C#",
+			source:    filepath.ToSlash(venvtest.Root("/virtual/C#/app/my%20module")) + "?ref=v1",
+			wantPath:  "app/my module",
+			wantQuery: "ref=v1",
+		},
+		{
+			name:      "query after a plain source",
+			parent:    "plain",
+			source:    "../modules/vpc?archive=false",
+			wantPath:  "modules/vpc",
+			wantQuery: "archive=false",
+		},
+		{
+			name:      "query after a source with a hash",
+			parent:    "C#",
+			source:    "../modules/vpc?archive=false",
+			wantPath:  "modules/vpc",
+			wantQuery: "archive=false",
+		},
+		{
+			name:      "query after a subdir",
+			parent:    "C#",
+			source:    "../modules//vpc?ref=v1",
+			wantPath:  "modules//vpc",
+			wantQuery: "ref=v1",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if runtime.GOOS == "windows" && strings.Contains(tc.parent, "?") {
+				t.Skip("go-getter calls os.Lstat during URL conversion. Windows rejects ? in the directory name.")
+			}
+
+			root := venvtest.Root("/virtual/" + tc.parent)
+
+			sourceURL, err := tf.ToSourceURL(tc.source, filepath.Join(root, "app"))
+			require.NoError(t, err)
+
+			require.True(t, tf.IsLocalSource(sourceURL))
+			require.Equal(t, filepath.ToSlash(root)+"/"+tc.wantPath, sourceURL.Path)
+			require.Equal(t, tc.wantQuery, sourceURL.RawQuery)
+			require.Equal(t, strings.HasSuffix(tc.source, "?"), sourceURL.ForceQuery)
+		})
+	}
+}
+
+func TestToSourceURLPreservesExplicitEscapesOutsideUnit(t *testing.T) {
+	t.Parallel()
+
+	unit := venvtest.Root("/virtual/a%20b/app")
+
+	for _, source := range []string{"../../a%20b/module", filepath.ToSlash(venvtest.Root("/virtual/a%20b/module"))} {
+		u, err := tf.ToSourceURL(source, unit)
+		require.NoError(t, err)
+		require.Equal(t, filepath.ToSlash(venvtest.Root("/virtual/a b/module")), u.Path, source)
+	}
 }
