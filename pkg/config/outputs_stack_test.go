@@ -383,6 +383,156 @@ remote_state {
 	}
 }
 
+// TestDependencyOnMixedStackLeavesOutUnitWithoutDeclaredOutputsWithoutState pins that a unit of a
+// mixed stack that declares no outputs contributes none when its backend has no state object yet
+// and the dependent sets no mock_outputs for it, instead of failing the dependent on the missing
+// state object. A mock entry for the unit that the current command may not read still fails, so a
+// unit whose outputs are expected is never dropped silently, and so does a unit whose config fails
+// to parse, whose declared outputs are unknown rather than none.
+func TestDependencyOnMixedStackLeavesOutUnitWithoutDeclaredOutputsWithoutState(t *testing.T) {
+	t.Parallel()
+
+	const remoteState = `
+remote_state {
+  backend = "gcs"
+  config = {
+    access_token = "test-token"
+    bucket       = "state-bucket"
+    prefix       = "environment/%s"
+  }
+}
+`
+
+	const appConfig = `
+dependency "stack" {
+  config_path = "../stack"
+  %s
+}
+
+inputs = {
+  vpc_id = dependency.stack.outputs.vpc.vpc_id
+  db_id  = try(dependency.stack.outputs.db.db_id, "absent")
+}
+`
+
+	leavesOutDB := func(t *testing.T, cfg *config.TerragruntConfig, err error) {
+		t.Helper()
+
+		require.NoError(t, err)
+		assert.Equal(t, "vpc-mock", cfg.Inputs["vpc_id"])
+		assert.Equal(t, "absent", cfg.Inputs["db_id"])
+	}
+
+	testCases := []struct {
+		check          func(t *testing.T, cfg *config.TerragruntConfig, err error)
+		name           string
+		dbConfig       string
+		dependencyBody string
+		stack          string
+	}{
+		{
+			name:  "a unit without an outputs block and no mock_outputs",
+			check: leavesOutDB,
+		},
+		{
+			name: "a unit with an outputs block that declares no output and no mock_outputs",
+			dbConfig: `
+outputs {
+  mock_strategy {
+    allowed_commands = ["validate", "plan"]
+  }
+}
+`,
+			check: leavesOutDB,
+		},
+		{
+			// A unit whose config fails to parse (here get_env with DB_ID unset) has unknown
+			// outputs, not none, so a missing state object still fails as it does on main.
+			name: "a unit whose config fails to parse fails",
+			dbConfig: `
+outputs {
+  output "db_id" {
+    mock_value = get_env("DB_ID")
+  }
+}
+`,
+			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				var fetchErr config.StackUnitOutputFetchError
+
+				require.ErrorAs(t, err, &fetchErr)
+				assert.Equal(t, "db", fetchErr.UnitName)
+			},
+		},
+		{
+			// The dependent's allowed commands also gate the declared mocks of vpc, so db comes
+			// first in the stack for its fetch to be the one that fails.
+			name: "a unit without an outputs block whose mock the command may not read fails",
+			stack: `
+unit "db" {
+  source = "../units/db"
+  path   = "db"
+}
+` + stackOfVPC,
+			dependencyBody: `mock_outputs = { db = { db_id = "db-mock" } }
+  mock_outputs_allowed_terraform_commands = ["validate"]`,
+			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				var fetchErr config.StackUnitOutputFetchError
+
+				require.ErrorAs(t, err, &fetchErr)
+				assert.Equal(t, "db", fetchErr.UnitName)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := venvtest.Root("/fixture")
+			stackDir := filepath.Join(root, "stack", ".terragrunt-stack")
+			appConfigPath := filepath.Join(root, "app", config.DefaultTerragruntConfigPath)
+			missing := []byte(`{"error":{"code":404,"message":"missing"}}`)
+			recorder := newDependencyStateRecorder(t, http.StatusNotFound, missing)
+			v := venv.MemVenv().
+				WithEnv(map[string]string{}).
+				WithExec(recorder.exec()).
+				WithHTTP(recorder.httpClient())
+
+			stack := tc.stack
+			if stack == "" {
+				stack = stackOfVPCAndDB
+			}
+
+			files := map[string]string{
+				filepath.Join(root, "stack", config.DefaultStackFile): stack,
+				filepath.Join(stackDir, "vpc", config.DefaultTerragruntConfigPath): fmt.Sprintf(
+					remoteState, "vpc",
+				) + outputsBlockConfig,
+				filepath.Join(stackDir, "db", config.DefaultTerragruntConfigPath): fmt.Sprintf(
+					remoteState, "db",
+				) + tc.dbConfig,
+				appConfigPath: strings.Replace(appConfig, "%s", tc.dependencyBody, 1),
+			}
+
+			for path, content := range files {
+				require.NoError(t, vfs.WriteFile(v.FS, path, []byte(content), 0o644))
+			}
+
+			ctx, pctx := newDependentParsingContext(t, appConfigPath, "plan")
+			ctx = config.WithCaches(ctx)
+			pctx.OriginalTerragruntConfigPath = appConfigPath
+
+			cfg, err := new(config.Store).ResolveRunConfig(ctx, createLogger(), v, pctx, appConfigPath)
+			tc.check(t, cfg, err)
+			assert.Empty(t, recorder.outputInvocations(), "a missing state reads no output from OpenTofu")
+		})
+	}
+}
+
 func TestDependencyOnStackReadsMocksOfExpandedUnitElements(t *testing.T) {
 	t.Parallel()
 
