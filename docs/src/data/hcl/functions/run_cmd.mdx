@@ -17,6 +17,7 @@ examples:
       }
 ---
 
+import Since from '@components/Since.astro';
 import StatefulTabs from '@components/StatefulTabs.astro';
 
 `run_cmd` runs a command and returns what it prints to stdout, without the final newline. Terragrunt also prints the output, unless you pass [`--terragrunt-quiet`](#options). A command that exits with a non-zero status is an error.
@@ -32,6 +33,23 @@ locals {
   bucket = run_cmd("sh", "-c", "./get_names.sh bucket | tr A-Z a-z")
 }
 ```
+
+<Since version="v1.3.0">
+
+In `locals`, a conditional expression runs `run_cmd` only in the branch it selects. Both branches must still have compatible types:
+
+```hcl
+# terragrunt.hcl
+
+locals {
+  is_ci = get_env("CI", "false") == "true"
+  user  = local.is_ci ? "ci" : run_cmd("whoami") # Doesn't run `whoami` in CI
+}
+```
+
+Conditionals outside `locals`, in JSON configs, and in stack files with an `autoinclude` block run the commands in both branches.
+
+</Since>
 
 ### Options
 
