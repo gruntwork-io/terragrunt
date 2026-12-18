@@ -1419,10 +1419,12 @@ func collectUnitOutput(
 
 		// A unit that declares no outputs contributes none, so a state object that does not
 		// exist yet leaves it out of the stack outputs, as an empty state does, instead of
-		// failing the dependent. The dependent setting a mock entry for the unit that the
-		// current command may not read still fails: those outputs are expected, and dropping
+		// failing the dependent. A unit whose config fails to parse is not such a unit: its
+		// declared outputs are unknown, so it fails below as it does without this skip. The
+		// dependent setting a mock entry for the unit that the current command may not read
+		// still fails: those outputs are expected, and dropping
 		// the unit silently would hide that the unit has not been applied.
-		if !read.declaresOutputs() {
+		if read.declaresNoOutputs() {
 			if _, hasMock, mockErr := unitAddress.mock(dependencyConfig); mockErr == nil && !hasMock {
 				l.Warnf(
 					"Stack unit %s has no remote state at %s yet and declares no outputs, skipping",

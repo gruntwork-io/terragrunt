@@ -387,7 +387,8 @@ remote_state {
 // mixed stack that declares no outputs contributes none when its backend has no state object yet
 // and the dependent sets no mock_outputs for it, instead of failing the dependent on the missing
 // state object. A mock entry for the unit that the current command may not read still fails, so a
-// unit whose outputs are expected is never dropped silently.
+// unit whose outputs are expected is never dropped silently, and so does a unit whose config fails
+// to parse, whose declared outputs are unknown rather than none.
 func TestDependencyOnMixedStackLeavesOutUnitWithoutDeclaredOutputsWithoutState(t *testing.T) {
 	t.Parallel()
 
@@ -443,6 +444,26 @@ outputs {
 }
 `,
 			check: leavesOutDB,
+		},
+		{
+			// A unit whose config fails to parse (here get_env with DB_ID unset) has unknown
+			// outputs, not none, so a missing state object still fails as it does on main.
+			name: "a unit whose config fails to parse fails",
+			dbConfig: `
+outputs {
+  output "db_id" {
+    mock_value = get_env("DB_ID")
+  }
+}
+`,
+			check: func(t *testing.T, _ *config.TerragruntConfig, err error) {
+				t.Helper()
+
+				var fetchErr config.StackUnitOutputFetchError
+
+				require.ErrorAs(t, err, &fetchErr)
+				assert.Equal(t, "db", fetchErr.UnitName)
+			},
 		},
 		{
 			// The dependent's allowed commands also gate the declared mocks of vpc, so db comes

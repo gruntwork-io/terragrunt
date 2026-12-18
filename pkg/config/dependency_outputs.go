@@ -23,6 +23,10 @@ type declaredDependency struct {
 	dep     *Dependency
 	outputs *declaredOutputs
 	stack   *declaredStack
+
+	// outputsParseFailed is set when the unit config exists but fails to parse, so whether it
+	// declares outputs is unknown rather than known to declare none.
+	outputsParseFailed bool
 }
 
 // declaredStack is a dependency on a stack, as written, with what the walk of its units found and its walk errors.
@@ -173,13 +177,13 @@ func stackUnitRead(
 	unitDep.ConfigPath = cty.StringVal(unitConfigPath)
 	unitDep.MockOutputs = nil
 
-	declared, err := unitDep.DeclaredOutputs(ctx, l, v, s, pctx)
+	declared, parseFailed, err := unitDep.declaredOutputs(ctx, l, v, s, pctx)
 	if err != nil {
 		return declaredDependency{}, err
 	}
 
 	if declared == nil {
-		return declaredDependency{dep: dependencyConfig}, nil
+		return declaredDependency{dep: dependencyConfig, outputsParseFailed: parseFailed}, nil
 	}
 
 	mock, ok, err := unitAddress.mock(dependencyConfig)
@@ -191,12 +195,21 @@ func stackUnitRead(
 		unitDep.MockOutputs = &mock
 	}
 
-	return unitDep.withDeclared(pctx, declared), nil
+	read := unitDep.withDeclared(pctx, declared)
+	read.outputsParseFailed = parseFailed
+
+	return read, nil
 }
 
-// declaresOutputs reports whether the unit d reads declares an output in its outputs block.
-func (d declaredDependency) declaresOutputs() bool {
-	return d.outputs != nil && d.outputs.config != nil && len(d.outputs.config.Outputs) > 0
+// declaresNoOutputs reports whether the unit d reads is known to declare no output: its config
+// parsed and has no outputs block, or an outputs block declaring no output. A config that failed
+// to parse declares an unknown set of outputs, so it reports false.
+func (d declaredDependency) declaresNoOutputs() bool {
+	if d.outputsParseFailed {
+		return false
+	}
+
+	return d.outputs == nil || d.outputs.config == nil || len(d.outputs.config.Outputs) == 0
 }
 
 // stackUnitMock returns the mock value of the stack unit at address, false when the command reads none.
@@ -394,12 +407,26 @@ func (dep *Dependency) DeclaredOutputs(
 	s *Store,
 	pctx *ParsingContext,
 ) (*OutputsConfig, error) {
+	declared, _, err := dep.declaredOutputs(ctx, l, v, s, pctx)
+
+	return declared, err
+}
+
+// declaredOutputs is DeclaredOutputs, also reporting whether the unit config exists but fails to
+// parse, in which case a nil outputs block means the declared outputs are unknown, not none.
+func (dep *Dependency) declaredOutputs(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *Store,
+	pctx *ParsingContext,
+) (*OutputsConfig, bool, error) {
 	target, err := dep.readTarget(ctx, l, v, s, pctx)
 	if err != nil {
-		return nil, DependencyBlockError{Name: dep.Name, ConfigPath: pctx.TerragruntConfigPath, Err: err}
+		return nil, false, DependencyBlockError{Name: dep.Name, ConfigPath: pctx.TerragruntConfigPath, Err: err}
 	}
 
-	return target.outputs.Clone(), nil
+	return target.outputs.Clone(), target.parseFailed, nil
 }
 
 // MockedStackComponents returns the components of the stack dep reads with a unit that sets a mock_value, nil for none.
@@ -421,9 +448,13 @@ func (dep *Dependency) MockedStackComponents(
 type dependencyTarget struct {
 	outputs    *OutputsConfig
 	configPath string
+
+	// parseFailed is set when the unit config exists but fails to parse, so outputs is unknown.
+	parseFailed bool
 }
 
-// readTarget returns the unit config dep reads and its outputs block, or the zero value when no unit config parses.
+// readTarget returns the unit config dep reads and its outputs block, the zero value when dep
+// reads no unit config, and a parseFailed target when the unit config fails to parse.
 func (dep *Dependency) readTarget(
 	ctx context.Context,
 	l log.Logger,
@@ -445,7 +476,9 @@ func (dep *Dependency) readTarget(
 
 	parsed, found := depCache.Get(ctx, filepath.Join(pctx.WorkingDir, configPath))
 	if !found {
-		return dependencyTarget{}, nil
+		// decodeDependencies leaves no cache entry when the unit config fails to parse, so a
+		// miss here means the declared outputs are unknown, not that there are none.
+		return dependencyTarget{parseFailed: true}, nil
 	}
 
 	target := dependencyTarget{configPath: configPath, outputs: parsed.Outputs}
