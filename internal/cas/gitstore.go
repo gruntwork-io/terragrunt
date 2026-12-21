@@ -214,7 +214,7 @@ func (s *GitStore) EnsureCommit(
 		return session.keep(), nil
 	}
 
-	if !errors.Is(err, git.ErrUnknownRevision) {
+	if errors.Is(err, git.ErrInvalidRef) || !errors.Is(err, git.ErrUnknownRevision) {
 		return nil, err
 	}
 

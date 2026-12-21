@@ -790,7 +790,7 @@ func (c *CAS) populateTreeFromCommitRef(
 		return repo.Hash, nil
 	}
 
-	if errors.Is(err, git.ErrNoMatchingReference) {
+	if errors.Is(err, git.ErrNoMatchingReference) || errors.Is(err, git.ErrInvalidRef) {
 		return "", err
 	}
 
@@ -816,7 +816,7 @@ func (c *CAS) populateTreeFromCommitRef(
 
 	canonicalHash, err := runner.RevParseCommit(ctx, ref.RawRef)
 	if err != nil {
-		if errors.Is(err, git.ErrUnknownRevision) {
+		if errors.Is(err, git.ErrUnknownRevision) && !errors.Is(err, git.ErrInvalidRef) {
 			return "", &git.WrappedError{
 				Op:      "git_clone_resolve",
 				Context: fmt.Sprintf("%q in %s", ref.RawRef, ref.URL),
