@@ -353,12 +353,13 @@ func TestScaffoldRefusesTemplatesThatReachPastTheOutputFolder(t *testing.T) {
 }
 
 // TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt pins that a local source
-// is checked for links leading outside it before it is copied. The copy
-// follows links, so one left for the check on the copy would already have
-// landed there as a plain file.
+// or template is checked for links leading outside it before it is copied.
+// The copy follows links, so one left for the check on the copy would
+// already have landed there as a plain file.
 func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 	t.Parallel()
 
+	moduleFiles := map[string]string{"modules/vpc/variables.tf": moduleVariables}
 	templateFiles := map[string]string{
 		"modules/vpc/variables.tf":      moduleVariables,
 		"templates/env/boilerplate.yml": "variables: []\n",
@@ -366,34 +367,17 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		files     map[string]string
-		name      string
-		source    string
-		template  string
-		catalog   string
-		linkDir   string
-		sourceURL bool
+		files    map[string]string
+		name     string
+		source   string
+		template string
+		linkDir  string
 	}{
 		{
 			name:    "module",
-			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
+			files:   moduleFiles,
 			source:  "modules/vpc",
 			linkDir: "modules/vpc",
-		},
-		{
-			name:    "module's plugin directory inside its own template",
-			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
-			source:  "modules/vpc",
-			linkDir: "modules/vpc/.boilerplate/.terraform",
-		},
-		{
-			name: "module's own template",
-			files: map[string]string{
-				"modules/vpc/variables.tf":                 moduleVariables,
-				"modules/vpc/.boilerplate/boilerplate.yml": "variables: []\n",
-			},
-			source:  "modules/vpc",
-			linkDir: "modules/vpc/.boilerplate/.terragrunt-stack",
 		},
 		{
 			name:    "unit",
@@ -402,21 +386,8 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			linkDir: "units/app",
 		},
 		{
-			name:    "forced file getter",
-			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
-			source:  "file::modules/vpc",
-			linkDir: "modules/vpc",
-		},
-		{
-			name:      "file URL",
-			files:     map[string]string{"modules/vpc/variables.tf": moduleVariables},
-			source:    "modules/vpc",
-			sourceURL: true,
-			linkDir:   "modules/vpc",
-		},
-		{
 			name:    "subdirectory selector",
-			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
+			files:   moduleFiles,
 			source:  "modules//vpc",
 			linkDir: "modules/vpc",
 		},
@@ -434,13 +405,6 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			template: "templates//env",
 			linkDir:  "templates/shared",
 		},
-		{
-			name:    "catalog default template",
-			files:   templateFiles,
-			source:  "modules/vpc",
-			catalog: "templates/env",
-			linkDir: "templates/env",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -452,25 +416,12 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
 			require.NoError(t, vfs.Symlink(fsys, filepath.Join(outside, "secret.txt"), link))
 
-			if tc.catalog != "" {
-				require.NoError(t, vfs.WriteFile(
-					fsys,
-					filepath.Join(dir, "root.hcl"),
-					[]byte("catalog {\n  default_template = \""+filepath.ToSlash(filepath.Join(dir, tc.catalog))+"\"\n}\n"),
-					0o644,
-				))
-			}
-
 			session := newScaffoldSession(t, dir)
 
 			args := map[string]any{
 				"source":        tc.source,
 				"output_folder": "live/out",
 			}
-			if tc.sourceURL {
-				args["source"] = "file://" + filepath.ToSlash(dir) + "/" + tc.source
-			}
-
 			if tc.template != "" {
 				args["template"] = filepath.ToSlash(dir) + "/" + tc.template
 			}
@@ -483,97 +434,40 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 }
 
 // TestScaffoldAcceptsALocalSourceWhoseLinksStayInside pins that the check
-// before the copy lets a link that stays inside the source through, however
-// the source was named, and leaves out the regenerated directories a copied
-// unit leaves out.
+// before the copy lets a link that stays inside the source through, and
+// leaves out the regenerated directories a copied unit leaves out.
 func TestScaffoldAcceptsALocalSourceWhoseLinksStayInside(t *testing.T) {
 	t.Parallel()
 
-	moduleFiles := map[string]string{
-		"modules/vpc/variables.tf": moduleVariables,
-		"modules/vpc/README.md":    "vpc\n",
-	}
-
-	// badTemplate is a catalog default_template whose link escapes it, which
-	// only matters to a module without a .boilerplate directory.
-	badTemplate := func(_, outside string) map[string]string {
-		return map[string]string{"templates/bad/link.txt": filepath.Join(outside, "secret.txt")}
-	}
-
 	for _, tc := range []struct {
-		files   map[string]string
-		links   func(dir, outside string) map[string]string
-		name    string
-		source  string
-		kind    string
-		catalog bool
+		files  map[string]string
+		links  func(outside string) map[string]string
+		name   string
+		source string
+		kind   string
 	}{
 		{
-			name:  "relative link",
-			files: moduleFiles,
-			links: func(string, string) map[string]string {
+			name: "relative link",
+			files: map[string]string{
+				"modules/vpc/variables.tf": moduleVariables,
+				"modules/vpc/README.md":    "vpc\n",
+			},
+			links: func(string) map[string]string {
 				return map[string]string{"modules/vpc/notes.md": "README.md"}
 			},
 			source: "modules/vpc",
 			kind:   "module",
 		},
 		{
-			name: "unused catalog default template, module with its own",
-			files: map[string]string{
-				"modules/vpc/variables.tf":                 moduleVariables,
-				"modules/vpc/.boilerplate/boilerplate.yml": "variables: []\n",
-				"modules/vpc/.boilerplate/terragrunt.hcl":  "\n",
-				"templates/bad/boilerplate.yml":            "variables: []\n",
-			},
-			links:   badTemplate,
-			source:  "modules/vpc",
-			kind:    "module",
-			catalog: true,
-		},
-		{
-			name: "unused catalog default template, unit",
-			files: map[string]string{
-				"units/app/terragrunt.hcl":      unitValuesConfig,
-				"templates/bad/boilerplate.yml": "variables: []\n",
-			},
-			links:   badTemplate,
-			source:  "units/app",
-			kind:    "unit",
-			catalog: true,
-		},
-		{
-			name:  "link spelled through the source's own name",
-			files: moduleFiles,
-			links: func(dir, _ string) map[string]string {
-				return map[string]string{
-					"alias":                filepath.Join(dir, "modules"),
-					"modules/vpc/notes.md": filepath.Join(dir, "alias", "vpc", "README.md"),
-				}
-			},
-			source: "alias/vpc",
-			kind:   "module",
-		},
-		{
 			name:  "link under a unit's regenerated directory",
 			files: map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
-			links: func(_, outside string) map[string]string {
+			links: func(outside string) map[string]string {
 				return map[string]string{
 					"units/app/.terragrunt-cache/provider": filepath.Join(outside, "secret.txt"),
 				}
 			},
 			source: "units/app",
 			kind:   "unit",
-		},
-		{
-			name:  "link under a module's plugin directory",
-			files: moduleFiles,
-			links: func(_, outside string) map[string]string {
-				return map[string]string{
-					"modules/vpc/.terraform/providers/provider": filepath.Join(outside, "secret.txt"),
-				}
-			},
-			source: "modules/vpc",
-			kind:   "module",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -583,19 +477,10 @@ func TestScaffoldAcceptsALocalSourceWhoseLinksStayInside(t *testing.T) {
 			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
 			fsys := vfs.NewOSFS()
 
-			for link, target := range tc.links(dir, outside) {
+			for link, target := range tc.links(outside) {
 				link = filepath.Join(dir, filepath.FromSlash(link))
 				require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
 				require.NoError(t, vfs.Symlink(fsys, target, link))
-			}
-
-			if tc.catalog {
-				require.NoError(t, vfs.WriteFile(
-					fsys,
-					filepath.Join(dir, "root.hcl"),
-					[]byte("catalog {\n  default_template = \""+filepath.ToSlash(filepath.Join(dir, "templates", "bad"))+"\"\n}\n"),
-					0o644,
-				))
 			}
 
 			session := newScaffoldSession(t, dir)
