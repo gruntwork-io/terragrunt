@@ -378,6 +378,16 @@ func DownloadTerraformSourceIfNecessary(
 		if err != nil {
 			return false, err
 		}
+
+		// The cache stays out of date until a download succeeds and writes the version file again.
+		if err := v.FS.Remove(terraformSource.VersionFile); err != nil {
+			return false, err
+		}
+	}
+
+	// Clean the previous unit copy before downloading, so its cleanup can't delete source files at the same paths.
+	if err := util.NewFileManifest(v.FS, terraformSource.WorkingDir, ModuleManifestName).Clean(l); err != nil {
+		return false, err
 	}
 
 	// When downloading source, we need to process any hooks waiting on `init-from-module`. Therefore, we clone the
