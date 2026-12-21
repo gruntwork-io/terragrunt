@@ -14,6 +14,8 @@ import (
 
 	bpconfig "github.com/gruntwork-io/boilerplate/config"
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
+	"github.com/gruntwork-io/terragrunt/internal/getter"
+	"github.com/gruntwork-io/terragrunt/internal/tf"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/view/tui"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -198,6 +200,16 @@ func scaffoldInto(
 	s := new(config.Store)
 
 	opts.ScaffoldRootFileName = scaffold.GetDefaultRootFileName(ctx, cv.FS, opts)
+
+	// A local source is copied with its links followed, so a link leading
+	// outside it lands in the copy as a plain file, past the check on the copy.
+	for _, source := range []string{input.Source, input.Template} {
+		if root, ok := scaffoldLocalSourceDir(cv.FS, opts.WorkingDir, source); ok {
+			if err := scaffoldCheckLinks(cv.FS, root); err != nil {
+				return scaffoldOutput{}, err
+			}
+		}
+	}
 
 	plan, err := scaffold.Prepare(ctx, l, cv, s, opts, input.Source, input.Template)
 	if err != nil {
@@ -410,6 +422,30 @@ func scaffoldCheckSource(fsys vfs.FS, plan *scaffold.Plan) error {
 	}
 
 	return scaffoldCheckDependencies(fsys, templateDir)
+}
+
+// scaffoldLocalSourceDir returns the directory a local source or template
+// names, before Prepare copies it. It reports false for a remote source, and
+// for a local one that does not resolve to a directory, which Prepare reports.
+func scaffoldLocalSourceDir(fsys vfs.FS, workingDir, source string) (string, bool) {
+	if source == "" {
+		return "", false
+	}
+
+	resolved, err := tf.ToSourceURL(source, workingDir)
+	if err != nil || !tf.IsLocalSource(resolved) {
+		return "", false
+	}
+
+	// The whole base is copied before the subdirectory is picked out of it.
+	base, _ := getter.SourceDirSubdir(resolved.Path)
+
+	root, err := vfs.EvalSymlinks(fsys, filepath.Clean(base))
+	if err != nil || !vfs.IsDir(fsys, root) {
+		return "", false
+	}
+
+	return root, true
 }
 
 // scaffoldCheckLinks refuses a symlink under root whose stored target, or

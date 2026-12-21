@@ -352,6 +352,72 @@ func TestScaffoldRefusesTemplatesThatReachPastTheOutputFolder(t *testing.T) {
 	}
 }
 
+// TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt pins that a local source
+// is checked for links leading outside it before it is copied. The copy
+// follows links, so one left for the check on the copy would already have
+// landed there as a plain file.
+func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		files    map[string]string
+		name     string
+		source   string
+		template string
+		linkDir  string
+	}{
+		{
+			name:    "module",
+			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
+			source:  "modules/vpc",
+			linkDir: "modules/vpc",
+		},
+		{
+			name:    "unit",
+			files:   map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
+			source:  "units/app",
+			linkDir: "units/app",
+		},
+		{
+			name: "template",
+			files: map[string]string{
+				"modules/vpc/variables.tf":      moduleVariables,
+				"templates/env/boilerplate.yml": "variables: []\n",
+				"templates/env/terragrunt.hcl":  "\n",
+			},
+			source:   "modules/vpc",
+			template: "templates/env",
+			linkDir:  "templates/env",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, tc.files)
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			require.NoError(t, vfs.Symlink(
+				vfs.NewOSFS(),
+				filepath.Join(outside, "secret.txt"),
+				filepath.Join(dir, filepath.FromSlash(tc.linkDir), "link.txt"),
+			))
+
+			session := newScaffoldSession(t, dir)
+
+			args := map[string]any{
+				"source":        tc.source,
+				"output_folder": "live/out",
+			}
+			if tc.template != "" {
+				args["template"] = filepath.ToSlash(filepath.Join(dir, filepath.FromSlash(tc.template)))
+			}
+
+			callToolRefused(t, session, "scaffold", args, tgmcp.ErrScaffoldUnsafeTemplate)
+
+			assert.NoDirExists(t, filepath.Join(dir, "live"))
+		})
+	}
+}
+
 // TestScaffoldDoesNotRunTemplateShellHelpers pins that a template's shell
 // helper does not run, even under --allow=exec.
 func TestScaffoldDoesNotRunTemplateShellHelpers(t *testing.T) {
