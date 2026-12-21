@@ -13,35 +13,47 @@ import (
 )
 
 // TestExecScaffoldRefusesASourceLinkingOutsideItself pins that a source whose
-// clone holds a link out of it is refused before anything is written. A local
-// copy follows links, so the source is a git repository, which keeps them.
+// clone holds a link out of it is refused before anything is written, wherever
+// the link sits: the check on the copy leaves no directory out. A local copy
+// follows links, so the source is a git repository, which keeps them.
 func TestExecScaffoldRefusesASourceLinkingOutsideItself(t *testing.T) {
 	t.Parallel()
 
-	fsys := vfs.NewOSFS()
+	for _, tc := range []struct {
+		name string
+		link string
+	}{
+		{name: "at the top", link: "secret.txt"},
+		{name: "under a regenerated directory", link: ".terragrunt-cache/provider"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
-	repo := writeTree(t, map[string]string{"terragrunt.hcl": unitValuesConfig})
-	require.NoError(
-		t,
-		vfs.Symlink(fsys, filepath.Join(outside, "secret.txt"), filepath.Join(repo, "secret.txt")),
-	)
+			fsys := vfs.NewOSFS()
 
-	gitInDir(t, repo, "init", "-q", "-b", "main")
-	gitInDir(t, repo, "add", ".")
-	gitInDir(t, repo, "commit", "-q", "-m", "unit")
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			repo := writeTree(t, map[string]string{"terragrunt.hcl": unitValuesConfig})
+			link := filepath.Join(repo, filepath.FromSlash(tc.link))
+			require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
+			require.NoError(t, vfs.Symlink(fsys, filepath.Join(outside, "secret.txt"), link))
 
-	dir := writeTree(t, map[string]string{})
+			gitInDir(t, repo, "init", "-q", "-b", "main")
+			gitInDir(t, repo, "add", "-f", ".")
+			gitInDir(t, repo, "commit", "-q", "-m", "unit")
 
-	session := newRealExecSession(t, dir, func(o *tgmcp.Options) {
-		o.Allow = []string{"exec", "fs-rw"}
-	})
+			dir := writeTree(t, map[string]string{})
 
-	callToolRefused(t, session, "scaffold", map[string]any{
-		"source":        "git::file://" + filepath.ToSlash(repo) + "?ref=main",
-		"output_folder": "live/app",
-		"values":        map[string]any{"name": `"app"`},
-	}, tgmcp.ErrScaffoldUnsafeTemplate)
+			session := newRealExecSession(t, dir, func(o *tgmcp.Options) {
+				o.Allow = []string{"exec", "fs-rw"}
+			})
 
-	assert.NoDirExists(t, filepath.Join(dir, "live"))
+			callToolRefused(t, session, "scaffold", map[string]any{
+				"source":        "git::file://" + filepath.ToSlash(repo) + "?ref=main",
+				"output_folder": "live/app",
+				"values":        map[string]any{"name": `"app"`},
+			}, tgmcp.ErrScaffoldUnsafeTemplate)
+
+			assert.NoDirExists(t, filepath.Join(dir, "live"))
+		})
+	}
 }

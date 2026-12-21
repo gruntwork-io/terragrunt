@@ -205,15 +205,17 @@ func scaffoldInto(
 	// A local source is copied with its links followed, so a link leading
 	// outside it lands in the copy as a plain file, past the check on the
 	// copy: it is checked in place first. A source's copy keeps the selected
-	// subdirectory; a template's keeps its whole base.
+	// subdirectory; a template's keeps its whole base. The directories a copy
+	// leaves out are left out: a unit that has been run holds provider links
+	// of its own under them.
 	if base, subDir, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, input.Source); ok {
-		if err := scaffoldCheckLinks(cv.FS, filepath.Join(base, subDir)); err != nil {
+		if err := scaffoldCheckLinks(cv.FS, filepath.Join(base, subDir), component.SkipDuringCopy); err != nil {
 			return scaffoldOutput{}, err
 		}
 	}
 
 	if base, _, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, input.Template); ok {
-		if err := scaffoldCheckLinks(cv.FS, base); err != nil {
+		if err := scaffoldCheckLinks(cv.FS, base, component.SkipDuringCopy); err != nil {
 			return scaffoldOutput{}, err
 		}
 	}
@@ -407,7 +409,7 @@ func scaffoldEmptyDir(fsys vfs.FS, dir string) error {
 func scaffoldCheckSource(fsys vfs.FS, plan *scaffold.Plan) error {
 	root := plan.SourceDir()
 
-	if err := scaffoldCheckLinks(fsys, root); err != nil {
+	if err := scaffoldCheckLinks(fsys, root, nil); err != nil {
 		return err
 	}
 
@@ -462,12 +464,11 @@ func scaffoldLocalSource(fsys vfs.FS, workingDir, source string) (string, string
 }
 
 // scaffoldCheckLinks refuses a symlink under root whose stored target, or
-// the target its chain resolves to, is outside root. The directories a copy
-// leaves out are left out of the walk: a unit that has been run holds
-// provider links of its own under them.
-func scaffoldCheckLinks(fsys vfs.FS, root string) error {
+// the target its chain resolves to, is outside root. A directory skip
+// reports true for is left out of the walk, with everything under it.
+func scaffoldCheckLinks(fsys vfs.FS, root string, skip func(name string) bool) error {
 	return scaffoldWalk(fsys, root, func(path string, d fs.DirEntry) error {
-		if d.IsDir() && component.SkipDuringCopy(d.Name()) {
+		if d.IsDir() && skip != nil && skip(d.Name()) {
 			return fs.SkipDir
 		}
 
