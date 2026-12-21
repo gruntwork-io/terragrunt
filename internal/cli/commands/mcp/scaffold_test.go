@@ -359,11 +359,18 @@ func TestScaffoldRefusesTemplatesThatReachPastTheOutputFolder(t *testing.T) {
 func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 	t.Parallel()
 
+	templateFiles := map[string]string{
+		"modules/vpc/variables.tf":      moduleVariables,
+		"templates/env/boilerplate.yml": "variables: []\n",
+		"templates/env/terragrunt.hcl":  "\n",
+	}
+
 	for _, tc := range []struct {
 		files    map[string]string
 		name     string
 		source   string
 		template string
+		catalog  string
 		linkDir  string
 	}{
 		{
@@ -371,6 +378,15 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
 			source:  "modules/vpc",
 			linkDir: "modules/vpc",
+		},
+		{
+			name: "module's own template",
+			files: map[string]string{
+				"modules/vpc/variables.tf":                 moduleVariables,
+				"modules/vpc/.boilerplate/boilerplate.yml": "variables: []\n",
+			},
+			source:  "modules/vpc",
+			linkDir: "modules/vpc/.boilerplate/.terragrunt-stack",
 		},
 		{
 			name:    "unit",
@@ -391,15 +407,25 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			linkDir: "modules/vpc",
 		},
 		{
-			name: "template",
-			files: map[string]string{
-				"modules/vpc/variables.tf":      moduleVariables,
-				"templates/env/boilerplate.yml": "variables: []\n",
-				"templates/env/terragrunt.hcl":  "\n",
-			},
+			name:     "template",
+			files:    templateFiles,
 			source:   "modules/vpc",
 			template: "templates/env",
 			linkDir:  "templates/env",
+		},
+		{
+			name:     "template subdirectory selector",
+			files:    templateFiles,
+			source:   "modules/vpc",
+			template: "templates//env",
+			linkDir:  "templates/shared",
+		},
+		{
+			name:    "catalog default template",
+			files:   templateFiles,
+			source:  "modules/vpc",
+			catalog: "templates/env",
+			linkDir: "templates/env",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -407,11 +433,19 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 
 			dir := writeTree(t, tc.files)
 			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
-			require.NoError(t, vfs.Symlink(
-				vfs.NewOSFS(),
-				filepath.Join(outside, "secret.txt"),
-				filepath.Join(dir, filepath.FromSlash(tc.linkDir), "link.txt"),
-			))
+			fsys := vfs.NewOSFS()
+			link := filepath.Join(dir, filepath.FromSlash(tc.linkDir), "link.txt")
+			require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
+			require.NoError(t, vfs.Symlink(fsys, filepath.Join(outside, "secret.txt"), link))
+
+			if tc.catalog != "" {
+				require.NoError(t, vfs.WriteFile(
+					fsys,
+					filepath.Join(dir, "root.hcl"),
+					[]byte("catalog {\n  default_template = \""+filepath.ToSlash(filepath.Join(dir, tc.catalog))+"\"\n}\n"),
+					0o644,
+				))
+			}
 
 			session := newScaffoldSession(t, dir)
 
@@ -420,7 +454,7 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 				"output_folder": "live/out",
 			}
 			if tc.template != "" {
-				args["template"] = filepath.ToSlash(filepath.Join(dir, filepath.FromSlash(tc.template)))
+				args["template"] = filepath.ToSlash(dir) + "/" + tc.template
 			}
 
 			callToolRefused(t, session, "scaffold", args, tgmcp.ErrScaffoldUnsafeTemplate)

@@ -14,6 +14,7 @@ import (
 
 	bpconfig "github.com/gruntwork-io/boilerplate/config"
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
+	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
@@ -21,6 +22,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/view/tui"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/pkg/venv"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -204,16 +206,29 @@ func scaffoldInto(
 
 	// A local source is copied with its links followed, so a link leading
 	// outside it lands in the copy as a plain file, past the check on the
-	// copy. A unit's regenerated directories hold links of their own and are
-	// left out, as copying the unit leaves them out.
-	if dir, ok := scaffoldLocalSourceDir(cv.FS, opts.WorkingDir, input.Source); ok {
-		if err := scaffoldCheckSourceLinks(cv.FS, dir, component.SkipDuringCopy); err != nil {
+	// copy. The directory checked is the one the copy keeps: the selected
+	// subdirectory of a source, less the regenerated directories a unit's
+	// or a stack's copy leaves out, and the whole base of a template.
+	if base, subDir, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, input.Source); ok {
+		dir := filepath.Join(base, subDir)
+
+		skip, err := scaffoldSourceSkip(cv.FS, dir)
+		if err != nil {
+			return scaffoldOutput{}, err
+		}
+
+		if err := scaffoldCheckSourceLinks(cv.FS, dir, skip); err != nil {
 			return scaffoldOutput{}, err
 		}
 	}
 
-	if dir, ok := scaffoldLocalSourceDir(cv.FS, opts.WorkingDir, input.Template); ok {
-		if err := scaffoldCheckSourceLinks(cv.FS, dir, nil); err != nil {
+	template := input.Template
+	if template == "" {
+		template = scaffoldCatalogDefaultTemplate(ctx, l, cv, s, opts)
+	}
+
+	if base, _, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, template); ok {
+		if err := scaffoldCheckSourceLinks(cv.FS, base, nil); err != nil {
 			return scaffoldOutput{}, err
 		}
 	}
@@ -431,28 +446,65 @@ func scaffoldCheckSource(fsys vfs.FS, plan *scaffold.Plan) error {
 	return scaffoldCheckDependencies(fsys, templateDir)
 }
 
-// scaffoldLocalSourceDir returns the directory a local source or template
-// names, before Prepare copies it: the selected subdirectory, which is all
-// of the copy that is kept. It reports false for a remote source, and for a
-// local one that does not name a directory, which Prepare reports.
-func scaffoldLocalSourceDir(fsys vfs.FS, workingDir, source string) (string, bool) {
+// scaffoldLocalSource returns the base directory a local source or template
+// names and the subdirectory selected in it, before Prepare copies it. A
+// source's copy keeps the subdirectory alone; a template's keeps the whole
+// base. It reports false for a remote source, and for a local one that does
+// not name a directory, which Prepare reports.
+func scaffoldLocalSource(fsys vfs.FS, workingDir, source string) (string, string, bool) {
 	if source == "" {
-		return "", false
+		return "", "", false
 	}
 
 	resolved, err := tf.ToSourceURL(source, workingDir)
 	if err != nil || !scaffoldIsLocalScheme(resolved.Scheme) {
-		return "", false
+		return "", "", false
 	}
 
 	base, subDir := getter.SourceDirSubdir(resolved.Path)
+	base = scaffoldFileURLPath(base)
 
-	dir := filepath.Join(scaffoldFileURLPath(base), subDir)
-	if !vfs.IsDir(fsys, dir) {
-		return "", false
+	if !vfs.IsDir(fsys, filepath.Join(base, subDir)) {
+		return "", "", false
 	}
 
-	return dir, true
+	return base, subDir, true
+}
+
+// scaffoldSourceSkip names the directories a local source's copy leaves out:
+// the regenerated directories of a unit or a stack, which hold links of
+// their own. A module is checked whole, since its own .boilerplate directory
+// is rendered into the output.
+func scaffoldSourceSkip(fsys vfs.FS, dir string) (func(name string) bool, error) {
+	markers, err := component.Inspect(fsys, dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, ok := markers.CopyKind(); ok {
+		return component.SkipDuringCopy, nil
+	}
+
+	return nil, nil
+}
+
+// scaffoldCatalogDefaultTemplate returns the catalog default_template, which
+// Prepare renders a module with when no template is given and the module
+// has no .boilerplate directory. A config that cannot be read is left to
+// Prepare to report.
+func scaffoldCatalogDefaultTemplate(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *config.Store,
+	opts *options.TerragruntOptions,
+) string {
+	catalogCfg, err := config.ReadCatalogConfig(ctx, l, v, s, configbridge.NewParsingContext(opts))
+	if err != nil || catalogCfg == nil {
+		return ""
+	}
+
+	return catalogCfg.DefaultTemplate
 }
 
 // scaffoldIsLocalScheme reports whether a parsed source is read from the
