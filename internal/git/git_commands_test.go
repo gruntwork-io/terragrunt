@@ -778,6 +778,60 @@ func TestGitRunner_WorktreeCommands(t *testing.T) {
 	}
 }
 
+func TestGitRunner_RefStartsWithDash(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		invoke func(context.Context, *git.GitRunner) error
+		name   string
+	}{
+		{
+			name: "diff from ref",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.Diff(ctx, "--output=/abs/path", "HEAD")
+
+				return err
+			},
+		},
+		{
+			name: "diff to ref",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.Diff(ctx, "main", "-R")
+
+				return err
+			},
+		},
+		{
+			name: "ls-tree names",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.LsTreeNames(ctx, venv.MemVenv(), "--full-tree")
+
+				return err
+			},
+		},
+		{
+			name: "create detached worktree",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				return runner.CreateDetachedWorktree(ctx, venv.MemVenv(), "/worktree", "--lock", git.CheckoutFiles)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := newMemRunner(t, func(context.Context, vexec.Invocation) vexec.Result {
+				assert.Fail(t, "git must not run for a ref that starts with a dash")
+
+				return vexec.Result{}
+			}).WithWorkDir("/repo")
+
+			require.ErrorIs(t, tc.invoke(t.Context(), runner), git.ErrInvalidRef)
+		})
+	}
+}
+
 func TestGitRunner_Init(t *testing.T) {
 	t.Parallel()
 

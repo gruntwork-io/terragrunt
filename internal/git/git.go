@@ -665,6 +665,10 @@ func (g *GitRunner) LsTreeNames(ctx context.Context, v *venv.Venv, ref string) (
 		return nil, err
 	}
 
+	if err := checkRefs("git_ls_tree_names", ref); err != nil {
+		return nil, err
+	}
+
 	// Run from the repository root: git limits a listing to the directory it
 	// runs in, and callers may be working from a subdirectory. -z keeps a path
 	// with unusual characters intact, which git would otherwise quote.
@@ -711,6 +715,10 @@ func (g *GitRunner) CreateDetachedWorktree(
 	checkout WorktreeCheckout,
 ) error {
 	if err := g.RequiresWorkDir(); err != nil {
+		return err
+	}
+
+	if err := checkRefs("git_create_detached_worktree", ref); err != nil {
 		return err
 	}
 
@@ -817,6 +825,10 @@ func (g *GitRunner) RemoveWorktree(ctx context.Context, path string) error {
 // Diff determines the diff between two Git references.
 func (g *GitRunner) Diff(ctx context.Context, fromRef, toRef string) (*Diffs, error) {
 	if err := g.RequiresWorkDir(); err != nil {
+		return nil, err
+	}
+
+	if err := checkRefs("git_diff", fromRef, toRef); err != nil {
 		return nil, err
 	}
 
@@ -1409,4 +1421,18 @@ func (g *GitRunner) prepareCommand(ctx context.Context, name string, args ...str
 	}
 
 	return cmd
+}
+
+func checkRefs(op string, refs ...string) error {
+	for _, ref := range refs {
+		if strings.HasPrefix(ref, "-") {
+			return &WrappedError{
+				Op:      op,
+				Context: fmt.Sprintf("ref %q starts with a dash", ref),
+				Err:     ErrInvalidRef,
+			}
+		}
+	}
+
+	return nil
 }

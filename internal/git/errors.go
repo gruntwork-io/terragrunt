@@ -57,6 +57,7 @@ var (
 	ErrReadTree            = errors.New("failed to read tree")
 	ErrNoWorkDir           = errors.New("working directory not set")
 	ErrUnknownRevision     = errors.New("unknown revision")
+	ErrInvalidRef          = errors.New("invalid git reference")
 
 	// ErrParseVersion is returned when `git version` output has no version
 	// number.

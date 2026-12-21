@@ -8,10 +8,17 @@ sidebar:
 
 import { Aside } from '@astrojs/starlight/components';
 import FileTree from '@components/vendored/starlight/FileTree.astro';
+import Since from '@components/Since.astro';
 
 Match units and stacks based on changes between Git references. This is useful for targeting infrastructure that has been modified, added, or removed between commits, branches, or tags.
 
 Git-based expressions are written between `[` and `]` characters, and use the `...` operator to indicate the range of changes to compare.
+
+<Since version="v1.3.0">
+
+A reference must not start with `-`. Git reads such an argument as an option, so Terragrunt returns an error before it passes the reference to Git.
+
+</Since>
 
 ```bash
 # Compare between two references
