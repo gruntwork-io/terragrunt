@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -377,6 +378,70 @@ func TestRegressionCASRefNoSubdir(t *testing.T) {
 
 	assert.Equal(t, "cas::sha1:"+hash, src.CanonicalSourceURL.String())
 	assert.Equal(t, src.DownloadDir, src.WorkingDir)
+}
+
+func TestNewSourceRejectsSubdirOutsideDownloadDir(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name   string
+		source string
+	}{
+		{name: "parent", source: "git::https://example.com/acme/modules.git//.."},
+		{name: "parent-then-path", source: "git::https://example.com/acme/modules.git//../../outside"},
+		{name: "nested-then-parents", source: "git::https://example.com/acme/modules.git//vpc/../../outside?ref=v1.0.0"},
+		{
+			name:   "many-parents",
+			source: "git::https://example.com/acme/modules.git//" + strings.Repeat("../", 20) + "abs/path",
+		},
+		{name: "cas-ref", source: "cas::sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709//../outside"},
+		{name: "local-source", source: "../modules//../outside"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			l := logger.CreateLogger()
+
+			src, err := tf.NewSource(l, vfs.NewMemMapFS(), tc.source, t.TempDir(), t.TempDir(), false)
+
+			var subdirErr tf.SubdirOutsideSourceError
+			require.ErrorAs(t, err, &subdirErr)
+			assert.Nil(t, src)
+		})
+	}
+}
+
+func TestNewSourceKeepsSubdirInsideDownloadDir(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name       string
+		source     string
+		workingDir string
+	}{
+		{name: "no-subdir", source: "git::https://example.com/acme/modules.git?ref=v1.0.0", workingDir: "."},
+		{name: "subdir", source: "git::https://example.com/acme/modules.git//modules/vpc", workingDir: "modules/vpc"},
+		{name: "dot", source: "git::https://example.com/acme/modules.git//.", workingDir: "."},
+		{name: "nested-then-parent", source: "git::https://example.com/acme/modules.git//modules/..", workingDir: "."},
+		{name: "parent-inside", source: "git::https://example.com/acme/modules.git//modules/../vpc", workingDir: "vpc"},
+		{name: "leading-slash", source: "git::https://example.com/acme/modules.git///modules/vpc", workingDir: "modules/vpc"},
+		{name: "local-source", source: "../modules//vpc", workingDir: "vpc"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			l := logger.CreateLogger()
+
+			src, err := tf.NewSource(l, vfs.NewMemMapFS(), tc.source, t.TempDir(), t.TempDir(), false)
+			require.NoError(t, err)
+
+			assert.Equal(t, filepath.Join(src.DownloadDir, filepath.FromSlash(tc.workingDir)), src.WorkingDir)
+		})
+	}
 }
 
 // TestEncodeSourceVersionTracksOnlyCopiedFiles pins the local-source version

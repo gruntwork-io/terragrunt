@@ -1,0 +1,16 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### The path after `//` in `source` stays inside the downloaded source
+
+Terragrunt joined the path after `//` in a `terraform` block `source` to the download directory without a check. A path with `..` segments, e.g. `git::https://github.com/acme/modules.git//../../other`, resolved outside the downloaded source. If that directory existed, Terragrunt copied the unit's files into it and selected it as the working directory for `tofu`.
+
+Terragrunt now refuses such a source before it copies a file, with this error:
+
+```text
+The path '../../other' after the double-slash (//) in the source URL resolves outside the downloaded source. Use a path inside the downloaded source, e.g. '//modules/vpc'.
+```
+
+A path that stays inside the downloaded source, e.g. `//modules/../vpc`, works as before. See [`source`](/reference/hcl/blocks/terraform#source).
