@@ -207,14 +207,31 @@ func scaffoldInto(
 	// A local source is copied with its links followed, so a link leading
 	// outside it lands in the copy as a plain file, past the check on the
 	// copy. The directory checked is the one the copy keeps: the selected
-	// subdirectory of a source, less the regenerated directories a unit's
-	// or a stack's copy leaves out, and the whole base of a template.
+	// subdirectory of a source, less the directories its kind never keeps,
+	// and the whole base of a template.
+	template := input.Template
+	catalogTemplate := template == ""
+
 	if base, subDir, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, input.Source); ok {
 		dir := filepath.Join(base, subDir)
 
-		skip, err := scaffoldSourceSkip(cv.FS, dir)
+		markers, err := component.Inspect(cv.FS, dir)
 		if err != nil {
 			return scaffoldOutput{}, err
+		}
+
+		// Prepare copies a unit or a stack as is, less its regenerated
+		// directories, and renders a module with its own .boilerplate
+		// directory when it has one; only a module without one is rendered
+		// with the catalog default_template. What a remote source holds is
+		// not known before its fetch.
+		skip := scaffoldModuleSkip
+
+		if _, copied := markers.CopyKind(); copied {
+			skip = component.SkipDuringCopy
+			catalogTemplate = false
+		} else if markers.Template {
+			catalogTemplate = false
 		}
 
 		if err := scaffoldCheckSourceLinks(cv.FS, dir, skip); err != nil {
@@ -222,8 +239,7 @@ func scaffoldInto(
 		}
 	}
 
-	template := input.Template
-	if template == "" {
+	if catalogTemplate {
 		template = scaffoldCatalogDefaultTemplate(ctx, l, cv, s, opts)
 	}
 
@@ -471,21 +487,11 @@ func scaffoldLocalSource(fsys vfs.FS, workingDir, source string) (string, string
 	return base, subDir, true
 }
 
-// scaffoldSourceSkip names the directories a local source's copy leaves out:
-// the regenerated directories of a unit or a stack, which hold links of
-// their own. A module is checked whole, since its own .boilerplate directory
-// is rendered into the output.
-func scaffoldSourceSkip(fsys vfs.FS, dir string) (func(name string) bool, error) {
-	markers, err := component.Inspect(fsys, dir)
-	if err != nil {
-		return nil, err
-	}
-
-	if _, ok := markers.CopyKind(); ok {
-		return component.SkipDuringCopy, nil
-	}
-
-	return nil, nil
+// scaffoldModuleSkip names the directories of a module left out of the check.
+// Nothing of a module but its .boilerplate directory is rendered into the
+// output, and an initialised module links .terraform to its plugin cache.
+func scaffoldModuleSkip(name string) bool {
+	return name == ".terraform"
 }
 
 // scaffoldCatalogDefaultTemplate returns the catalog default_template, which
