@@ -172,16 +172,13 @@ func TestCASCloneDashRefStopsBeforeFetch(t *testing.T) {
 
 	testCases := []struct {
 		name       string
-		wantClones int
 		blockStore bool
 	}{
 		{
-			name:       "git store available",
-			wantClones: 0,
+			name: "git store available",
 		},
 		{
 			name:       "git store unavailable",
-			wantClones: 1,
 			blockStore: true,
 		},
 	}
@@ -211,7 +208,7 @@ func TestCASCloneDashRefStopsBeforeFetch(t *testing.T) {
 
 			assert.Positive(t, rec.count("ls-remote"))
 			assert.Zero(t, rec.count("fetch"))
-			assert.Equal(t, tc.wantClones, rec.count("clone"))
+			assert.Zero(t, rec.count("clone"))
 		})
 	}
 }

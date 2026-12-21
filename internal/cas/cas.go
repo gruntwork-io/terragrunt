@@ -794,6 +794,14 @@ func (c *CAS) populateTreeFromCommitRef(
 		return "", err
 	}
 
+	if strings.HasPrefix(ref.RawRef, "-") {
+		return "", &git.WrappedError{
+			Op:      "git_clone_resolve",
+			Context: fmt.Sprintf("ref %q starts with a dash", ref.RawRef),
+			Err:     git.ErrInvalidRef,
+		}
+	}
+
 	l.Warnf(
 		"central git store unavailable for %s, falling back to temporary clone: %v",
 		ref.URL,
@@ -816,7 +824,7 @@ func (c *CAS) populateTreeFromCommitRef(
 
 	canonicalHash, err := runner.RevParseCommit(ctx, ref.RawRef)
 	if err != nil {
-		if errors.Is(err, git.ErrUnknownRevision) && !errors.Is(err, git.ErrInvalidRef) {
+		if errors.Is(err, git.ErrUnknownRevision) {
 			return "", &git.WrappedError{
 				Op:      "git_clone_resolve",
 				Context: fmt.Sprintf("%q in %s", ref.RawRef, ref.URL),
