@@ -171,10 +171,10 @@ func Values(fsys vfs.FS, kind Kind, dir string) (ValuesReferences, error) {
 	return collectValues(fsys, filepath.Join(dir, configFile))
 }
 
-// skipDuringCopy reports whether a directory name should be excluded from the
+// SkipDuringCopy reports whether a directory name should be excluded from the
 // copied tree. These directories hold regenerated artifacts and must not be
 // carried into the user's working tree.
-func skipDuringCopy(name string) bool {
+func SkipDuringCopy(name string) bool {
 	return name == ".terragrunt-cache" || name == ".terragrunt-stack"
 }
 
@@ -194,7 +194,7 @@ func copyDir(fsys vfs.FS, paths Paths) error {
 		target := filepath.Join(paths.Dst, rel)
 
 		if d.IsDir() {
-			if path != paths.Src && skipDuringCopy(d.Name()) {
+			if path != paths.Src && SkipDuringCopy(d.Name()) {
 				return filepath.SkipDir
 			}
 
@@ -298,7 +298,7 @@ func preflightCopy(fsys vfs.FS, paths Paths) error {
 			return walkErr
 		}
 
-		if d.IsDir() && path != paths.Src && skipDuringCopy(d.Name()) {
+		if d.IsDir() && path != paths.Src && SkipDuringCopy(d.Name()) {
 			return filepath.SkipDir
 		}
 

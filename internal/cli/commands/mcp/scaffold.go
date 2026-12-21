@@ -15,6 +15,7 @@ import (
 	bpconfig "github.com/gruntwork-io/boilerplate/config"
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
+	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/view/tui"
@@ -202,12 +203,18 @@ func scaffoldInto(
 	opts.ScaffoldRootFileName = scaffold.GetDefaultRootFileName(ctx, cv.FS, opts)
 
 	// A local source is copied with its links followed, so a link leading
-	// outside it lands in the copy as a plain file, past the check on the copy.
-	for _, source := range []string{input.Source, input.Template} {
-		if root, ok := scaffoldLocalSourceDir(cv.FS, opts.WorkingDir, source); ok {
-			if err := scaffoldCheckLinks(cv.FS, root); err != nil {
-				return scaffoldOutput{}, err
-			}
+	// outside it lands in the copy as a plain file, past the check on the
+	// copy. A unit's regenerated directories hold links of their own and are
+	// left out, as copying the unit leaves them out.
+	if dir, ok := scaffoldLocalSourceDir(cv.FS, opts.WorkingDir, input.Source); ok {
+		if err := scaffoldCheckSourceLinks(cv.FS, dir, component.SkipDuringCopy); err != nil {
+			return scaffoldOutput{}, err
+		}
+	}
+
+	if dir, ok := scaffoldLocalSourceDir(cv.FS, opts.WorkingDir, input.Template); ok {
+		if err := scaffoldCheckSourceLinks(cv.FS, dir, nil); err != nil {
+			return scaffoldOutput{}, err
 		}
 	}
 
@@ -425,33 +432,74 @@ func scaffoldCheckSource(fsys vfs.FS, plan *scaffold.Plan) error {
 }
 
 // scaffoldLocalSourceDir returns the directory a local source or template
-// names, before Prepare copies it. It reports false for a remote source, and
-// for a local one that does not resolve to a directory, which Prepare reports.
+// names, before Prepare copies it: the selected subdirectory, which is all
+// of the copy that is kept. It reports false for a remote source, and for a
+// local one that does not name a directory, which Prepare reports.
 func scaffoldLocalSourceDir(fsys vfs.FS, workingDir, source string) (string, bool) {
 	if source == "" {
 		return "", false
 	}
 
 	resolved, err := tf.ToSourceURL(source, workingDir)
-	if err != nil || !tf.IsLocalSource(resolved) {
+	if err != nil || !scaffoldIsLocalScheme(resolved.Scheme) {
 		return "", false
 	}
 
-	// The whole base is copied before the subdirectory is picked out of it.
-	base, _ := getter.SourceDirSubdir(resolved.Path)
+	base, subDir := getter.SourceDirSubdir(resolved.Path)
 
-	root, err := vfs.EvalSymlinks(fsys, filepath.Clean(base))
-	if err != nil || !vfs.IsDir(fsys, root) {
+	dir := filepath.Join(scaffoldFileURLPath(base), subDir)
+	if !vfs.IsDir(fsys, dir) {
 		return "", false
 	}
 
-	return root, true
+	return dir, true
+}
+
+// scaffoldIsLocalScheme reports whether a parsed source is read from the
+// local file system. A forced getter is kept as a prefix of the scheme, so
+// file::/path parses as file::file and is copied the same way as /path.
+func scaffoldIsLocalScheme(scheme string) bool {
+	return strings.ReplaceAll(scheme, "file::", "") == "file"
+}
+
+// scaffoldFileURLPath turns the path of a file URL back into a local path.
+// A Windows drive path carries a slash before its drive letter in the URL.
+func scaffoldFileURLPath(p string) string {
+	if drive := strings.TrimPrefix(p, "/"); filepath.VolumeName(drive) != "" {
+		p = drive
+	}
+
+	return filepath.FromSlash(p)
+}
+
+// scaffoldCheckSourceLinks checks a local source or template in place, before
+// Prepare copies it. The walk needs the directory itself, while a link stored
+// against the name the source was given, when that name is a link to the
+// directory, still stays inside it. skip names the directories left out.
+func scaffoldCheckSourceLinks(fsys vfs.FS, dir string, skip func(name string) bool) error {
+	root, err := vfs.EvalSymlinks(fsys, dir)
+	if err != nil {
+		return err
+	}
+
+	return scaffoldCheckLinksUnder(fsys, root, []string{dir}, skip)
 }
 
 // scaffoldCheckLinks refuses a symlink under root whose stored target, or
 // the target its chain resolves to, is outside root.
 func scaffoldCheckLinks(fsys vfs.FS, root string) error {
+	return scaffoldCheckLinksUnder(fsys, root, nil, nil)
+}
+
+// scaffoldCheckLinksUnder is scaffoldCheckLinks with a stored target under
+// one of names, other spellings of root, counted as inside root, and the
+// directories skip names left out of the walk.
+func scaffoldCheckLinksUnder(fsys vfs.FS, root string, names []string, skip func(name string) bool) error {
 	return scaffoldWalk(fsys, root, func(path string, d fs.DirEntry) error {
+		if d.IsDir() && skip != nil && skip(d.Name()) {
+			return fs.SkipDir
+		}
+
 		if d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
@@ -461,7 +509,7 @@ func scaffoldCheckLinks(fsys vfs.FS, root string) error {
 			return err
 		}
 
-		if vfs.ValidateSymlinkTarget(root, path, target) == nil &&
+		if scaffoldLinkTargetUnder(path, target, root, names) &&
 			!errors.Is(vfs.ValidateResolvedSymlinkTarget(fsys, root, path), vfs.ErrSymlinkEscapes) {
 			return nil
 		}
@@ -472,6 +520,18 @@ func scaffoldCheckLinks(fsys vfs.FS, root string) error {
 			tui.SanitizeLabel(renderRelPath(root, path)),
 		)
 	})
+}
+
+// scaffoldLinkTargetUnder reports whether the target stored by the link at
+// path lies under root or under one of names, without following anything.
+func scaffoldLinkTargetUnder(path, target, root string, names []string) bool {
+	for _, dir := range append([]string{root}, names...) {
+		if vfs.ValidateSymlinkTarget(dir, path, target) == nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // scaffoldCheckTemplateNames refuses a template whose file or directory

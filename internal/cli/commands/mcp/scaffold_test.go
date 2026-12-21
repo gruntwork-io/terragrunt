@@ -379,6 +379,18 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			linkDir: "units/app",
 		},
 		{
+			name:    "forced file getter",
+			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
+			source:  "file::modules/vpc",
+			linkDir: "modules/vpc",
+		},
+		{
+			name:    "subdirectory selector",
+			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
+			source:  "modules//vpc",
+			linkDir: "modules/vpc",
+		},
+		{
 			name: "template",
 			files: map[string]string{
 				"modules/vpc/variables.tf":      moduleVariables,
@@ -414,6 +426,87 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			callToolRefused(t, session, "scaffold", args, tgmcp.ErrScaffoldUnsafeTemplate)
 
 			assert.NoDirExists(t, filepath.Join(dir, "live"))
+		})
+	}
+}
+
+// TestScaffoldAcceptsALocalSourceWhoseLinksStayInside pins that the check
+// before the copy lets a link that stays inside the source through, however
+// the source was named, and leaves out the regenerated directories a copied
+// unit leaves out.
+func TestScaffoldAcceptsALocalSourceWhoseLinksStayInside(t *testing.T) {
+	t.Parallel()
+
+	moduleFiles := map[string]string{
+		"modules/vpc/variables.tf": moduleVariables,
+		"modules/vpc/README.md":    "vpc\n",
+	}
+
+	for _, tc := range []struct {
+		files  map[string]string
+		links  func(dir, outside string) map[string]string
+		name   string
+		source string
+		kind   string
+	}{
+		{
+			name:  "relative link",
+			files: moduleFiles,
+			links: func(string, string) map[string]string {
+				return map[string]string{"modules/vpc/notes.md": "README.md"}
+			},
+			source: "modules/vpc",
+			kind:   "module",
+		},
+		{
+			name:  "link spelled through the source's own name",
+			files: moduleFiles,
+			links: func(dir, _ string) map[string]string {
+				return map[string]string{
+					"alias":                filepath.Join(dir, "modules"),
+					"modules/vpc/notes.md": filepath.Join(dir, "alias", "vpc", "README.md"),
+				}
+			},
+			source: "alias/vpc",
+			kind:   "module",
+		},
+		{
+			name:  "link under a unit's regenerated directory",
+			files: map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
+			links: func(_, outside string) map[string]string {
+				return map[string]string{
+					"units/app/.terragrunt-cache/provider": filepath.Join(outside, "secret.txt"),
+				}
+			},
+			source: "units/app",
+			kind:   "unit",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, tc.files)
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			fsys := vfs.NewOSFS()
+
+			for link, target := range tc.links(dir, outside) {
+				link = filepath.Join(dir, filepath.FromSlash(link))
+				require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
+				require.NoError(t, vfs.Symlink(fsys, target, link))
+			}
+
+			session := newScaffoldSession(t, dir)
+
+			var out scaffoldOutput
+
+			callTool(t, session, "scaffold", map[string]any{
+				"source":        tc.source,
+				"output_folder": "live/out",
+				"values":        map[string]any{"name": `"main"`},
+			}, &out)
+
+			assert.Equal(t, tc.kind, out.Kind)
+			assert.NoDirExists(t, filepath.Join(dir, "live", "out", ".terragrunt-cache"))
 		})
 	}
 }
