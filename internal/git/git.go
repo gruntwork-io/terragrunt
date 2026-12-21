@@ -441,6 +441,10 @@ func (g *GitRunner) RevParseCommit(ctx context.Context, ref string) (string, err
 		return "", err
 	}
 
+	if err := checkRefs("git_rev_parse", ref); err != nil {
+		return "", errors.Join(ErrUnknownRevision, err)
+	}
+
 	cmd := g.prepareCommand(ctx, "rev-parse", "--verify", ref+"^{commit}")
 
 	var stdout, stderr bytes.Buffer
@@ -590,6 +594,10 @@ func (g *GitRunner) OutsideRepo(v *venv.Venv) (*GitRunner, func() error, error) 
 // This eliminates the need for multiple separate ls-tree calls on subtrees
 func (g *GitRunner) LsTreeRecursive(ctx context.Context, ref string) (*Tree, error) {
 	if err := g.RequiresWorkDir(); err != nil {
+		return nil, err
+	}
+
+	if err := checkRefs("git_ls_tree_recursive", ref); err != nil {
 		return nil, err
 	}
 
@@ -1199,6 +1207,10 @@ func (g *GitRunner) Checkout(ctx context.Context, branch string, create bool) er
 		return err
 	}
 
+	if err := checkRefs("git_checkout", branch); err != nil {
+		return err
+	}
+
 	var args []string
 	if create {
 		args = append(args, "-b")
@@ -1258,6 +1270,10 @@ func (g *GitRunner) FetchTags(ctx context.Context, remote string) error {
 
 // ResetHard runs `git reset --hard` to ref in the working directory.
 func (g *GitRunner) ResetHard(ctx context.Context, ref string) error {
+	if err := checkRefs("git_reset_hard", ref); err != nil {
+		return err
+	}
+
 	return g.runInWorkDir(ctx, "git_reset_hard", "reset", "--hard", ref)
 }
 

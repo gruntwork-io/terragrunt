@@ -1082,6 +1082,67 @@ func TestParser_GitFilterErrors(t *testing.T) {
 	}
 }
 
+func TestParser_GitFilterRefStartsWithDash(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		position int
+	}{
+		{
+			name:     "from ref",
+			input:    "[-main...HEAD]",
+			position: 1,
+		},
+		{
+			name:     "to ref",
+			input:    "[main...--output=/abs/path]",
+			position: 8,
+		},
+		{
+			name:     "single ref",
+			input:    "[--output=/abs/path]",
+			position: 1,
+		},
+		{
+			name:     "graph target",
+			input:    "[main...-R]...",
+			position: 8,
+		},
+		{
+			name:     "negated",
+			input:    "![-main...HEAD]",
+			position: 2,
+		},
+		{
+			name:     "union right side",
+			input:    "foo | [-main...HEAD]",
+			position: 7,
+		},
+		{
+			name:     "negated union right side",
+			input:    "foo | ![-main]",
+			position: 8,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			expr, err := filter.NewParser(filter.NewLexer(tt.input)).ParseExpression()
+
+			var parseErr filter.ParseError
+
+			require.ErrorAs(t, err, &parseErr)
+			assert.Equal(t, filter.ErrorCodeInvalidGitRef, parseErr.ErrorCode)
+			assert.Equal(t, tt.position, parseErr.ErrorPosition)
+			assert.Nil(t, expr)
+		})
+	}
+}
+
 // TestParser_GitFilterAsGraphExpressionTarget tests parsing of combined git + graph expressions
 // where a GitExpression is used as the target of a GraphExpression.
 func TestParser_GitFilterAsGraphExpressionTarget(t *testing.T) {

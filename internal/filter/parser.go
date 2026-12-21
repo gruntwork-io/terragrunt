@@ -1,6 +1,8 @@
 package filter
 
 import (
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -393,6 +395,10 @@ func (p *Parser) parsePrefixExpression() Expression {
 	// Parse the inner expression
 	inner := p.parseExpression(PREFIX)
 	if inner == nil {
+		if p.hasErrorCode(ErrorCodeInvalidGitRef) {
+			return nil
+		}
+
 		// Clear any errors from parseExpression (like generic EOF error)
 		// and add our specific error with the EOF title for consistency
 		p.errors = nil
@@ -428,6 +434,10 @@ func (p *Parser) parseInfixExpression(left Expression) Expression {
 	expression.Right = p.parseExpression(precedence)
 
 	if expression.Right == nil {
+		if p.hasErrorCode(ErrorCodeInvalidGitRef) {
+			return nil
+		}
+
 		// Clear any errors from parseExpression (like generic EOF error)
 		// and add our specific error with the EOF title for consistency
 		p.errors = nil
@@ -571,6 +581,8 @@ func (p *Parser) parseGitFilter() Expression {
 		return nil
 	}
 
+	fromRefPos := p.curToken.Position
+
 	// Read the first reference (can be IDENT or PATH-like)
 	var fromRefParts []string
 	for p.curToken.Type != RBRACKET && p.curToken.Type != ELLIPSIS && p.curToken.Type != EOF {
@@ -594,6 +606,8 @@ func (p *Parser) parseGitFilter() Expression {
 	if p.curToken.Type == ELLIPSIS {
 		// Move past ellipsis
 		p.nextToken()
+
+		toRefPos := p.curToken.Position
 
 		// Read the second reference
 		var toRefParts []string
@@ -628,6 +642,10 @@ func (p *Parser) parseGitFilter() Expression {
 		// Move past RBRACKET
 		p.nextToken()
 
+		if !p.checkGitRef(fromRef, fromRefPos) || !p.checkGitRef(toRef, toRefPos) {
+			return nil
+		}
+
 		return NewGitExpression(fromRef, toRef)
 	}
 
@@ -645,6 +663,10 @@ func (p *Parser) parseGitFilter() Expression {
 
 	// Move past RBRACKET
 	p.nextToken()
+
+	if !p.checkGitRef(fromRef, fromRefPos) {
+		return nil
+	}
 
 	return NewGitExpression(fromRef, "HEAD")
 }
@@ -731,4 +753,29 @@ func (p *Parser) addErrorAtPosition(code ErrorCode, title, msg string, errorPosi
 		code,
 	)
 	p.errors = append(p.errors, err)
+}
+
+// checkGitRef reports whether ref is valid, and adds an [ErrorCodeInvalidGitRef] error when it starts with '-'.
+func (p *Parser) checkGitRef(ref string, position int) bool {
+	if !strings.HasPrefix(ref, "-") {
+		return true
+	}
+
+	p.addErrorAtPosition(
+		ErrorCodeInvalidGitRef,
+		"Invalid Git reference",
+		"A Git reference cannot start with '-'",
+		position,
+	)
+
+	return false
+}
+
+// hasErrorCode reports whether the parser holds an error with code.
+func (p *Parser) hasErrorCode(code ErrorCode) bool {
+	return slices.ContainsFunc(p.errors, func(err error) bool {
+		parseErr, ok := errors.AsType[ParseError](err)
+
+		return ok && parseErr.ErrorCode == code
+	})
 }

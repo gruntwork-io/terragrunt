@@ -25,7 +25,8 @@ func GetHint(code ErrorCode, token, query string, position int) string {
 	case ErrorCodeEmptyGitFilter,
 		ErrorCodeEmptyExpression,
 		ErrorCodeMissingOperand,
-		ErrorCodeInvalidGlob:
+		ErrorCodeInvalidGlob,
+		ErrorCodeInvalidGitRef:
 		return ""
 
 	// These are errors that don't have obvious hints that can be offered.
