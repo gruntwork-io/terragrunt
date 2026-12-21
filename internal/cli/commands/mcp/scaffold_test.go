@@ -366,18 +366,25 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		files    map[string]string
-		name     string
-		source   string
-		template string
-		catalog  string
-		linkDir  string
+		files     map[string]string
+		name      string
+		source    string
+		template  string
+		catalog   string
+		linkDir   string
+		sourceURL bool
 	}{
 		{
 			name:    "module",
 			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
 			source:  "modules/vpc",
 			linkDir: "modules/vpc",
+		},
+		{
+			name:    "module's plugin directory inside its own template",
+			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
+			source:  "modules/vpc",
+			linkDir: "modules/vpc/.boilerplate/.terraform",
 		},
 		{
 			name: "module's own template",
@@ -399,6 +406,13 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 			files:   map[string]string{"modules/vpc/variables.tf": moduleVariables},
 			source:  "file::modules/vpc",
 			linkDir: "modules/vpc",
+		},
+		{
+			name:      "file URL",
+			files:     map[string]string{"modules/vpc/variables.tf": moduleVariables},
+			source:    "modules/vpc",
+			sourceURL: true,
+			linkDir:   "modules/vpc",
 		},
 		{
 			name:    "subdirectory selector",
@@ -453,6 +467,10 @@ func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
 				"source":        tc.source,
 				"output_folder": "live/out",
 			}
+			if tc.sourceURL {
+				args["source"] = "file://" + filepath.ToSlash(dir) + "/" + tc.source
+			}
+
 			if tc.template != "" {
 				args["template"] = filepath.ToSlash(dir) + "/" + tc.template
 			}

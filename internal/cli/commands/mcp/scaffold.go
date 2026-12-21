@@ -18,6 +18,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/view/tui"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -209,9 +210,6 @@ func scaffoldInto(
 	// copy. The directory checked is the one the copy keeps: the selected
 	// subdirectory of a source, less the directories its kind never keeps,
 	// and the whole base of a template.
-	template := input.Template
-	catalogTemplate := template == ""
-
 	if base, subDir, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, input.Source); ok {
 		dir := filepath.Join(base, subDir)
 
@@ -220,18 +218,9 @@ func scaffoldInto(
 			return scaffoldOutput{}, err
 		}
 
-		// Prepare copies a unit or a stack as is, less its regenerated
-		// directories, and renders a module with its own .boilerplate
-		// directory when it has one; only a module without one is rendered
-		// with the catalog default_template. What a remote source holds is
-		// not known before its fetch.
 		skip := scaffoldModuleSkip
-
 		if _, copied := markers.CopyKind(); copied {
-			skip = component.SkipDuringCopy
-			catalogTemplate = false
-		} else if markers.Template {
-			catalogTemplate = false
+			skip = scaffoldComponentSkip
 		}
 
 		if err := scaffoldCheckSourceLinks(cv.FS, dir, skip); err != nil {
@@ -239,11 +228,7 @@ func scaffoldInto(
 		}
 	}
 
-	if catalogTemplate {
-		template = scaffoldCatalogDefaultTemplate(ctx, l, cv, s, opts)
-	}
-
-	if base, _, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, template); ok {
+	if base, _, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, input.Template); ok {
 		if err := scaffoldCheckSourceLinks(cv.FS, base, nil); err != nil {
 			return scaffoldOutput{}, err
 		}
@@ -263,6 +248,23 @@ func scaffoldInto(
 			plan.Kind(),
 			ErrScaffoldNotAModule,
 		)
+	}
+
+	// The catalog default_template is fetched the same way, when Prepare
+	// renders a module that has no .boilerplate directory with it. Nothing
+	// is written before Generate, so it is checked in place once Prepare has
+	// chosen it, rather than guessed at before the source is fetched. The
+	// plan does not say which template it chose, so the config is read
+	// again, as Prepare itself reads it twice.
+	if input.Template == "" && !plan.Kind().IsCopyable() &&
+		!vfs.IsDir(cv.FS, filepath.Join(plan.SourceDir(), util.DefaultBoilerplateDir)) {
+		template := scaffoldCatalogDefaultTemplate(ctx, l, cv, s, opts)
+
+		if base, _, ok := scaffoldLocalSource(cv.FS, opts.WorkingDir, template); ok {
+			if err := scaffoldCheckSourceLinks(cv.FS, base, nil); err != nil {
+				return scaffoldOutput{}, err
+			}
+		}
 	}
 
 	if err := scaffoldCheckSource(cv.FS, plan); err != nil {
@@ -466,7 +468,8 @@ func scaffoldCheckSource(fsys vfs.FS, plan *scaffold.Plan) error {
 // names and the subdirectory selected in it, before Prepare copies it. A
 // source's copy keeps the subdirectory alone; a template's keeps the whole
 // base. It reports false for a remote source, and for a local one that does
-// not name a directory, which Prepare reports.
+// not name a directory, which Prepare reports. A relative source is taken
+// from workingDir, as Prepare takes it; a template is given absolute.
 func scaffoldLocalSource(fsys vfs.FS, workingDir, source string) (string, string, bool) {
 	if source == "" {
 		return "", "", false
@@ -487,11 +490,19 @@ func scaffoldLocalSource(fsys vfs.FS, workingDir, source string) (string, string
 	return base, subDir, true
 }
 
-// scaffoldModuleSkip names the directories of a module left out of the check.
-// Nothing of a module but its .boilerplate directory is rendered into the
-// output, and an initialised module links .terraform to its plugin cache.
-func scaffoldModuleSkip(name string) bool {
-	return name == ".terraform"
+// scaffoldComponentSkip names the directories, relative to the source, that
+// a unit's or a stack's copy leaves out: its regenerated directories, at any
+// depth, as the copy does.
+func scaffoldComponentSkip(rel string) bool {
+	return component.SkipDuringCopy(filepath.Base(rel))
+}
+
+// scaffoldModuleSkip names the directories, relative to the source, of a
+// module left out of the check. Nothing of a module but its .boilerplate
+// directory is rendered into the output, and an initialised module links
+// .terraform at its top to its plugin cache.
+func scaffoldModuleSkip(rel string) bool {
+	return rel == ".terraform"
 }
 
 // scaffoldCatalogDefaultTemplate returns the catalog default_template, which
@@ -517,7 +528,7 @@ func scaffoldCatalogDefaultTemplate(
 // local file system. A forced getter is kept as a prefix of the scheme, so
 // file::/path parses as file::file and is copied the same way as /path.
 func scaffoldIsLocalScheme(scheme string) bool {
-	return strings.ReplaceAll(scheme, "file::", "") == "file"
+	return strings.TrimPrefix(scheme, "file::") == "file"
 }
 
 // scaffoldFileURLPath turns the path of a file URL back into a local path.
@@ -533,8 +544,9 @@ func scaffoldFileURLPath(p string) string {
 // scaffoldCheckSourceLinks checks a local source or template in place, before
 // Prepare copies it. The walk needs the directory itself, while a link stored
 // against the name the source was given, when that name is a link to the
-// directory, still stays inside it. skip names the directories left out.
-func scaffoldCheckSourceLinks(fsys vfs.FS, dir string, skip func(name string) bool) error {
+// directory, still stays inside it. skip names the directories left out,
+// relative to the directory.
+func scaffoldCheckSourceLinks(fsys vfs.FS, dir string, skip func(rel string) bool) error {
 	root, err := vfs.EvalSymlinks(fsys, dir)
 	if err != nil {
 		return err
@@ -551,10 +563,10 @@ func scaffoldCheckLinks(fsys vfs.FS, root string) error {
 
 // scaffoldCheckLinksUnder is scaffoldCheckLinks with a stored target under
 // one of names, other spellings of root, counted as inside root, and the
-// directories skip names left out of the walk.
-func scaffoldCheckLinksUnder(fsys vfs.FS, root string, names []string, skip func(name string) bool) error {
+// directories skip names, relative to root, left out of the walk.
+func scaffoldCheckLinksUnder(fsys vfs.FS, root string, names []string, skip func(rel string) bool) error {
 	return scaffoldWalk(fsys, root, func(path string, d fs.DirEntry) error {
-		if d.IsDir() && skip != nil && skip(d.Name()) {
+		if d.IsDir() && skip != nil && skip(renderRelPath(root, path)) {
 			return fs.SkipDir
 		}
 
