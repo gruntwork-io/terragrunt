@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `scaffold` and `catalog` reject template names that render outside the output folder
+
+Boilerplate renders the name of each file and directory in a scaffold template. A name that rendered to a path with `..`, e.g. from a variable default in a module's `.boilerplate` folder, wrote the file outside the output folder.
+
+Terragrunt now renders each name before boilerplate runs. If a name renders to a path outside the output folder, `terragrunt scaffold` and `terragrunt catalog` stop with an error. Terragrunt does not check the templates of boilerplate dependencies, and boilerplate renders each name again when it writes the file. Use templates only from sources that you trust. See [Custom templates for scaffolding](/features/catalog/scaffold#custom-templates-for-scaffolding).

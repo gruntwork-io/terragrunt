@@ -1,6 +1,7 @@
 package scaffold_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -304,6 +305,141 @@ func TestScaffoldRelativeLocalSourceIsWrittenRelativeToOutputDir(t *testing.T) {
 	}
 }
 
+func TestScaffoldRejectsTemplatePathOutsideOutputFolder(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		path    string
+		payload string
+		escaped string
+		vars    []string
+	}{
+		{
+			name:    "file name renders to the parent directory",
+			path:    "{{ .Payload }}",
+			payload: "../outside.txt",
+			escaped: filepath.Join("a", "b", "outside.txt"),
+		},
+		{
+			name:    "file name renders three directories up",
+			path:    "{{ .Payload }}",
+			payload: "../../../outside.txt",
+			escaped: "outside.txt",
+		},
+		{
+			name:    "file name leaves through a nested directory",
+			path:    "{{ .Payload }}",
+			payload: "nested/../../outside.txt",
+			escaped: filepath.Join("a", "b", "outside.txt"),
+		},
+		{
+			name:    "encoded directory name renders to the parent directory",
+			path:    "%7B%7B .Payload %7D%7D/outside.txt",
+			payload: "..",
+			escaped: filepath.Join("a", "b", "outside.txt"),
+		},
+		{
+			name:    "encoded parent reference in a plain file name",
+			path:    "%2e%2e%2foutside.txt",
+			payload: "unused",
+			escaped: filepath.Join("a", "b", "outside.txt"),
+		},
+		{
+			name:    "value passed with a var flag",
+			path:    "{{ .Payload }}",
+			payload: "inside.txt",
+			escaped: filepath.Join("a", "b", "outside.txt"),
+			vars:    []string{"Payload=../outside.txt"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			source := templateModule(t, tc.path, tc.payload)
+			workingDir := helpers.TmpDirWOSymlinks(t)
+
+			opts := newScaffoldOptions(t, workingDir)
+			opts.ScaffoldOutputFolder = filepath.Join("a", "b", "c")
+			opts.ScaffoldVars = tc.vars
+
+			ctx := config.WithCaches(t.Context())
+			err := scaffold.Run(ctx, logger.CreateLogger(), venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, source, "")
+
+			assert.NoFileExists(t, filepath.Join(workingDir, tc.escaped))
+
+			var outsideErr scaffold.TemplatePathOutsideOutputDirError
+			require.ErrorAs(t, err, &outsideErr)
+		})
+	}
+}
+
+func TestScaffoldKeepsTemplatePathInsideOutputFolder(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		path    string
+		payload string
+		want    string
+	}{
+		{
+			name:    "plain value",
+			path:    "{{ .Payload }}",
+			payload: "inside.txt",
+			want:    "inside.txt",
+		},
+		{
+			name:    "current directory prefix",
+			path:    "{{ .Payload }}",
+			payload: "./inside.txt",
+			want:    "inside.txt",
+		},
+		{
+			name:    "parent reference that stays inside",
+			path:    "{{ .Payload }}",
+			payload: "nested/../inside.txt",
+			want:    "inside.txt",
+		},
+		{
+			name:    "absolute value lands under the output folder",
+			path:    "{{ .Payload }}",
+			payload: "/inside.txt",
+			want:    "inside.txt",
+		},
+		{
+			name:    "encoded directory name renders to the output folder",
+			path:    "%7B%7B .Payload %7D%7D/inside.txt",
+			payload: ".",
+			want:    "inside.txt",
+		},
+		{
+			name:    "encoded directory name renders to a subdirectory",
+			path:    "%7B%7B .Payload %7D%7D/inside.txt",
+			payload: "sub",
+			want:    filepath.Join("sub", "inside.txt"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			source := templateModule(t, tc.path, tc.payload)
+			workingDir := helpers.TmpDirWOSymlinks(t)
+
+			opts := newScaffoldOptions(t, workingDir)
+			opts.ScaffoldOutputFolder = filepath.Join("a", "b", "c")
+
+			runScaffoldWithOptions(t, opts, source)
+
+			assert.Equal(t, templatePayload, readFile(t, filepath.Join(workingDir, "a", "b", "c", tc.want)))
+		})
+	}
+}
+
 func TestOutputDir(t *testing.T) {
 	t.Parallel()
 
@@ -371,6 +507,25 @@ func runScaffoldWithOptions(t *testing.T, opts *options.TerragruntOptions, sourc
 		scaffold.Run(ctx, logger.CreateLogger(), venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, source, ""),
 	)
 }
+
+func templateModule(t *testing.T, path, payload string) string {
+	t.Helper()
+
+	return writeComponent(t, "modules/app", map[string]string{
+		"main.tf":                      vpcModule,
+		".boilerplate/boilerplate.yml": fmt.Sprintf(payloadTemplateConfig, payload),
+		".boilerplate/" + path:         templatePayload,
+	})
+}
+
+const (
+	payloadTemplateConfig = `variables:
+  - name: Payload
+    type: string
+    default: %q
+`
+	templatePayload = "generated\n"
+)
 
 const otherCaseConfigName = "TERRAGRUNT.HCL"
 

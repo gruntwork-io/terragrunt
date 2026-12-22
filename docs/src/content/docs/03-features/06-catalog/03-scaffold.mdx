@@ -180,6 +180,14 @@ Terragrunt has a basic template built-in for rendering `terragrunt.hcl` files, b
 2. You can define a custom boilerplate template in a `.boilerplate` subfolder of your module.
 3. You can define a default custom boilerplate template in the [catalog config](/features/catalog/tui).
 
+<Since version="v1.3.0">
+
+Boilerplate renders the name of each file and directory in a template, for example `{{ .Name }}.hcl`. Before boilerplate runs, Terragrunt renders each name one time. If a name renders to a path outside the output folder, Terragrunt stops with an error.
+
+This check does not replace a review of the template. Terragrunt does not check the templates of boilerplate dependencies, and boilerplate renders each name again when it writes the file. Use templates only from sources that you trust.
+
+</Since>
+
 If you define input variables in your boilerplate template, Terragrunt will prompt users for the values. Those values can also be passed in via `--var` and `--var-file` arguments.
 There are also a set of variables that Terragrunt will automatically expose to your boilerplate templates for rendering:
 

@@ -1,9 +1,11 @@
 package scaffold
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -29,8 +31,10 @@ import (
 
 	"errors"
 
+	bpconfig "github.com/gruntwork-io/boilerplate/config"
 	"github.com/gruntwork-io/boilerplate/manifest"
 	boilerplateoptions "github.com/gruntwork-io/boilerplate/options"
+	"github.com/gruntwork-io/boilerplate/render"
 	"github.com/gruntwork-io/boilerplate/templates"
 	"github.com/gruntwork-io/boilerplate/variables"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
@@ -501,6 +505,10 @@ func (p *Plan) Generate(
 
 	l.Debugf("Running boilerplate generation to %s", p.outputDir)
 	boilerplateOpts := NewBoilerplateOptions(p.boilerplateDir, p.outputDir, p.vars, opts)
+
+	if err := checkTemplatePaths(ctx, l, v.FS, boilerplateOpts); err != nil {
+		return err
+	}
 
 	emptyDep := &variables.Dependency{}
 
@@ -1265,6 +1273,170 @@ func rootIncludeEnabled(value any) (bool, error) {
 	return true, nil
 }
 
+func checkTemplatePaths(
+	ctx context.Context,
+	l log.Logger,
+	fsys vfs.FS,
+	opts *boilerplateoptions.BoilerplateOptions,
+) error {
+	templateDir, err := filepath.Abs(opts.TemplateFolder)
+	if err != nil {
+		return err
+	}
+
+	var paths []string
+
+	err = vfs.WalkDir(fsys, opts.TemplateFolder, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		paths = append(paths, filepath.ToSlash(path))
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	var vars map[string]any
+
+	for _, path := range paths {
+		target, err := url.QueryUnescape(path)
+		if err != nil {
+			l.Debugf("Not checking the output path of %s: %v", path, err)
+
+			continue
+		}
+
+		if strings.Contains(target, "{{") {
+			if vars == nil {
+				vars, err = templateVars(ctx, l, opts)
+				if err != nil {
+					return err
+				}
+			}
+
+			target, err = render.RenderTemplateFromStringWithContext(ctx, l, path, target, vars, opts)
+			if err != nil {
+				l.Debugf("Not checking the output path of %s: %v", path, err)
+
+				continue
+			}
+		}
+
+		rendered, err := filepath.Abs(target)
+		if err != nil {
+			return err
+		}
+
+		rel, err := filepath.Rel(templateDir, rendered)
+		if err != nil {
+			return err
+		}
+
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+
+		return TemplatePathOutsideOutputDirError{
+			Path:   strings.TrimPrefix(path, filepath.ToSlash(opts.TemplateFolder)+"/"),
+			Target: filepath.Join(opts.OutputFolder, rel),
+		}
+	}
+
+	return nil
+}
+
+func templateVars(
+	ctx context.Context,
+	l log.Logger,
+	opts *boilerplateoptions.BoilerplateOptions,
+) (map[string]any, error) {
+	cfg, err := bpconfig.LoadBoilerplateConfig(l, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := bpconfig.EnforceRequiredVersion(cfg); err != nil {
+		return nil, err
+	}
+
+	answers, err := promptedVars(l, opts, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	opts.Vars = maps.Clone(opts.Vars)
+	maps.Copy(opts.Vars, answers)
+
+	vars, err := bpconfig.GetVariablesWithContext(ctx, l, opts, cfg, cfg, &variables.Dependency{})
+	if err != nil {
+		return nil, err
+	}
+
+	added := false
+
+	// Dependency keys carry only the answers whose typed value is not the answer text.
+	for name, answer := range answers {
+		if text, ok := answer.(string); ok && vars[name] == text {
+			continue
+		}
+
+		for i := range cfg.Dependencies {
+			key := cfg.Dependencies[i].Name + "." + name
+			if _, ok := opts.Vars[key]; !ok {
+				opts.Vars[key] = vars[name]
+				added = true
+			}
+		}
+	}
+
+	if !added {
+		return vars, nil
+	}
+
+	// Resolve again with the dependency keys, the same input as the generation.
+	return bpconfig.GetVariablesWithContext(ctx, l, opts, cfg, cfg, &variables.Dependency{})
+}
+
+func promptedVars(
+	l log.Logger,
+	opts *boilerplateoptions.BoilerplateOptions,
+	cfg *bpconfig.BoilerplateConfig,
+) (map[string]any, error) {
+	answers := map[string]any{}
+
+	if opts.NonInteractive {
+		return answers, nil
+	}
+
+	declared := cfg.GetVariablesMap()
+
+	ordered := slices.SortedFunc(maps.Values(declared), func(a, b variables.Variable) int {
+		return cmp.Or(cmp.Compare(a.Order(), b.Order()), cmp.Compare(a.Name(), b.Name()))
+	})
+
+	for _, variable := range ordered {
+		if _, ok := opts.Vars[variable.Name()]; ok {
+			continue
+		}
+
+		if variable.Reference() != "" || (variable.Default() != nil && !variable.Confirm()) {
+			continue
+		}
+
+		value, err := bpconfig.GetValueForVariable(l, variable, declared, opts.Vars, opts, 0)
+		if err != nil {
+			return nil, err
+		}
+
+		answers[variable.Name()] = value
+	}
+
+	return answers, nil
+}
+
 // MaxDependencyDepthExceededError reports boilerplate dependencies nested 100
 // levels deep, which most likely form a cycle.
 type MaxDependencyDepthExceededError struct{}
@@ -1273,6 +1445,21 @@ func (err MaxDependencyDepthExceededError) Error() string {
 	return fmt.Sprintf(
 		"dependency depth limit of %d exceeded, possible circular dependencies",
 		maxDependencyDepth,
+	)
+}
+
+// TemplatePathOutsideOutputDirError reports a template file or directory that renders outside the output directory.
+type TemplatePathOutsideOutputDirError struct {
+	Path   string
+	Target string
+}
+
+func (err TemplatePathOutsideOutputDirError) Error() string {
+	return fmt.Sprintf(
+		"template path %q renders to %s, which is outside the output directory;"+
+			" change the template so that every file and directory name renders inside the output directory",
+		err.Path,
+		err.Target,
 	)
 }
 
