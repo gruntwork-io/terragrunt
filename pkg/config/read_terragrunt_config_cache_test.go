@@ -671,6 +671,93 @@ func TestReadTerragruntConfigRereadsFileChangedDuringCommand(t *testing.T) {
 	}
 }
 
+func TestReadTerragruntConfigRereadsDependencyTargetGeneratedDuringCommand(t *testing.T) {
+	t.Parallel()
+
+	const commonHCL = `
+dependency "dep" {
+  config_path = "./dep"
+
+  mock_outputs = {
+    other = "other"
+  }
+}
+`
+
+	const generatedHCL = `
+outputs {
+  output "id" {
+    mock_value = "generated"
+  }
+}
+`
+
+	testCases := []struct {
+		extra     map[string]string
+		name      string
+		generated string
+		output    string
+	}{
+		{
+			name:      "unit",
+			generated: filepath.Join("dep", "terragrunt.hcl"),
+			output:    "id",
+		},
+		{
+			name: "unit of a stack",
+			extra: map[string]string{
+				filepath.Join("dep", config.DefaultStackFile): `
+unit "vpc" {
+  source = "../vpc"
+  path   = "vpc"
+}
+`,
+			},
+			generated: filepath.Join("dep", ".terragrunt-stack", "vpc", "terragrunt.hcl"),
+			output:    "vpc.id",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			unitHCL := fmt.Sprintf(`
+locals {
+  common = read_terragrunt_config("../common.hcl")
+}
+
+inputs = {
+  value = try(local.common.dependency.dep.outputs.%s, "missing")
+}
+`, tc.output)
+
+			extra := map[string]string{
+				filepath.Join("unit-a", "terragrunt.hcl"): unitHCL,
+				filepath.Join("unit-b", "terragrunt.hcl"): unitHCL,
+			}
+			maps.Copy(extra, tc.extra)
+
+			v, rootDir := newMemTestDir(t)
+			units := writeReadConfigFixture(t, v, rootDir, commonHCL, extra)
+
+			ctx := config.WithCaches(t.Context())
+			s := new(config.Store)
+			skipOutput := func(pctx *config.ParsingContext) { pctx.SkipOutput = true }
+
+			before, _ := parseUnitInput(ctx, t, v, s, units[0], skipOutput)
+			assert.Equal(t, "missing", before)
+
+			generatedPath := filepath.Join(rootDir, tc.generated)
+			require.NoError(t, v.FS.MkdirAll(filepath.Dir(generatedPath), 0o755))
+			require.NoError(t, vfs.WriteFile(v.FS, generatedPath, []byte(generatedHCL), 0o644))
+
+			after, _ := parseUnitInput(ctx, t, v, s, units[1], skipOutput)
+			assert.Equal(t, "generated", after)
+		})
+	}
+}
+
 func TestReadTerragruntConfigRereadsSameSizeRewriteOfRecentFile(t *testing.T) {
 	t.Parallel()
 
