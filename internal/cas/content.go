@@ -24,6 +24,9 @@ const (
 	WriteBitMask = os.FileMode(0o222)
 	// WindowsOS is the name of the Windows operating system.
 	WindowsOS = "windows"
+
+	// storeDirPerms represents owner-only directory permissions for the store (rwx------).
+	storeDirPerms = os.FileMode(0o700)
 )
 
 // opWriteTarget is the [WrappedError] Op every link mode reports for a failure
@@ -488,7 +491,7 @@ func (c *Content) EnsureCopy(l log.Logger, v *venv.Venv, hash, src string) error
 // each writer needs a file that no writer in another process shares.
 func (c *Content) GetTmpHandle(v *venv.Venv, hash string) (vfs.File, error) {
 	partitionDir := c.getPartition(hash)
-	if err := v.FS.MkdirAll(partitionDir, DefaultDirPerms); err != nil {
+	if err := v.FS.MkdirAll(partitionDir, storeDirPerms); err != nil {
 		return nil, fmt.Errorf("create partition dir %s: %w", partitionDir, ErrCreateDir)
 	}
 

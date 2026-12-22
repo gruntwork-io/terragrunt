@@ -87,6 +87,12 @@ A host with no network can run with `--cas-offline` from a store populated on a 
 
 Keep file permissions in the copy, e.g. with `cp -a` or `tar -p`. Terragrunt hard links a stored file into a unit only when the file has the permissions it was stored with, and copies it otherwise.
 
+<Since version="v1.3.0">
+
+The user who runs Terragrunt on the other host must own the copied `store` directory.
+
+</Since>
+
 ## Usage
 
 When the CAS is enabled, Terragrunt automatically routes every compatible source through it. Git is the most common case and is used as the running example throughout this page, but the same flow applies to the other [supported sources](#supported-sources).
@@ -170,6 +176,12 @@ The CAS lives under the platform user cache directory:
 | Linux | `$XDG_CACHE_HOME/terragrunt/cas`, falling back to `~/.cache/terragrunt/cas` |
 | macOS | `~/Library/Caches/terragrunt/cas` |
 | Windows | `%LocalAppData%\terragrunt\cas` |
+
+<Since version="v1.3.0">
+
+On Linux and macOS, Terragrunt creates the store directories with mode `0700`, so only their owner can read them. An existing `store` directory gets that mode when Terragrunt fetches a remote source or stores a local source. Generating files and processing local stacks do not change the mode of an existing `store` directory.
+
+</Since>
 
 This directory can be deleted to reclaim disk space when no Terragrunt processes are running against it. Terragrunt will regenerate the CAS on the next run. Avoid deleting it while a Terragrunt operation is in progress, since that can race with in-flight reads, writes, and locks in the store.
 

@@ -60,7 +60,7 @@ func (p *ProbeCache) StoreTags(fsys vfs.FS, u redact.URL, refs []git.LsRemoteRes
 	path := p.TagsPath(u)
 	dir := filepath.Dir(path)
 
-	if err := fsys.MkdirAll(dir, DefaultDirPerms); err != nil {
+	if err := fsys.MkdirAll(dir, storeDirPerms); err != nil {
 		return fmt.Errorf("create probe cache dir %s: %w", dir, err)
 	}
 

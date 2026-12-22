@@ -172,7 +172,7 @@ func (c *CAS) FetchSource(
 		return "", ErrFetchClosureRequired
 	}
 
-	if err := c.ensureStorePaths(v); err != nil {
+	if err := c.ensureStorePaths(l, v); err != nil {
 		return "", err
 	}
 
@@ -741,6 +741,10 @@ func (c *CAS) storeFetchedContent(
 	treeData []byte,
 	alg HashAlgorithm,
 ) error {
+	if err := c.restrictStorePath(l, v); err != nil {
+		return err
+	}
+
 	blobContent := NewContent(c.blobStore)
 
 	walkErr := vfs.WalkDir(v.FS, sourceDir, func(path string, d fs.DirEntry, err error) error {

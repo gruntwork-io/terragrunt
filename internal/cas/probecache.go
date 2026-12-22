@@ -135,7 +135,7 @@ func (p *ProbeCache) Store(fsys vfs.FS, u redact.URL, ref string, entry *ProbeEn
 	path := p.EntryPath(u, ref)
 	dir := filepath.Dir(path)
 
-	if err := fsys.MkdirAll(dir, DefaultDirPerms); err != nil {
+	if err := fsys.MkdirAll(dir, storeDirPerms); err != nil {
 		return fmt.Errorf("create probe cache dir %s: %w", dir, err)
 	}
 

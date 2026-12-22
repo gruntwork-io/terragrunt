@@ -490,7 +490,7 @@ func (s *GitStore) acquire(
 ) (*repoSession, error) {
 	v := gv.v
 
-	if err := v.FS.MkdirAll(s.rootPath, DefaultDirPerms); err != nil {
+	if err := v.FS.MkdirAll(s.rootPath, storeDirPerms); err != nil {
 		return nil, fmt.Errorf(
 			"create git store at %s: %w",
 			s.rootPath,
@@ -500,7 +500,7 @@ func (s *GitStore) acquire(
 
 	dir, repoPath, lockPath := s.repoPaths(u)
 
-	if err := v.FS.MkdirAll(dir, DefaultDirPerms); err != nil {
+	if err := v.FS.MkdirAll(dir, storeDirPerms); err != nil {
 		return nil, fmt.Errorf(
 			"create git store entry %s: %w",
 			dir,
@@ -533,7 +533,7 @@ func (s *GitStore) acquire(
 		runner: gv.runner.WithWorkDir(repoPath),
 	}
 
-	if err := v.FS.MkdirAll(repoPath, DefaultDirPerms); err != nil {
+	if err := v.FS.MkdirAll(repoPath, storeDirPerms); err != nil {
 		session.cleanup()
 
 		return nil, fmt.Errorf(
