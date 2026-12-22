@@ -279,6 +279,11 @@ func (cmd *Command) flagSetParse(
 		var notFoundMatch bool
 
 		for i, arg := range args {
+			// Only a flag can be undefined, skip flag values that might have the same name.
+			if !strings.HasPrefix(arg, "-") {
+				continue
+			}
+
 			// `--var=input=from_env` trims to `var`
 			trimmed, _, _ := strings.Cut(strings.Trim(arg, "-"), "=")
 			if trimmed == undefArg {
