@@ -94,7 +94,7 @@ Terragrunt parses the file once and gives every unit the same result. It parses 
 
 <Since version="v1.3.0">
 
-Terragrunt parses the file for each unit if the file has `dependency` blocks, unless the command skips fetching dependency outputs as discovery and `hcl validate` do, or if the file calls [`get_original_terragrunt_dir`](/reference/hcl/functions/get_original_terragrunt_dir), [`get_working_dir`](/reference/hcl/functions/get_working_dir), `uuid`, `timestamp`, `bcrypt`, or [`run_cmd`](/reference/hcl/functions/run_cmd) with `--terragrunt-no-cache`. The same goes for any file that reads one of those.
+Terragrunt parses the file for each unit if the file has `dependency` blocks, unless each block points to an existing unit and the command skips fetching dependency outputs, as discovery and `hcl validate --inputs` do. It also does so if the file calls [`get_original_terragrunt_dir`](/reference/hcl/functions/get_original_terragrunt_dir), [`get_working_dir`](/reference/hcl/functions/get_working_dir), `uuid`, `timestamp`, `bcrypt`, or [`run_cmd`](/reference/hcl/functions/run_cmd) with `--terragrunt-no-cache`. The same goes for any file that reads one of those.
 
 </Since>
 
