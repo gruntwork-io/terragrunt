@@ -1274,6 +1274,49 @@ func TestNewWorktreesCreationFailures(t *testing.T) {
 	}
 }
 
+func TestNewWorktreesRefStartsWithDash(t *testing.T) {
+	t.Parallel()
+
+	const dashRef = "--output=/abs/path"
+
+	testCases := []struct {
+		name    string
+		fromRef string
+		toRef   string
+	}{
+		{
+			name:    "from ref",
+			fromRef: dashRef,
+			toRef:   "HEAD",
+		},
+		{
+			name:    "to ref",
+			fromRef: "main",
+			toRef:   dashRef,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := venvtest.Root("/repo")
+			fsys := venvtest.NewFS(t, root, map[string]string{".git": "gitdir: /elsewhere\n"})
+			v := venv.MemVenv().WithFS(fsys).WithHandler(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+				assert.NotContains(t, inv.Args, dashRef, "git must not run with a ref that starts with a dash")
+
+				return vexec.Result{}
+			})
+
+			_, err := worktrees.NewWorktrees(t.Context(), logger.CreateLogger(), v, worktrees.WorktreeOpts{
+				WorkingDir:     root,
+				GitExpressions: filter.GitExpressions{filter.NewGitExpression(tc.fromRef, tc.toRef)},
+			})
+			require.ErrorIs(t, err, git.ErrInvalidRef)
+		})
+	}
+}
+
 // TestNewWorktreesTempDirFailure pins that a temporary directory that cannot be created fails the run.
 func TestNewWorktreesTempDirFailure(t *testing.T) {
 	t.Parallel()

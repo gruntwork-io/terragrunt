@@ -30,6 +30,8 @@ const (
 	ErrorCodeMissingGitRef
 	// ErrorCodeInvalidGlob marks a glob pattern that fails to compile.
 	ErrorCodeInvalidGlob
+	// ErrorCodeInvalidGitRef marks a Git filter reference that starts with '-', such as "[-main...HEAD]".
+	ErrorCodeInvalidGitRef
 )
 
 // ParseError represents an error that occurred during parsing.

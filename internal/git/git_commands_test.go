@@ -778,6 +778,95 @@ func TestGitRunner_WorktreeCommands(t *testing.T) {
 	}
 }
 
+func TestGitRunner_RefStartsWithDash(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		invoke  func(context.Context, *git.GitRunner) error
+		alsoErr error
+		name    string
+	}{
+		{
+			name: "diff from ref",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.Diff(ctx, "--output=/abs/path", "HEAD")
+
+				return err
+			},
+		},
+		{
+			name: "diff to ref",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.Diff(ctx, "main", "-R")
+
+				return err
+			},
+		},
+		{
+			name: "ls-tree names",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.LsTreeNames(ctx, venv.MemVenv(), "--full-tree")
+
+				return err
+			},
+		},
+		{
+			name: "create detached worktree",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				return runner.CreateDetachedWorktree(ctx, venv.MemVenv(), "/worktree", "--lock", git.CheckoutFiles)
+			},
+		},
+		{
+			name: "rev-parse commit",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.RevParseCommit(ctx, "--git-dir")
+
+				return err
+			},
+			alsoErr: git.ErrUnknownRevision,
+		},
+		{
+			name: "ls-tree recursive",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.LsTreeRecursive(ctx, "--full-tree")
+
+				return err
+			},
+		},
+		{
+			name: "checkout",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				return runner.Checkout(ctx, "--orphan=main", false)
+			},
+		},
+		{
+			name: "reset hard",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				return runner.ResetHard(ctx, "--recurse-submodules")
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			runner := newMemRunner(t, func(context.Context, vexec.Invocation) vexec.Result {
+				assert.Fail(t, "git must not run for a ref that starts with a dash")
+
+				return vexec.Result{}
+			}).WithWorkDir("/repo")
+
+			err := tc.invoke(t.Context(), runner)
+			require.ErrorIs(t, err, git.ErrInvalidRef)
+
+			if tc.alsoErr != nil {
+				require.ErrorIs(t, err, tc.alsoErr)
+			}
+		})
+	}
+}
+
 func TestGitRunner_Init(t *testing.T) {
 	t.Parallel()
 

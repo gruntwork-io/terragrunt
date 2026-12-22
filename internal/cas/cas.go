@@ -790,8 +790,16 @@ func (c *CAS) populateTreeFromCommitRef(
 		return repo.Hash, nil
 	}
 
-	if errors.Is(err, git.ErrNoMatchingReference) {
+	if errors.Is(err, git.ErrNoMatchingReference) || errors.Is(err, git.ErrInvalidRef) {
 		return "", err
+	}
+
+	if strings.HasPrefix(ref.RawRef, "-") {
+		return "", &git.WrappedError{
+			Op:      "git_clone_resolve",
+			Context: fmt.Sprintf("ref %q starts with a dash", ref.RawRef),
+			Err:     git.ErrInvalidRef,
+		}
 	}
 
 	l.Warnf(

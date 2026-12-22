@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Git filters reject a ref that starts with a dash
+
+Terragrunt passed each ref of a Git filter to Git as given. A ref that started with `-` in `--filter` or `TG_FILTER` reached Git as an option, which could change what Git did, including which files it wrote. Terragrunt now returns an error for such a ref, e.g. `--filter '[-main...HEAD]'`, before it passes the ref to Git.
+
+The same check applies to the default branch that `--filter-affected` compares with `HEAD`. See [Git expressions](/features/filter/git).

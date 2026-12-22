@@ -2,6 +2,7 @@ package git_test
 
 import (
 	"bufio"
+	"context"
 	"strings"
 	"testing"
 
@@ -118,6 +119,20 @@ func TestGitRunner_Diff(t *testing.T) {
 		assert.Equal(t, []string{"added.txt"}, diffs.Added)
 		assert.Equal(t, []string{"changed.txt"}, diffs.Changed)
 		assert.Equal(t, []string{}, diffs.Removed)
+	})
+
+	t.Run("ref with a dash inside", func(t *testing.T) {
+		t.Parallel()
+
+		runner := newMemRunner(t, func(_ context.Context, inv vexec.Invocation) vexec.Result {
+			assert.Equal(t, []string{"diff", "--name-status", "--no-renames", "feature-branch", "HEAD", "--"}, inv.Args)
+
+			return vexec.Result{Stdout: []byte("M\tchanged.txt\n")}
+		}).WithWorkDir("/repo")
+
+		diffs, err := runner.Diff(t.Context(), "feature-branch", "HEAD")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"changed.txt"}, diffs.Changed)
 	})
 
 	t.Run("command failure", func(t *testing.T) {

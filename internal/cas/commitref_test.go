@@ -165,6 +165,54 @@ func TestGitStoreEnsureCommit_UnresolvableSurfacesNoMatchingReference(t *testing
 	assert.ErrorIs(t, err, git.ErrNoMatchingReference)
 }
 
+func TestCASCloneDashRefStopsBeforeFetch(t *testing.T) {
+	t.Parallel()
+
+	repoURL := startTestServer(t)
+
+	testCases := []struct {
+		name       string
+		blockStore bool
+	}{
+		{
+			name: "git store available",
+		},
+		{
+			name:       "git store unavailable",
+			blockStore: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tempDir := helpers.TmpDirWOSymlinks(t)
+			storePath := filepath.Join(tempDir, "store")
+
+			c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath))
+			require.NoError(t, err)
+
+			if tc.blockStore {
+				require.NoError(t, os.MkdirAll(storePath, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(storePath, "git"), nil, 0o600))
+			}
+
+			v, rec := newRecordedVenv(nil)
+
+			err = c.Clone(t.Context(), logger.CreateLogger(), v, redact.NewURL(repoURL),
+				cas.WithDir(filepath.Join(tempDir, "repo")),
+				cas.WithBranch("-nope"),
+				cas.WithDepth(-1))
+			require.ErrorIs(t, err, git.ErrInvalidRef)
+
+			assert.Positive(t, rec.count("ls-remote"))
+			assert.Zero(t, rec.count("fetch"))
+			assert.Zero(t, rec.count("clone"))
+		})
+	}
+}
+
 // TestCASClone_NonTipCommit pins the actual reason this feature
 // exists: cloning a commit that is not the tip of any branch. With
 // the previous --depth 1 path the fetch would have failed; the new

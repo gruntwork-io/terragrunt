@@ -441,6 +441,10 @@ func (g *GitRunner) RevParseCommit(ctx context.Context, ref string) (string, err
 		return "", err
 	}
 
+	if err := checkRefs("git_rev_parse", ref); err != nil {
+		return "", errors.Join(ErrUnknownRevision, err)
+	}
+
 	cmd := g.prepareCommand(ctx, "rev-parse", "--verify", ref+"^{commit}")
 
 	var stdout, stderr bytes.Buffer
@@ -593,6 +597,10 @@ func (g *GitRunner) LsTreeRecursive(ctx context.Context, ref string) (*Tree, err
 		return nil, err
 	}
 
+	if err := checkRefs("git_ls_tree_recursive", ref); err != nil {
+		return nil, err
+	}
+
 	// Use recursive ls-tree to get all blobs in a single command
 	cmd := g.prepareCommand(ctx, "ls-tree", "-r", ref)
 
@@ -665,6 +673,10 @@ func (g *GitRunner) LsTreeNames(ctx context.Context, v *venv.Venv, ref string) (
 		return nil, err
 	}
 
+	if err := checkRefs("git_ls_tree_names", ref); err != nil {
+		return nil, err
+	}
+
 	// Run from the repository root: git limits a listing to the directory it
 	// runs in, and callers may be working from a subdirectory. -z keeps a path
 	// with unusual characters intact, which git would otherwise quote.
@@ -711,6 +723,10 @@ func (g *GitRunner) CreateDetachedWorktree(
 	checkout WorktreeCheckout,
 ) error {
 	if err := g.RequiresWorkDir(); err != nil {
+		return err
+	}
+
+	if err := checkRefs("git_create_detached_worktree", ref); err != nil {
 		return err
 	}
 
@@ -817,6 +833,10 @@ func (g *GitRunner) RemoveWorktree(ctx context.Context, path string) error {
 // Diff determines the diff between two Git references.
 func (g *GitRunner) Diff(ctx context.Context, fromRef, toRef string) (*Diffs, error) {
 	if err := g.RequiresWorkDir(); err != nil {
+		return nil, err
+	}
+
+	if err := checkRefs("git_diff", fromRef, toRef); err != nil {
 		return nil, err
 	}
 
@@ -1187,6 +1207,10 @@ func (g *GitRunner) Checkout(ctx context.Context, branch string, create bool) er
 		return err
 	}
 
+	if err := checkRefs("git_checkout", branch); err != nil {
+		return err
+	}
+
 	var args []string
 	if create {
 		args = append(args, "-b")
@@ -1246,6 +1270,10 @@ func (g *GitRunner) FetchTags(ctx context.Context, remote string) error {
 
 // ResetHard runs `git reset --hard` to ref in the working directory.
 func (g *GitRunner) ResetHard(ctx context.Context, ref string) error {
+	if err := checkRefs("git_reset_hard", ref); err != nil {
+		return err
+	}
+
 	return g.runInWorkDir(ctx, "git_reset_hard", "reset", "--hard", ref)
 }
 
@@ -1409,4 +1437,18 @@ func (g *GitRunner) prepareCommand(ctx context.Context, name string, args ...str
 	}
 
 	return cmd
+}
+
+func checkRefs(op string, refs ...string) error {
+	for _, ref := range refs {
+		if strings.HasPrefix(ref, "-") {
+			return &WrappedError{
+				Op:      op,
+				Context: fmt.Sprintf("ref %q starts with a dash", ref),
+				Err:     ErrInvalidRef,
+			}
+		}
+	}
+
+	return nil
 }
