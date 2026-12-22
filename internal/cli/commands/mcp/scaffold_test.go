@@ -352,6 +352,153 @@ func TestScaffoldRefusesTemplatesThatReachPastTheOutputFolder(t *testing.T) {
 	}
 }
 
+// TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt pins that a local source
+// or template is checked for links leading outside it before it is copied.
+// The copy follows links, so one left for the check on the copy would
+// already have landed there as a plain file.
+func TestScaffoldRefusesALocalSourceWhoseLinksEscapeIt(t *testing.T) {
+	t.Parallel()
+
+	moduleFiles := map[string]string{"modules/vpc/variables.tf": moduleVariables}
+	templateFiles := map[string]string{
+		"modules/vpc/variables.tf":      moduleVariables,
+		"templates/env/boilerplate.yml": "variables: []\n",
+		"templates/env/terragrunt.hcl":  "\n",
+	}
+
+	for _, tc := range []struct {
+		files    map[string]string
+		name     string
+		source   string
+		template string
+		linkDir  string
+	}{
+		{
+			name:    "module",
+			files:   moduleFiles,
+			source:  "modules/vpc",
+			linkDir: "modules/vpc",
+		},
+		{
+			name:    "unit",
+			files:   map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
+			source:  "units/app",
+			linkDir: "units/app",
+		},
+		{
+			name:    "subdirectory selector",
+			files:   moduleFiles,
+			source:  "modules//vpc",
+			linkDir: "modules/vpc",
+		},
+		{
+			name:     "template",
+			files:    templateFiles,
+			source:   "modules/vpc",
+			template: "templates/env",
+			linkDir:  "templates/env",
+		},
+		{
+			name:     "template subdirectory selector",
+			files:    templateFiles,
+			source:   "modules/vpc",
+			template: "templates//env",
+			linkDir:  "templates/shared",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, tc.files)
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			fsys := vfs.NewOSFS()
+			link := filepath.Join(dir, filepath.FromSlash(tc.linkDir), "link.txt")
+			require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
+			require.NoError(t, vfs.Symlink(fsys, filepath.Join(outside, "secret.txt"), link))
+
+			session := newScaffoldSession(t, dir)
+
+			args := map[string]any{
+				"source":        tc.source,
+				"output_folder": "live/out",
+			}
+			if tc.template != "" {
+				args["template"] = filepath.ToSlash(dir) + "/" + tc.template
+			}
+
+			callToolRefused(t, session, "scaffold", args, tgmcp.ErrScaffoldUnsafeTemplate)
+
+			assert.NoDirExists(t, filepath.Join(dir, "live"))
+		})
+	}
+}
+
+// TestScaffoldAcceptsALocalSourceWhoseLinksStayInside pins that the check
+// before the copy lets a link that stays inside the source through, and
+// leaves out the regenerated directories a copied unit leaves out.
+func TestScaffoldAcceptsALocalSourceWhoseLinksStayInside(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		files  map[string]string
+		links  func(outside string) map[string]string
+		name   string
+		source string
+		kind   string
+	}{
+		{
+			name: "relative link",
+			files: map[string]string{
+				"modules/vpc/variables.tf": moduleVariables,
+				"modules/vpc/README.md":    "vpc\n",
+			},
+			links: func(string) map[string]string {
+				return map[string]string{"modules/vpc/notes.md": "README.md"}
+			},
+			source: "modules/vpc",
+			kind:   "module",
+		},
+		{
+			name:  "link under a unit's regenerated directory",
+			files: map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
+			links: func(outside string) map[string]string {
+				return map[string]string{
+					"units/app/.terragrunt-cache/provider": filepath.Join(outside, "secret.txt"),
+				}
+			},
+			source: "units/app",
+			kind:   "unit",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, tc.files)
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			fsys := vfs.NewOSFS()
+
+			for link, target := range tc.links(outside) {
+				link = filepath.Join(dir, filepath.FromSlash(link))
+				require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
+				require.NoError(t, vfs.Symlink(fsys, target, link))
+			}
+
+			session := newScaffoldSession(t, dir)
+
+			var out scaffoldOutput
+
+			callTool(t, session, "scaffold", map[string]any{
+				"source":        tc.source,
+				"output_folder": "live/out",
+				"values":        map[string]any{"name": `"main"`},
+			}, &out)
+
+			assert.Equal(t, tc.kind, out.Kind)
+			assert.NoDirExists(t, filepath.Join(dir, "live", "out", ".terragrunt-cache"))
+		})
+	}
+}
+
 // TestScaffoldDoesNotRunTemplateShellHelpers pins that a template's shell
 // helper does not run, even under --allow=exec.
 func TestScaffoldDoesNotRunTemplateShellHelpers(t *testing.T) {
