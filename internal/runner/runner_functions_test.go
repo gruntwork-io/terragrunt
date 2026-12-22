@@ -95,6 +95,7 @@ func TestNewFromComponents_Empty(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		l,
+		venv.MemVenv(),
 		opts,
 		component.Components{},
 	)
@@ -137,6 +138,7 @@ func TestNewFromComponents_WithPreventDestroy(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		l,
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc, app},
 	)
@@ -180,6 +182,7 @@ func TestNewFromComponents_FilterAllowDestroy(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		l,
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc},
 	)
@@ -222,6 +225,7 @@ func TestNewFromComponents_PreventDestroyExcludesDependencies(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc, app},
 	)
@@ -245,6 +249,7 @@ func TestNewFromComponents_DestroyWithoutProtectedUnits(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc},
 	)
@@ -271,6 +276,7 @@ func TestNewFromComponents_FilterAllowDestroyKeepsUnit(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc},
 	)
@@ -287,6 +293,7 @@ func TestNewFromComponents_UnitWithoutParsedConfig(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		component.Components{component.NewUnit("/tmp/test/vpc")},
 	)
@@ -451,6 +458,7 @@ func TestNewFromComponents_PreventDestroyWalksTheDependencyGraph(t *testing.T) {
 			rnr, err := runner.NewFromComponents(
 				config.WithCaches(t.Context()),
 				thlogger.CreateLogger(),
+				venv.MemVenv(),
 				opts,
 				tc.components(),
 			)
@@ -504,6 +512,7 @@ func TestNewFromComponents_PreventDestroyStopsAtTraversalDepth(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		components,
 	)
@@ -571,6 +580,7 @@ func TestNewFromComponents_WithGitRefsAndStateBackends(t *testing.T) {
 			rnr, err := runner.NewFromComponents(
 				config.WithCaches(t.Context()),
 				thlogger.CreateLogger(),
+				venv.MemVenv(),
 				opts,
 				component.Components{unit},
 			)
@@ -594,6 +604,7 @@ func TestNewFromComponents_IgnoresStackComponents(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		discovered,
 	)
@@ -618,6 +629,7 @@ func TestNewFromComponents_DependencyCycle(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		component.Components{a, b},
 	)
@@ -639,6 +651,7 @@ func TestNewFromComponents_FilterAllowDestroyWithoutDiscoveryContext(t *testing.
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc},
 	)
@@ -701,7 +714,7 @@ func buildTestRunnerFromUnits(
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, components)
+	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, venv.MemVenv(), opts, components)
 	require.NoError(t, err)
 
 	return rnr

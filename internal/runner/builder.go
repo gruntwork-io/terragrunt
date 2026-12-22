@@ -24,7 +24,7 @@ func New(
 		return nil, err
 	}
 
-	rnr, err := createRunner(ctx, l, opts, discovered)
+	rnr, err := createRunner(ctx, l, v, opts, discovered)
 	if err != nil {
 		return nil, err
 	}

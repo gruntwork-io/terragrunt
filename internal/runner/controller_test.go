@@ -16,6 +16,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/queue"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/stretchr/testify/assert"
@@ -70,7 +71,7 @@ func TestRunnerPool_LinearDependency(t *testing.T) {
 		return nil
 	}
 
-	q, err := queue.NewQueue(components)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), components)
 	require.NoError(t, err)
 
 	dagRunner := runner.NewController(
@@ -105,7 +106,7 @@ func TestRunnerPool_ParallelExecution(t *testing.T) {
 		components[i] = u
 	}
 
-	q, err := queue.NewQueue(components)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), components)
 	require.NoError(t, err)
 
 	dagRunner := runner.NewController(
@@ -142,7 +143,7 @@ func TestRunnerPool_FailFast(t *testing.T) {
 		components[i] = u
 	}
 
-	q, err := queue.NewQueue(components)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), components)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -166,7 +167,7 @@ func TestRunnerPool_RunnerNotSet(t *testing.T) {
 
 	units := buildComponentUnits([]string{"A"}, nil)
 
-	q, err := queue.NewQueue(component.Components{units[0]})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{units[0]})
 	require.NoError(t, err)
 
 	err = runner.NewController(q, units).Run(config.WithCaches(t.Context()), logger.CreateLogger())
@@ -181,7 +182,7 @@ func TestRunnerPool_NonPositiveConcurrencyRunsSerially(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		units := buildComponentUnits([]string{"A", "B"}, nil)
 
-		q, err := queue.NewQueue(component.Components{units[0], units[1]})
+		q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{units[0], units[1]})
 		require.NoError(t, err)
 
 		var (
@@ -239,7 +240,7 @@ func TestRunnerPool_UnitMissingFromDiscoveredUnits(t *testing.T) {
 
 	units := buildComponentUnits([]string{"A"}, nil)
 
-	q, err := queue.NewQueue(component.Components{units[0]})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{units[0]})
 	require.NoError(t, err)
 
 	// The controller is handed no units, so the queue entry has nothing to run.
@@ -262,7 +263,7 @@ func TestRunnerPool_ContextCancelled(t *testing.T) {
 
 	units := buildComponentUnits([]string{"A"}, nil)
 
-	q, err := queue.NewQueue(component.Components{units[0]})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{units[0]})
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(config.WithCaches(t.Context()))
@@ -331,7 +332,7 @@ func TestRunnerPool_ComplexDependency_BFails(t *testing.T) {
 		components[i] = u
 	}
 
-	q, err := queue.NewQueue(components)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), components)
 	require.NoError(t, err)
 
 	dagRunner := runner.NewController(
@@ -366,7 +367,7 @@ func TestRunnerPool_ComplexDependency_AFails_FailFast(t *testing.T) {
 		components[i] = u
 	}
 
-	q, err := queue.NewQueue(components)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), components)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -408,7 +409,7 @@ func TestRunnerPool_ComplexDependency_BFails_FailFast(t *testing.T) {
 		components[i] = u
 	}
 
-	q, err := queue.NewQueue(components)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), components)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -433,7 +434,7 @@ func TestRunnerPool_FailFastSkipsEntriesCancelledBeforeDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		units := buildComponentUnits([]string{"A", "B", "C"}, nil)
 
-		q, err := queue.NewQueue(component.Components{units[0], units[1], units[2]})
+		q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{units[0], units[1], units[2]})
 		require.NoError(t, err)
 
 		q.FailFast = true
@@ -490,7 +491,7 @@ func TestRunnerPool_ReportsEntryFailedBeforeRun(t *testing.T) {
 
 	units := buildComponentUnits([]string{"A", "B"}, nil)
 
-	q, err := queue.NewQueue(component.Components{units[0], units[1]})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{units[0], units[1]})
 	require.NoError(t, err)
 
 	q.EntryByPath("A").Status = queue.StatusFailed
@@ -522,7 +523,7 @@ func TestRunnerPool_RecordsOutcomeCountsOnSpan(t *testing.T) {
 
 	units := buildComponentUnits([]string{"A", "B", "C"}, map[string][]string{"C": {"B"}})
 
-	q, err := queue.NewQueue(component.Components{units[0], units[1], units[2]})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{units[0], units[1], units[2]})
 	require.NoError(t, err)
 
 	errB := errors.New("unit B failed")
@@ -566,7 +567,7 @@ func TestRunnerPoolWaitsThroughUnitsOutsideTheQueueWithRacing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, c := unitsJoinedOutsideTheQueue()
 
-		q, err := queue.NewQueue(component.Components{a, c})
+		q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, c})
 		require.NoError(t, err)
 
 		var (
@@ -604,7 +605,7 @@ func TestRunnerPoolNamesFailuresThroughUnitsOutsideTheQueueWithRacing(t *testing
 
 	a, c := unitsJoinedOutsideTheQueue()
 
-	q, err := queue.NewQueue(component.Components{a, c})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, c})
 	require.NoError(t, err)
 
 	rnr := func(_ context.Context, u *component.Unit) error {

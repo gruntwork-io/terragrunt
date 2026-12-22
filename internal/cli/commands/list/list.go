@@ -101,7 +101,7 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *config.Store, opts 
 			"working_dir":  opts.WorkingDir,
 			"config_count": len(components),
 		}, func(ctx context.Context, l log.Logger) error {
-			q, queueErr := queue.NewQueue(components)
+			q, queueErr := queue.NewQueue(v.FS, components)
 			if queueErr != nil {
 				return queueErr
 			}

@@ -2,11 +2,15 @@ package queue_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/component"
 	"github.com/gruntwork-io/terragrunt/internal/queue"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,7 +25,7 @@ func TestNoDependenciesMaintainsAlphabeticalOrder(t *testing.T) {
 		component.NewUnit("b"),
 	}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	entries := q.Entries
@@ -45,7 +49,7 @@ func TestDependenciesOrderedByDependencyLevel(t *testing.T) {
 
 	configs := component.Components{aCfg, bCfg, cCfg}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	entries := q.Entries
@@ -86,7 +90,7 @@ func TestComplexDagOrderedByDependencyLevelAndAlphabetically(t *testing.T) {
 
 	configs := component.Components{F, E, D, C, B, A}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	entries := q.Entries
@@ -142,7 +146,7 @@ func TestDeterministicOrderingOfParallelDependencies(t *testing.T) {
 
 	// Run multiple times to verify deterministic ordering
 	for range 5 {
-		q, err := queue.NewQueue(configs)
+		q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 		require.NoError(t, err)
 
 		entries := q.Entries
@@ -180,7 +184,7 @@ func TestDepthBasedOrderingVerification(t *testing.T) {
 	E.AddDependency(D)
 	configs := component.Components{E, D, C, B, A}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	entries := q.Entries
@@ -225,7 +229,7 @@ func TestErrorHandlingCycle(t *testing.T) {
 	A.AddDependency(C) // Creates the cycle
 	configs := component.Components{C, B, A}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.Error(t, err)
 	assert.NotNil(t, q)
 }
@@ -236,7 +240,7 @@ func TestErrorHandlingEmptyConfigList(t *testing.T) {
 	// Create an empty config list
 	configs := component.Components{}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 	assert.Empty(t, q.Entries)
 }
@@ -263,7 +267,7 @@ func TestQueue_LinearDependencyExecution(t *testing.T) {
 	cfgC.AddDependency(cfgB)
 	configs := component.Components{cfgA, cfgB, cfgC}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	// Initially, not all are terminal
@@ -320,7 +324,7 @@ func TestQueue_ParallelExecution(t *testing.T) {
 	cfgC.AddDependency(cfgA)
 	configs := component.Components{cfgA, cfgB, cfgC}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	// 1. Initially, only A should be ready
@@ -393,7 +397,7 @@ func TestQueue_FailFast(t *testing.T) {
 	cfgC.AddDependency(cfgA)
 	configs := component.Components{cfgA, cfgB, cfgC}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -481,7 +485,7 @@ func TestQueue_AdvancedDependencyOrder(t *testing.T) {
 
 	configs := buildMultiLevelDependencyTree()
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	// 1. Initially, only A should be ready
@@ -557,7 +561,7 @@ func TestQueue_AdvancedDependency_BFails(t *testing.T) {
 
 	configs := buildMultiLevelDependencyTree()
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -608,7 +612,7 @@ func TestQueue_AdvancedDependency_BFails_NoFailFast(t *testing.T) {
 
 	configs := buildMultiLevelDependencyTree()
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.FailFast = false
@@ -683,7 +687,7 @@ func TestQueue_FailFast_SequentialOrder(t *testing.T) {
 	cfgC.AddDependency(cfgB)
 	configs := component.Components{cfgA, cfgB, cfgC}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -735,7 +739,7 @@ func TestQueue_IgnoreDependencyOrder_MultiLevel(t *testing.T) {
 
 	configs := buildMultiLevelDependencyTree()
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.IgnoreDependencyOrder = true
@@ -758,7 +762,7 @@ func TestFailEntry_DirectAndRecursive(t *testing.T) {
 	cfgD.AddDependency(cfgA)
 	configs := component.Components{cfgA, cfgB, cfgC, cfgD}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	// Non-fail-fast: Should recursively mark all dependencies as StatusEarlyExit
@@ -771,7 +775,7 @@ func TestFailEntry_DirectAndRecursive(t *testing.T) {
 	assert.Equal(t, queue.StatusEarlyExit, q.EntryByPath("D").Status)
 
 	// Reset statuses for fail-fast test
-	q, err = queue.NewQueue(configs)
+	q, err = queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -802,7 +806,7 @@ func TestQueue_DestroyFail_PropagatesToDependencies_NonFailFast(t *testing.T) {
 		cfg.SetDiscoveryContext(&component.DiscoveryContext{Cmd: "destroy"})
 	}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.FailFast = false
@@ -836,7 +840,7 @@ func TestQueue_DestroyFail_PropagatesToDependencies(t *testing.T) {
 	}
 
 	// Only test fail-fast mode here
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.FailFast = true
@@ -867,7 +871,7 @@ func TestDestroyCommandQueueOrderIsReverseOfDependencies(t *testing.T) {
 
 	configs := component.Components{cfgA, cfgB, cfgC}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	entries := q.Entries
@@ -942,7 +946,7 @@ func TestDestroyFlagQueueOrderIsReverseOfDependencies(t *testing.T) {
 				cfg.SetDiscoveryContext(&component.DiscoveryContext{Cmd: tt.cmd, Args: tt.args})
 			}
 
-			q, err := queue.NewQueue(configs)
+			q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 			require.NoError(t, err)
 
 			paths := make([]string, 0, len(q.Entries))
@@ -966,7 +970,7 @@ func TestDestroyCommandQueueOrderMatchesDependenciesByPath(t *testing.T) {
 	cfgA.SetDiscoveryContext(&component.DiscoveryContext{Cmd: "destroy"})
 	cfgB.SetDiscoveryContext(&component.DiscoveryContext{Cmd: "destroy"})
 
-	q, err := queue.NewQueue(component.Components{cfgA, cfgB})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{cfgA, cfgB})
 	require.NoError(t, err)
 
 	require.Len(t, q.Entries, 2)
@@ -982,7 +986,7 @@ func TestDestroyCommandQueueOrder_MultiLevelDependencyTree(t *testing.T) {
 		cfg.SetDiscoveryContext(&component.DiscoveryContext{Cmd: "destroy"})
 	}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	var processed []string
@@ -1026,7 +1030,7 @@ func TestQueue_DestroyWithIgnoreDependencyErrors_MaintainsOrder(t *testing.T) {
 
 	configs := component.Components{cfgA, cfgB, cfgC}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	// Enable IgnoreDependencyErrors - this is the --queue-ignore-errors flag
@@ -1090,7 +1094,7 @@ func TestQueue_DestroyWithIgnoreDependencyErrors_AllowsProgressAfterFailure(t *t
 
 	configs := component.Components{cfgA, cfgB, cfgC}
 
-	q, err := queue.NewQueue(configs)
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 	require.NoError(t, err)
 
 	q.IgnoreDependencyErrors = true
@@ -1163,7 +1167,7 @@ func TestSetEntryStatus_TerminalGuard(t *testing.T) {
 			t.Parallel()
 
 			configs := component.Components{component.NewUnit("Test")}
-			q, err := queue.NewQueue(configs)
+			q, err := queue.NewQueue(vfs.NewMemMapFS(), configs)
 			require.NoError(t, err)
 
 			entry := q.EntryByPath("Test")
@@ -1196,7 +1200,7 @@ func TestQueueClaimForRunningRacesFailEntryWithRacing(t *testing.T) {
 		cfgA := component.NewUnit(fmt.Sprintf("A-%d", i))
 		cfgB := component.NewUnit(fmt.Sprintf("B-%d", i))
 
-		q, err := queue.NewQueue(component.Components{cfgA, cfgB})
+		q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{cfgA, cfgB})
 		require.NoError(t, err)
 
 		q.FailFast = true
@@ -1320,7 +1324,7 @@ func TestQueueComponents(t *testing.T) {
 
 	c := component.NewUnit("c")
 
-	q, err := queue.NewQueue(component.Components{b, c, a})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{b, c, a})
 	require.NoError(t, err)
 
 	paths := make([]string, 0, len(q.Entries))
@@ -1334,7 +1338,7 @@ func TestQueueComponents(t *testing.T) {
 func TestQueueEntryByPathMissing(t *testing.T) {
 	t.Parallel()
 
-	q, err := queue.NewQueue(component.Components{component.NewUnit("a")})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{component.NewUnit("a")})
 	require.NoError(t, err)
 
 	assert.Nil(t, q.EntryByPath("b"))
@@ -1346,7 +1350,7 @@ func TestGetReadyWithDependenciesDependencyOutsideQueue(t *testing.T) {
 	app := component.NewUnit("app")
 	app.AddDependency(component.NewUnit("external"))
 
-	q, err := queue.NewQueue(component.Components{app})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{app})
 	require.NoError(t, err)
 
 	ready := q.GetReadyWithDependencies()
@@ -1363,7 +1367,7 @@ func TestGetReadyWithDependenciesMixedDirections(t *testing.T) {
 	app.SetDiscoveryContext(&component.DiscoveryContext{Cmd: "plan"})
 	app.AddDependency(dep)
 
-	q, err := queue.NewQueue(component.Components{app, dep})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{app, dep})
 	require.NoError(t, err)
 
 	ready := q.GetReadyWithDependencies()
@@ -1403,7 +1407,7 @@ func TestGetReadyWithDependenciesIgnoreDependencyErrors(t *testing.T) {
 			app := component.NewUnit("app")
 			app.AddDependency(dep)
 
-			q, err := queue.NewQueue(component.Components{app, dep})
+			q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{app, dep})
 			require.NoError(t, err)
 
 			q.IgnoreDependencyErrors = true
@@ -1418,7 +1422,7 @@ func TestGetReadyWithDependenciesIgnoreDependencyErrors(t *testing.T) {
 func TestSetEntryStatusNonTerminal(t *testing.T) {
 	t.Parallel()
 
-	q, err := queue.NewQueue(component.Components{component.NewUnit("a")})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{component.NewUnit("a")})
 	require.NoError(t, err)
 
 	entry := q.EntryByPath("a")
@@ -1446,7 +1450,7 @@ func TestClaimForRunning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			q, err := queue.NewQueue(component.Components{component.NewUnit("a")})
+			q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{component.NewUnit("a")})
 			require.NoError(t, err)
 
 			entry := q.EntryByPath("a")
@@ -1468,7 +1472,7 @@ func TestFailEntryLeavesRunningDependents(t *testing.T) {
 	c := component.NewUnit("c")
 	c.AddDependency(a)
 
-	q, err := queue.NewQueue(component.Components{a, b, c})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, b, c})
 	require.NoError(t, err)
 
 	q.EntryByPath("b").Status = queue.StatusRunning
@@ -1495,7 +1499,7 @@ func TestFailEntryDestroyLeavesFinishedAndOutsideDependencies(t *testing.T) {
 	b.AddDependency(component.NewUnit("external"))
 	b.AddDependency(d)
 
-	q, err := queue.NewQueue(component.Components{a, b, d})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, b, d})
 	require.NoError(t, err)
 
 	q.EntryByPath("a").Status = queue.StatusSucceeded
@@ -1508,7 +1512,7 @@ func TestFailEntryDestroyLeavesFinishedAndOutsideDependencies(t *testing.T) {
 func TestFinishedUnknownStatus(t *testing.T) {
 	t.Parallel()
 
-	q, err := queue.NewQueue(component.Components{component.NewUnit("a")})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{component.NewUnit("a")})
 	require.NoError(t, err)
 
 	q.EntryByPath("a").Status = queue.Status(255)
@@ -1545,7 +1549,7 @@ func TestQueueWaitsThroughComponentsOutsideTheQueue(t *testing.T) {
 
 			a, c := excludedMiddleChain(tc.cmd)
 
-			q, err := queue.NewQueue(component.Components{a, c})
+			q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, c})
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantOrder, entryPaths(q.Entries))
@@ -1578,7 +1582,7 @@ func TestFailEntryPropagatesThroughComponentsOutsideTheQueue(t *testing.T) {
 
 			a, c := excludedMiddleChain(tc.cmd)
 
-			q, err := queue.NewQueue(component.Components{a, c})
+			q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, c})
 			require.NoError(t, err)
 
 			q.FailEntry(q.EntryByPath(tc.failed))
@@ -1601,7 +1605,7 @@ func TestNewQueueReportsCyclesThroughComponentsOutsideTheQueue(t *testing.T) {
 	c.AddDependency(y)
 	y.AddDependency(a)
 
-	_, err := queue.NewQueue(component.Components{a, c})
+	_, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, c})
 	require.Error(t, err)
 }
 
@@ -1619,7 +1623,7 @@ func TestEntryDependenciesSkipItselfAndRepeats(t *testing.T) {
 	x.AddDependency(b)
 	y.AddDependency(a)
 
-	q, err := queue.NewQueue(component.Components{a, b})
+	q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, b})
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"b"}, entryPaths(q.EntryByPath("a").Dependencies()))
@@ -1661,7 +1665,7 @@ func TestFailEntryStaysWithinItsDirection(t *testing.T) {
 
 			d.AddDependency(dependency)
 
-			q, err := queue.NewQueue(component.Components{a, d})
+			q, err := queue.NewQueue(vfs.NewMemMapFS(), component.Components{a, d})
 			require.NoError(t, err)
 
 			untouched := q.EntryByPath(tc.untouched)
@@ -1688,4 +1692,30 @@ func excludedMiddleChain(cmd string) (*component.Unit, *component.Unit) {
 	a.AddDependency(b)
 
 	return a, c
+}
+
+func TestQueueMatchesDependenciesAcrossSymlinkedPaths(t *testing.T) {
+	t.Parallel()
+
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	realDir := filepath.Join(tmp, "real")
+	require.NoError(t, os.MkdirAll(filepath.Join(realDir, "base"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(realDir, "app"), 0o755))
+
+	linkDir := filepath.Join(tmp, "link")
+	require.NoError(t, os.Symlink(realDir, linkDir))
+
+	// The units are queued under the symlinked path, while the dependency
+	// is recorded under the physical path, as discovery does.
+	base := component.NewUnit(filepath.Join(linkDir, "base"))
+	app := component.NewUnit(filepath.Join(linkDir, "app"))
+	app.AddDependency(component.NewUnit(filepath.Join(realDir, "base")))
+
+	q, err := queue.NewQueue(venv.OSVenv().FS, component.Components{app, base})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{base.Path(), app.Path()}, entryPaths(q.Entries))
+	assert.Equal(t, []string{base.Path()}, entryPaths(q.GetReadyWithDependencies()), "app must wait for base")
 }

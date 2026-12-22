@@ -56,6 +56,7 @@ func TestRunnerRun_ExcludedUnitsAreReported(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		l,
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc, app},
 	)
@@ -96,6 +97,7 @@ func TestRunnerRun_ReportsFailureAndAncestorEarlyExit(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		l,
+		venv.MemVenv(),
 		opts,
 		component.Components{vpc, db, app},
 	)
@@ -140,7 +142,13 @@ func TestRunnerRun_FailedUnitWithFailedDependencyIsEarlyExit(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc, app})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc, app},
+	)
 	require.NoError(t, err)
 
 	r := report.NewReport().WithWorkingDir(memRoot)
@@ -166,7 +174,13 @@ func TestRunnerRun_WithoutReport(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 
 	require.Error(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil))
@@ -201,7 +215,7 @@ func TestRunnerRun_AuthProviderFailureFailsUnit(t *testing.T) {
 
 	ctx := externalcmd.ContextWithResponseCache(config.WithCaches(t.Context()))
 
-	rnr, err := runner.NewFromComponents(ctx, l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(ctx, l, venv.MemVenv(), opts, component.Components{vpc})
 	require.NoError(t, err)
 
 	require.ErrorIs(t, rnr.Run(ctx, l, v, new(config.Store), opts, nil), vexec.ErrNoSpawn)
@@ -218,7 +232,13 @@ func TestRunnerRun_UnitRunFailsWithoutBinary(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 
 	require.ErrorIs(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil), vexec.ErrNoSpawn)
@@ -235,7 +255,13 @@ func TestRunnerRun_UnitTerraformBinaryOverride(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 	require.NoError(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil))
 
@@ -252,7 +278,7 @@ func TestRunnerRun_EmptyStack(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{})
+	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, venv.MemVenv(), opts, component.Components{})
 	require.NoError(t, err)
 
 	require.NoError(
@@ -356,6 +382,7 @@ func TestRunnerRun_SyncsUnitCliArgs(t *testing.T) {
 			rnr, err := runner.NewFromComponents(
 				config.WithCaches(t.Context()),
 				l,
+				venv.MemVenv(),
 				opts,
 				component.Components{vpc},
 			)
@@ -442,7 +469,7 @@ func TestRunnerRun_PlanWithRemoteStateErrors(t *testing.T) {
 
 			l := thlogger.CreateLogger()
 
-			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, components)
+			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, venv.MemVenv(), opts, components)
 			require.NoError(t, err)
 			require.NoError(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil))
 		})
@@ -501,7 +528,13 @@ func TestRunnerRun_ReportsUnitOutcome(t *testing.T) {
 
 			l := thlogger.CreateLogger()
 
-			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+			rnr, err := runner.NewFromComponents(
+				config.WithCaches(t.Context()),
+				l,
+				venv.MemVenv(),
+				opts,
+				component.Components{vpc},
+			)
 			require.NoError(t, err)
 
 			exitCodes := tf.NewDetailedExitCodeMap()
@@ -549,7 +582,13 @@ func TestRunnerRun_DetailedExitCodeFlagSpellings(t *testing.T) {
 
 			l := thlogger.CreateLogger()
 
-			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+			rnr, err := runner.NewFromComponents(
+				config.WithCaches(t.Context()),
+				l,
+				venv.MemVenv(),
+				opts,
+				component.Components{vpc},
+			)
 			require.NoError(t, err)
 
 			exitCodes := tf.NewDetailedExitCodeMap()
@@ -673,7 +712,7 @@ errors {
 
 			l := thlogger.CreateLogger()
 
-			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, units)
+			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, venv.MemVenv(), opts, units)
 			require.NoError(t, err)
 
 			exitCodes := tf.NewDetailedExitCodeMap()
@@ -712,7 +751,13 @@ func TestRunnerRun_SplitsUnitOutput(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc, app})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc, app},
+	)
 	require.NoError(t, err)
 
 	splitter := &recordingSplitter{units: map[string]*bytes.Buffer{}, closed: map[string]struct{}{}}
@@ -774,7 +819,13 @@ inputs = {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{dep, app})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{dep, app},
+	)
 	require.NoError(t, err)
 
 	require.NoError(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil))
@@ -802,7 +853,13 @@ func TestRunnerRun_OutputFolderCannotBeCreated(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 
 	faulty := *v
@@ -832,6 +889,7 @@ func TestRunnerRun_RelativeUnitPathsAreLeftOutOfTheReport(t *testing.T) {
 	rnr, err := runner.NewFromComponents(
 		config.WithCaches(t.Context()),
 		l,
+		venv.MemVenv(),
 		opts,
 		component.Components{reported, excluded, failing},
 	)
@@ -864,7 +922,13 @@ func TestRunnerRun_UnitOptionsCannotBeBuilt(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 
 	var target config.ParsingModulePathError
@@ -946,7 +1010,7 @@ func TestRunnerRun_WarnsOnLocalStateWithGitRef(t *testing.T) {
 
 			l := thlogger.CreateLogger().WithOptions(log.WithOutput(&out))
 
-			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, units)
+			rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, venv.MemVenv(), opts, units)
 			require.NoError(t, err)
 			require.NoError(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil))
 
@@ -974,7 +1038,13 @@ func TestRunnerRun_EngineShutdownFailureKeepsUnitResult(t *testing.T) {
 
 	l := thlogger.CreateLogger().WithOptions(log.WithOutput(&out))
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 
 	require.NoError(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil))
@@ -1001,7 +1071,13 @@ func TestRunnerRun_OutputFlushFailureFailsUnit(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 
 	require.ErrorIs(t, rnr.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts, nil), writeErr)
@@ -1018,7 +1094,13 @@ func TestRunnerRun_RecordsTaskOutcomeOnSpan(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc, app})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc, app},
+	)
 	require.NoError(t, err)
 
 	buf, tlm := newConsoleTelemeter(t)
@@ -1046,7 +1128,13 @@ func TestRunnerRun_JSONOutputCannotBeWritten(t *testing.T) {
 
 	l := thlogger.CreateLogger()
 
-	rnr, err := runner.NewFromComponents(config.WithCaches(t.Context()), l, opts, component.Components{vpc})
+	rnr, err := runner.NewFromComponents(
+		config.WithCaches(t.Context()),
+		l,
+		venv.MemVenv(),
+		opts,
+		component.Components{vpc},
+	)
 	require.NoError(t, err)
 
 	faulty := *v
