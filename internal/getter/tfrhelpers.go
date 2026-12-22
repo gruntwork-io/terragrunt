@@ -25,6 +25,7 @@ import (
 
 const (
 	serviceDiscoveryPath = "/.well-known/terraform.json"
+	modulesServiceID     = "modules.v1"
 	authTokenEnvName     = "TG_TF_REGISTRY_TOKEN"
 
 	// maxRegistryResponseBytes bounds a registry response. The largest of them
@@ -117,13 +118,21 @@ func GetModuleRegistryURLBasePath(
 	auth RegistryAuth,
 	domain string,
 ) (string, error) {
+	// A `host` block in the user's CLI config overrides service discovery for that
+	// host, the same way OpenTofu and Terraform treat it.
+	if modulesPath, err := auth.configuredModulesService(domain); err != nil {
+		return "", err
+	} else if modulesPath != "" {
+		return modulesPath, nil
+	}
+
 	sdURL := url.URL{
 		Scheme: SchemeHTTPS,
 		Host:   domain,
 		Path:   serviceDiscoveryPath,
 	}
 
-	bodyData, _, err := httpGETAndGetResponse(ctx, l, c, auth, &sdURL)
+	bodyData, _, err := httpGETAndGetResponse(ctx, l, c, auth, domain, &sdURL)
 	if err != nil {
 		return "", err
 	}
@@ -144,14 +153,17 @@ func GetModuleRegistryURLBasePath(
 
 // GetTerraformGetHeader makes a GET against `url` and returns the value of
 // the X-Terraform-Get header (or the body's `location` field as a fallback).
+// registryDomain is the module's registry host, whose credentials are tried
+// before those of the host `url` points at.
 func GetTerraformGetHeader(
 	ctx context.Context,
 	l log.Logger,
 	c vhttp.Client,
 	auth RegistryAuth,
+	registryDomain string,
 	url *url.URL,
 ) (string, error) {
-	body, header, err := httpGETAndGetResponse(ctx, l, c, auth, url)
+	body, header, err := httpGETAndGetResponse(ctx, l, c, auth, registryDomain, url)
 	if err != nil {
 		return "", ModuleDownloadErr{sourceURL: url.String(), details: "error receiving HTTP data"}
 	}
@@ -200,22 +212,43 @@ func GetDownloadURLFromHeader(moduleURL *url.URL, terraformGet string) (string, 
 func BuildRequestURL(
 	registryDomain, moduleRegistryBasePath, modulePath, version string,
 ) (*url.URL, error) {
-	moduleRegistryBasePath = strings.TrimSuffix(moduleRegistryBasePath, "/")
-	modulePath = strings.TrimSuffix(modulePath, "/")
-	modulePath = strings.TrimPrefix(modulePath, "/")
+	return moduleEndpointURL(registryDomain, moduleRegistryBasePath, modulePath, version, "download")
+}
 
-	moduleFullPath := fmt.Sprintf("%s/%s/%s/download", moduleRegistryBasePath, modulePath, version)
-
-	moduleURL, err := url.Parse(moduleFullPath)
+// moduleEndpointURL joins a module's endpoint path onto the modules.v1 base URL
+// the way OpenTofu does: the base is parsed as a URL and the endpoint path is
+// resolved against its path with [url.URL.ResolveReference], so a query string
+// or fragment on the base is dropped instead of swallowing the module path. A
+// base without a scheme lives on registryDomain. Unlike plain ResolveReference,
+// a base path without a trailing slash is treated as a directory, as Terragrunt
+// always has.
+func moduleEndpointURL(registryDomain, moduleRegistryBasePath string, elems ...string) (*url.URL, error) {
+	base, err := url.Parse(moduleRegistryBasePath)
 	if err != nil {
 		return nil, err
 	}
 
-	if moduleURL.Scheme != "" {
-		return moduleURL, nil
+	if !base.IsAbs() {
+		registryRoot := &url.URL{Scheme: SchemeHTTPS, Host: registryDomain, Path: "/"}
+		base = registryRoot.ResolveReference(base)
 	}
 
-	return &url.URL{Scheme: SchemeHTTPS, Host: registryDomain, Path: moduleFullPath}, nil
+	if !strings.HasSuffix(base.Path, "/") {
+		base.Path += "/"
+
+		if base.RawPath != "" {
+			base.RawPath += "/"
+		}
+	}
+
+	parts := make([]string, 0, len(elems))
+	for _, elem := range elems {
+		if elem = strings.Trim(elem, "/"); elem != "" {
+			parts = append(parts, elem)
+		}
+	}
+
+	return base.ResolveReference(&url.URL{Path: strings.Join(parts, "/")}), nil
 }
 
 // GetLatestModuleVersion queries the OpenTofu/Terraform module registry to
@@ -491,27 +524,12 @@ func listModuleVersions(
 	auth RegistryAuth,
 	registryDomain, moduleRegistryBasePath, modulePath string,
 ) ([]*semver.Version, error) {
-	moduleRegistryBasePath = strings.TrimSuffix(moduleRegistryBasePath, "/")
-	modulePath = strings.TrimSuffix(modulePath, "/")
-	modulePath = strings.TrimPrefix(modulePath, "/")
-
-	versionsPath := fmt.Sprintf("%s/%s/versions", moduleRegistryBasePath, modulePath)
-
-	versionsURL, err := url.Parse(versionsPath)
+	versionsURL, err := moduleEndpointURL(registryDomain, moduleRegistryBasePath, modulePath, "versions")
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse versions URL for %s: %w", modulePath, err)
 	}
 
-	// If the base path is relative (no scheme), construct the full URL using the registry domain.
-	if versionsURL.Scheme == "" {
-		versionsURL = &url.URL{
-			Scheme: SchemeHTTPS,
-			Host:   registryDomain,
-			Path:   versionsPath,
-		}
-	}
-
-	bodyData, _, err := httpGETAndGetResponse(ctx, l, c, auth, versionsURL)
+	bodyData, _, err := httpGETAndGetResponse(ctx, l, c, auth, registryDomain, versionsURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query module versions for %s: %w", modulePath, err)
 	}
@@ -592,21 +610,37 @@ type registryAuthCache struct {
 	mu      sync.Mutex
 }
 
-// registryAuthCacheEntry is one implementation's parsed credentials source, or the error parsing produced.
+// registryAuthCacheEntry is one implementation's parsed credentials source and host
+// blocks, or the error parsing produced.
 type registryAuthCacheEntry struct {
 	credentialsSource *cliconfig.CredentialsSource
 	err               error
+	hosts             []cliconfig.ConfigHost
 }
 
 // applyHostToken adds an Authorization header to req based on the user's
 // OpenTofu/Terraform CLI config or the TG_TF_REGISTRY_TOKEN env var.
-func applyHostToken(req *http.Request, auth RegistryAuth) (*http.Request, error) {
-	credentialsSource, err := auth.loadCredentialsSource()
+//
+// OpenTofu authenticates every registry request with the credentials of the
+// module's registry host, even when a `host` block points modules.v1 at a
+// mirror, so registryHost's credentials are checked first. The request host's
+// credentials follow, which keeps configurations keyed on the mirror working.
+func applyHostToken(req *http.Request, auth RegistryAuth, registryHost string) (*http.Request, error) {
+	userConfig, err := auth.loadUserConfig()
 	if err != nil {
 		return nil, err
 	}
 
-	if credentialsSource != nil {
+	if credentialsSource := userConfig.credentialsSource; credentialsSource != nil {
+		if registryHost != "" {
+			if host, err := svchost.ForComparison(registryHost); err == nil {
+				if creds := credentialsSource.ForHost(host); creds != nil {
+					creds.PrepareRequest(req)
+					return req, nil
+				}
+			}
+		}
+
 		if creds := credentialsSource.
 			ForHost(svchost.Hostname(req.URL.Hostname())); creds != nil {
 			creds.PrepareRequest(req)
@@ -621,15 +655,62 @@ func applyHostToken(req *http.Request, auth RegistryAuth) (*http.Request, error)
 	return req, nil
 }
 
-// loadCredentialsSource returns the memoized credentials source for auth.Impl, or nil
-// when no user CLI config is reachable.
-func (auth RegistryAuth) loadCredentialsSource() (*cliconfig.CredentialsSource, error) {
+// configuredModulesService returns the modules.v1 URL that a `host` block in the
+// user's CLI config sets for domain, or "" when no such block sets one, in which
+// case the caller falls back to service discovery.
+func (auth RegistryAuth) configuredModulesService(domain string) (string, error) {
+	userConfig, err := auth.loadUserConfig()
+	if err != nil {
+		return "", err
+	}
+
+	if len(userConfig.hosts) == 0 {
+		return "", nil
+	}
+
+	want, err := svchost.ForComparison(domain)
+	if err != nil {
+		return "", nil //nolint:nilerr // no host block matches a name svchost rejects; use discovery
+	}
+
+	for _, host := range userConfig.hosts {
+		got, err := svchost.ForComparison(host.Name)
+		if err != nil || got != want {
+			continue
+		}
+
+		if modulesPath := host.Services[modulesServiceID]; modulesPath != "" {
+			// Resolve against the discovery URL, as OpenTofu and Terraform do, so a
+			// host-relative ("/v1/modules/") or scheme-relative ("//host/v1/modules/")
+			// value is not later glued onto the registry host as a path.
+			ref, err := url.Parse(modulesPath)
+			if err != nil {
+				return "", fmt.Errorf(
+					"invalid %s URL %q in CLI config host block %q: %w",
+					modulesServiceID, modulesPath, host.Name, err,
+				)
+			}
+
+			discoveryURL := &url.URL{Scheme: SchemeHTTPS, Host: domain, Path: serviceDiscoveryPath}
+
+			return discoveryURL.ResolveReference(ref).String(), nil
+		}
+	}
+
+	return "", nil
+}
+
+// loadUserConfig returns the memoized parts of the user's CLI config for auth.Impl.
+// The entry is empty (never nil) when no user CLI config is reachable.
+func (auth RegistryAuth) loadUserConfig() (*registryAuthCacheEntry, error) {
 	if !auth.canLoadUserConfig() {
-		return nil, nil
+		return &registryAuthCacheEntry{}, nil
 	}
 
 	if auth.cache == nil {
-		return auth.readCredentialsSource()
+		entry := auth.readUserConfig()
+
+		return entry, entry.err
 	}
 
 	// Every non-Terraform implementation reads the same tofu-order files, so share one entry.
@@ -643,8 +724,7 @@ func (auth RegistryAuth) loadCredentialsSource() (*cliconfig.CredentialsSource, 
 
 	entry, ok := auth.cache.entries[impl]
 	if !ok {
-		entry = &registryAuthCacheEntry{}
-		entry.credentialsSource, entry.err = auth.readCredentialsSource()
+		entry = auth.readUserConfig()
 
 		if auth.cache.entries == nil {
 			auth.cache.entries = make(map[tfimpl.Type]*registryAuthCacheEntry)
@@ -653,17 +733,20 @@ func (auth RegistryAuth) loadCredentialsSource() (*cliconfig.CredentialsSource, 
 		auth.cache.entries[impl] = entry
 	}
 
-	return entry.credentialsSource, entry.err
+	return entry, entry.err
 }
 
-// readCredentialsSource parses the user's CLI config through the injected venv.
-func (auth RegistryAuth) readCredentialsSource() (*cliconfig.CredentialsSource, error) {
+// readUserConfig parses the user's CLI config through the injected venv.
+func (auth RegistryAuth) readUserConfig() *registryAuthCacheEntry {
 	cliCfg, err := cliconfig.LoadUserConfig(auth.Venv, auth.Impl)
 	if err != nil {
-		return nil, err
+		return &registryAuthCacheEntry{err: err}
 	}
 
-	return cliCfg.CredentialsSource(auth.Venv.Env), nil
+	return &registryAuthCacheEntry{
+		credentialsSource: cliCfg.CredentialsSource(auth.Venv.Env),
+		hosts:             cliCfg.Hosts,
+	}
 }
 
 // registryEnv returns the environment the registry token is read from. The zero-value
@@ -689,11 +772,13 @@ func (auth RegistryAuth) canLoadUserConfig() bool {
 }
 
 // httpGETAndGetResponse performs a GET against getURL and returns its body and headers.
+// registryHost is the module's registry host, used to pick credentials.
 func httpGETAndGetResponse(
 	ctx context.Context,
 	l log.Logger,
 	c vhttp.Client,
 	auth RegistryAuth,
+	registryHost string,
 	getURL *url.URL,
 ) ([]byte, *http.Header, error) {
 	if getURL == nil {
@@ -705,7 +790,7 @@ func httpGETAndGetResponse(
 		return nil, nil, fmt.Errorf("building registry HTTP request for %s: %w", getURL, err)
 	}
 
-	req, err = applyHostToken(req, auth)
+	req, err = applyHostToken(req, auth, registryHost)
 	if err != nil {
 		return nil, nil, fmt.Errorf("applying registry auth token for %s: %w", getURL, err)
 	}

@@ -221,6 +221,7 @@ func TestGetTerraformGetHeader(t *testing.T) {
 		logger.CreateLogger(),
 		server.Client(),
 		testRegistryAuth(),
+		server.Listener.Addr().String(),
 		&moduleURL,
 	)
 	require.NoError(t, err)
