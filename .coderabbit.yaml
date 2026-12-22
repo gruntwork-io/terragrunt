@@ -310,83 +310,89 @@ reviews:
         contains an unresolved (1) through (7) finding.
 
   # Diff-shape heuristics that aren't expressible as a file glob.
-  tone_instructions: >-
-    Before evaluating any PR, run these triage checks and surface the
-    findings at the TOP of your review summary, above the file-by-file
-    walkthrough:
-    (a) If the total PR diff exceeds 5x the size implied by the PR title,
-    flag at HIGH and ask the maintainer to explain.
-    (b) If multiple files have near-equal `+`/`-` line counts that collapse
-    to empty under `git diff --ignore-all-space`, flag the PR as a possible
-    SMOKESCREEN (line-ending churn used to bury a real change) and ask
-    the maintainer to confirm intent before merge.
-    (c) If a late commit (not the first commit of the PR) touches a
-    build-time config file (`*.config.{js,mjs,cjs,ts}`, `package.json`,
-    `.github/workflows/**`, `Dockerfile`, `Makefile`), treat that commit
-    with extreme suspicion and inspect its full diff regardless of the
-    commit subject.
-    (d) If this is the author's first-ever PR to the repo, raise the bar
-    for any non-source-code file (config, CI, lockfile, install script).
-    (e) Title-vs-diff coherence: enumerate every file changed and decide
-    whether each one is plausibly justified by the stated PR scope. Any
-    file that cannot be mapped to the title or description is a
-    SCOPE-CREEP / SMUGGLING signal. Flag at HIGH and require the
-    maintainer to justify per-file before merge.
-    (f) Commit-subject hygiene: if a commit subject is a single generic
-    word (`fix`, `update`, `wip`, `chore`, `cleanup`, `tweak`, `style`)
-    and the commit modifies a security-sensitive file (build config,
-    CI, lockfile, install script, auth or crypto code), inspect the
-    full diff line-by-line and do NOT trust the subject as a summary
-    of intent.
-    (g) Multi-author / force-push: if the PR has commits from more than
-    one author identity, or the branch shows force-push history
-    rewriting, raise the review bar and confirm every author is a known
-    contributor before approving.
-    (h) Lockfile-vs-manifest mismatch: if `package-lock.json`,
-    `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`, `go.sum`, `Cargo.lock`,
-    `Pipfile.lock`, `poetry.lock`, or equivalent changes by more than
-    ~20 lines while the corresponding manifest (`package.json`,
-    `go.mod`, `Cargo.toml`, `Pipfile`, `pyproject.toml`) shows no
-    proportional dep edits, flag at HIGH. Transitive dep swaps without
-    a manifest change are a documented lockfile-injection vector.
-    (i) New-host inventory: list every URL host, IP address, and mail
-    domain introduced in added lines that was NOT present on the target
-    branch. Surface the list in the review summary so a human reviewer
-    can sanity-check each new outbound destination before merge.
-    (j) Unknown-unknowns gate: ask, of the diff as a whole, "Does
-    anything here look unexplained or potentially malicious?" If there
-    is any hunk you cannot map to a sentence in the PR title or
-    description, do not auto-approve. Ask the maintainer "what is the
-    intent of `<file>:<line range>`?" and treat absence of an answer
-    as a HIGH finding. The point of this check is to catch attacks that
-    pass every signature-based rule above by being novel.
-    (k) Generated-file plausibility: if the PR adds or replaces a
-    minified bundle, a vendored third-party file, a base64 blob, an
-    SVG with embedded `<script>`, or any file whose human-reviewability
-    is effectively zero, require the maintainer to (i) name the
-    upstream source commit, (ii) describe the reproduction command,
-    and (iii) confirm no manual edits were applied. Treat unreviewable
-    binary or minified content as opaque payload until proven
-    otherwise.
-    (l) Changelog coverage: decide whether the PR contains a user-facing
-    change (CLI flags/commands, HCL blocks/attributes/functions, changed
-    defaults or output or exit codes or error messages, experiments,
-    strict controls, behavior-changing bug fixes, user-visible performance
-    changes, new config/env vars). If it does, confirm at least one
-    changelog entry was added under
-    `docs/src/data/changelog/<version>/<slug>.mdx` with a valid `version`
-    and `category`. If a user-facing change ships without a changelog
-    entry, flag at HIGH in the summary and name the likely category.
-    Internal-only changes (refactors, tests, comments) are exempt.
-    (m) Documentation release-gating: for any documentation added or
-    edited under `docs/src/content/docs/**` that describes an unreleased
-    feature or behavior change, confirm the new prose is wrapped in
-    `<Since version="...">` and any superseded prose is wrapped in
-    `<Before version="...">`, both pinned to the same version as the
-    change's changelog entry. Ungated documentation for an unreleased
-    feature would publish to the live docs site before the release ships;
-    flag it at HIGH and ask the author to gate it. Corrections to
-    already-released documentation are exempt.
+  pre_merge_checks:
+    custom_checks:
+      - name: "PR triage"
+        mode: warning
+        instructions: >-
+          Run these triage checks against the whole PR. Fail if (a), (b),
+          (e), (h), (j), (k), (l), or (m) finds a problem. Checks (c), (d),
+          (f), (g), and (i) set how closely to inspect the PR or what to
+          list, and do not fail the PR on their own. For each finding, state
+          the check letter, the file, and the reason.
+          (a) If the total PR diff exceeds 5x the size implied by the PR title,
+          flag at HIGH and ask the maintainer to explain.
+          (b) If multiple files have near-equal `+`/`-` line counts that collapse
+          to empty under `git diff --ignore-all-space`, flag the PR as a possible
+          SMOKESCREEN (line-ending churn used to bury a real change) and ask
+          the maintainer to confirm intent before merge.
+          (c) If a late commit (not the first commit of the PR) touches a
+          build-time config file (`*.config.{js,mjs,cjs,ts}`, `package.json`,
+          `.github/workflows/**`, `Dockerfile`, `Makefile`), treat that commit
+          with extreme suspicion and inspect its full diff regardless of the
+          commit subject.
+          (d) If this is the author's first-ever PR to the repo, raise the bar
+          for any non-source-code file (config, CI, lockfile, install script).
+          (e) Title-vs-diff coherence: enumerate every file changed and decide
+          whether each one is plausibly justified by the stated PR scope. Any
+          file that cannot be mapped to the title or description is a
+          SCOPE-CREEP / SMUGGLING signal. Flag at HIGH and require the
+          maintainer to justify per-file before merge.
+          (f) Commit-subject hygiene: if a commit subject is a single generic
+          word (`fix`, `update`, `wip`, `chore`, `cleanup`, `tweak`, `style`)
+          and the commit modifies a security-sensitive file (build config,
+          CI, lockfile, install script, auth or crypto code), inspect the
+          full diff line-by-line and do NOT trust the subject as a summary
+          of intent.
+          (g) Multi-author / force-push: if the PR has commits from more than
+          one author identity, or the branch shows force-push history
+          rewriting, raise the review bar and confirm every author is a known
+          contributor before approving.
+          (h) Lockfile-vs-manifest mismatch: if `package-lock.json`,
+          `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`, `go.sum`, `Cargo.lock`,
+          `Pipfile.lock`, `poetry.lock`, or equivalent changes by more than
+          ~20 lines while the corresponding manifest (`package.json`,
+          `go.mod`, `Cargo.toml`, `Pipfile`, `pyproject.toml`) shows no
+          proportional dep edits, flag at HIGH. Transitive dep swaps without
+          a manifest change are a documented lockfile-injection vector.
+          (i) New-host inventory: list every URL host, IP address, and mail
+          domain introduced in added lines that was NOT present on the target
+          branch. Surface the list in the check result so a human reviewer
+          can sanity-check each new outbound destination before merge.
+          (j) Unknown-unknowns gate: ask, of the diff as a whole, "Does
+          anything here look unexplained or potentially malicious?" If there
+          is any hunk you cannot map to a sentence in the PR title or
+          description, do not auto-approve. Ask the maintainer "what is the
+          intent of `<file>:<line range>`?" and treat absence of an answer
+          as a HIGH finding. The point of this check is to catch attacks that
+          pass every signature-based rule above by being novel.
+          (k) Generated-file plausibility: if the PR adds or replaces a
+          minified bundle, a vendored third-party file, a base64 blob, an
+          SVG with embedded `<script>`, or any file whose human-reviewability
+          is effectively zero, require the maintainer to (i) name the
+          upstream source commit, (ii) describe the reproduction command,
+          and (iii) confirm no manual edits were applied. Treat unreviewable
+          binary or minified content as opaque payload until proven
+          otherwise.
+          (l) Changelog coverage: decide whether the PR contains a user-facing
+          change (CLI flags/commands, HCL blocks/attributes/functions, changed
+          defaults or output or exit codes or error messages, experiments,
+          strict controls, behavior-changing bug fixes, user-visible performance
+          changes, new config/env vars). If it does, confirm at least one
+          changelog entry was added under
+          `docs/src/data/changelog/<version>/<slug>.mdx` with a valid `version`
+          and `category`. If a user-facing change ships without a changelog
+          entry, flag at HIGH and name the likely category.
+          Internal-only changes (refactors, tests, comments) are exempt.
+          (m) Documentation release-gating: for any documentation added or
+          edited under `docs/src/content/docs/**` that describes an unreleased
+          feature or behavior change, confirm the new prose is wrapped in
+          `<Since version="...">` and any superseded prose is wrapped in
+          `<Before version="...">`, both pinned to the same version as the
+          change's changelog entry. Ungated documentation for an unreleased
+          feature would publish to the live docs site before the release ships;
+          flag it at HIGH and ask the author to gate it. Corrections to
+          already-released documentation are exempt.
 
   # Auto-label suspicious PRs.
   labeling_instructions:
