@@ -113,7 +113,7 @@ type Unit struct {
 	Values              *cty.Value `hcl:"values,attr"`
 	Name                string     `hcl:",label"`
 	Source              string     `hcl:"source,attr"`
-	Path                string     `hcl:"path,attr"`
+	Path                string     `hcl:"path,optional"`
 
 	valuesSupply valuesSupply
 }
@@ -155,7 +155,7 @@ type Stack struct {
 	Values              *cty.Value `hcl:"values,attr"`
 	Name                string     `hcl:",label"`
 	Source              string     `hcl:"source,attr"`
-	Path                string     `hcl:"path,attr"`
+	Path                string     `hcl:"path,optional"`
 
 	valuesSupply valuesSupply
 }
@@ -1851,7 +1851,7 @@ type stackComponentHeader struct {
 	Remain   hcl.Body `hcl:",remain"`
 	NoStack  *bool    `hcl:"no_dot_terragrunt_stack,optional"`
 	Instance hclparse.InstanceKey
-	Path     string `hcl:"path,attr"`
+	Path     string `hcl:"path,optional"`
 	Name     string `hcl:",label"`
 }
 
@@ -2037,6 +2037,7 @@ func expandComponentHeaders(
 		}
 
 		header.Instance = instance.InstanceKey
+		header.Path = inthclparse.ComponentPath(instance.Block, header.Path)
 		headers = append(headers, header)
 	}
 
@@ -2108,7 +2109,8 @@ func decodeComponentBlocks[C valuesComponent](
 
 	components := make([]C, 0, len(instances))
 
-	for _, instance := range instances {
+	for i := range instances {
+		instance := &instances[i]
 		component, ok := instance.Value.(C)
 		if !ok {
 			panic(fmt.Sprintf(
@@ -2123,7 +2125,7 @@ func decodeComponentBlocks[C valuesComponent](
 			return nil, err
 		}
 
-		component.setInstance(instance.InstanceKey, &supply)
+		component.setInstance(instance, &supply)
 
 		components = append(components, component)
 	}
@@ -2167,15 +2169,16 @@ func blockSupply(file *hclparse.File, block *hcl.Block) (valuesSupply, error) {
 
 // valuesComponent is a unit or stack decoded from a stack file.
 type valuesComponent interface {
-	setInstance(key hclparse.InstanceKey, supply *valuesSupply)
+	setInstance(instance *hclparse.Instance, supply *valuesSupply)
 	valuesOf() componentValues
 }
 
-func (u *Unit) setInstance(key hclparse.InstanceKey, supply *valuesSupply) {
+func (u *Unit) setInstance(instance *hclparse.Instance, supply *valuesSupply) {
+	u.Path = inthclparse.ComponentPath(instance.Block, u.Path)
 	u.valuesSupply = *supply
 
 	if u.Expansion != nil {
-		u.Expansion.InstanceKey = key
+		u.Expansion.InstanceKey = instance.InstanceKey
 	}
 }
 
@@ -2183,11 +2186,12 @@ func (u *Unit) valuesOf() componentValues {
 	return componentValues{values: u.Values, expr: u.valuesSupply.expr, address: componentAddress(u.Name, u.Expansion)}
 }
 
-func (s *Stack) setInstance(key hclparse.InstanceKey, supply *valuesSupply) {
+func (s *Stack) setInstance(instance *hclparse.Instance, supply *valuesSupply) {
+	s.Path = inthclparse.ComponentPath(instance.Block, s.Path)
 	s.valuesSupply = *supply
 
 	if s.Expansion != nil {
-		s.Expansion.InstanceKey = key
+		s.Expansion.InstanceKey = instance.InstanceKey
 	}
 }
 

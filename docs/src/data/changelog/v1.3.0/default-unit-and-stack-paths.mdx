@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Use the block label as the default path for units and stacks
+
+You can now omit `path` from a [`unit`](/reference/hcl/blocks/unit/) or [`stack`](/reference/hcl/blocks/stack/) block in `terragrunt.stack.hcl`. For example, if you omit `path` in `unit "vpc"`, Terragrunt uses `path = "vpc"`.
+
+Explicit paths still take precedence. If a block expands into multiple instances, set a unique `path` for each one.

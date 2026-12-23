@@ -59,7 +59,7 @@ type UnitBlockHCL struct {
 	evalCtx      *hcl.EvalContext
 	Instance     pkghclparse.InstanceKey
 	Source       string `hcl:"source,attr"`
-	Path         string `hcl:"path,attr"`
+	Path         string `hcl:"path,optional"`
 	Name         string `hcl:",label"`
 }
 
@@ -73,6 +73,7 @@ func (u *UnitBlockHCL) Address() string {
 // decoded in.
 func (u *UnitBlockHCL) bindInstance(instance pkghclparse.Instance) {
 	u.Instance = instance.InstanceKey
+	u.Path = ComponentPath(instance.Block, u.Path)
 	u.evalCtx = instance.EvalContext
 }
 
@@ -87,7 +88,7 @@ type StackBlockHCL struct {
 	evalCtx      *hcl.EvalContext
 	Instance     pkghclparse.InstanceKey
 	Source       string `hcl:"source,attr"`
-	Path         string `hcl:"path,attr"`
+	Path         string `hcl:"path,optional"`
 	Name         string `hcl:",label"`
 }
 
@@ -101,6 +102,7 @@ func (s *StackBlockHCL) Address() string {
 // decoded in.
 func (s *StackBlockHCL) bindInstance(instance pkghclparse.Instance) {
 	s.Instance = instance.InstanceKey
+	s.Path = ComponentPath(instance.Block, s.Path)
 	s.evalCtx = instance.EvalContext
 }
 
@@ -255,6 +257,23 @@ func BuildComponentRefMap(root string, refs []ComponentRef) (cty.Value, error) {
 	return cty.ObjectVal(refMap), nil
 }
 
+// ComponentPath defaults an omitted unit or stack path to the block label.
+// An explicitly empty path must still reach validation as an empty string.
+func ComponentPath(block *hcl.Block, path string) string {
+	if path != "" || len(block.Labels) == 0 {
+		return path
+	}
+
+	content, _, diags := block.Body.PartialContent(&hcl.BodySchema{
+		Attributes: []hcl.AttributeSchema{{Name: varPath}},
+	})
+	if diags.HasErrors() || content.Attributes[varPath] != nil {
+		return path
+	}
+
+	return block.Labels[0]
+}
+
 // GeneratedComponentPath returns the on-disk path a unit or stack block in a
 // terragrunt.stack.hcl generates to. stackDir is the directory containing the
 // stack file, path is the block's path attribute, and noStack reports whether the
@@ -279,13 +298,14 @@ type unitPathOnlyHCL struct {
 	NoStack  *bool    `hcl:"no_dot_terragrunt_stack,optional"`
 	Enabled  *bool    `hcl:"enabled,optional"`
 	Instance pkghclparse.InstanceKey
-	Path     string `hcl:"path,attr"`
+	Path     string `hcl:"path,optional"`
 	Name     string `hcl:",label"`
 }
 
 // bindInstance records the expansion element u was decoded from.
 func (u *unitPathOnlyHCL) bindInstance(instance pkghclparse.Instance) {
 	u.Instance = instance.InstanceKey
+	u.Path = ComponentPath(instance.Block, u.Path)
 }
 
 // isEnabled reports whether the unit generates. Only an explicit enabled = false drops it.
@@ -300,13 +320,14 @@ type stackPathOnlyHCL struct {
 	Enabled  *bool          `hcl:"enabled,optional"`
 	Source   hcl.Expression `hcl:"source,attr"`
 	Instance pkghclparse.InstanceKey
-	Path     string `hcl:"path,attr"`
+	Path     string `hcl:"path,optional"`
 	Name     string `hcl:",label"`
 }
 
 // bindInstance records the expansion element s was decoded from.
 func (s *stackPathOnlyHCL) bindInstance(instance pkghclparse.Instance) {
 	s.Instance = instance.InstanceKey
+	s.Path = ComponentPath(instance.Block, s.Path)
 }
 
 // isEnabled reports whether the stack generates. Only an explicit enabled = false drops it.

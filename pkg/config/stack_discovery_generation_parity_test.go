@@ -47,6 +47,13 @@ func TestUnitPathsFromStackDirAgreesWithGeneration(t *testing.T) {
 		name  string
 	}{
 		{
+			name: "nested stack and unit default to their labels",
+			files: map[string]string{
+				liveStackFile: `stack "dev" { source = "` + generationParityStackSource + `" }`,
+				teamStackFile: `unit "web" { source = "` + generationParityUnitSource + `" }`,
+			},
+		},
+		{
 			name: "nested stack expanding over the parent's each.value",
 			files: map[string]string{
 				liveStackFile: `

@@ -15,12 +15,10 @@ attributes:
 
       stack "web" {
         source = "git::https://github.com/acme/stacks.git//web?ref=v1.0.0"
-        path   = "web"
       }
   - name: path
     type: string
-    required: true
-    description: The directory to generate the stack in, relative to the parent stack's `.terragrunt-stack` directory. Each stack in a stack file needs its own path. Terragrunt rejects an absolute path and a path that leaves the stack directory.
+    description: The directory to generate the stack in, relative to the parent stack's `.terragrunt-stack` directory. If omitted, it defaults to the block label. Each stack needs a unique path, so set `path` explicitly when expanding a block into multiple instances. Terragrunt rejects an absolute path and a path that leaves the stack directory.
     example: |
       # terragrunt.stack.hcl
 
