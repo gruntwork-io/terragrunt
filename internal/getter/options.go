@@ -69,7 +69,7 @@ func WithHTTPAuth(extra http.Header) Option {
 // WithDecompressors overrides the default decompressor map. To disable
 // archive decompression entirely (used by github.Client which downloads
 // release assets verbatim), pass a non-nil empty map. A nil map is ignored
-// (go-getter's default decompressors are kept) because the option carries
+// (the bounded default decompressors are kept) because the option carries
 // no signal distinguishing "don't override" from "override with nothing".
 func WithDecompressors(d map[string]Decompressor) Option {
 	return func(b *builder) {
