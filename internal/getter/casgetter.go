@@ -35,8 +35,11 @@ type CASGetter struct {
 	resolvers   map[string]cas.SourceResolver
 	innerClient InnerClientBuilder
 
+	decompressors map[string]getter.Decompressor
+
 	dispatchVenv *venv.Venv
 	innerQuery   innerFetchQuery
+	detected     detectedRequest
 	treeKey      string
 	Detectors    []Detector
 }
@@ -202,7 +205,13 @@ func (g *CASGetter) Detect(req *getter.Request) (bool, error) {
 
 	if scheme, src, ok := g.matchGenericScheme(req); ok {
 		req.Forced = scheme
+
+		if g.detected == (detectedRequest{req: req, src: req.Src}) {
+			return true, nil
+		}
+
 		req.Src, g.innerQuery = outerFetchURL(src)
+		g.detected = detectedRequest{req: req, src: req.Src}
 
 		return true, nil
 	}
@@ -382,6 +391,12 @@ type innerFetchQuery struct {
 	checksum string
 }
 
+// detectedRequest identifies a request whose source Detect already rewrote to src.
+type detectedRequest struct {
+	req *getter.Request
+	src string
+}
+
 // outerFetchURL sets archive=false on rawURL, drops its checksum, and returns the values the inner fetch applies.
 func outerFetchURL(rawURL string) (string, innerFetchQuery) {
 	u, err := url.Parse(rawURL)
@@ -456,7 +471,12 @@ func (g *CASGetter) getGeneric(ctx context.Context, req *getter.Request) error {
 
 	bare := g.fetchers[scheme]
 
-	innerURL := redact.NewURL(innerFetchURL(req.URL(), g.innerQuery))
+	inner := g.innerQuery
+	if u, err := url.Parse(innerFetchURL(req.URL(), inner)); err == nil && skipsExtraction(u, g.decompressors) {
+		inner.archive = "false"
+	}
+
+	innerURL := redact.NewURL(innerFetchURL(req.URL(), inner))
 
 	opts := *g.Opts
 	opts.Dir = req.Dst
@@ -603,15 +623,43 @@ func (g *CASGetter) defaultInnerClient(bare getter.Getter, scheme string) *gette
 	}
 
 	if v == nil {
-		return &getter.Client{Getters: []getter.Getter{bare}}
+		return &getter.Client{Decompressors: g.innerDecompressors(), Getters: []getter.Getter{bare}}
 	}
 
-	c := NewClient(l, v, WithCustomGettersPrepended(bare))
+	c := NewClient(l, v, WithCustomGettersPrepended(bare), WithDecompressors(g.decompressors))
 	c.Getters = slices.DeleteFunc(c.Getters, func(d getter.Getter) bool {
 		return d != bare && claimsScheme(d, scheme)
 	})
 
 	return c
+}
+
+// innerDecompressors returns the decompressors of the client that built g, or the bounded defaults.
+func (g *CASGetter) innerDecompressors() map[string]getter.Decompressor {
+	if g.decompressors != nil {
+		return g.decompressors
+	}
+
+	return defaultDecompressors(g.Venv.FS)
+}
+
+// skipsExtraction reports whether d has no decompressor for an archive u that the default decompressors unpack.
+func skipsExtraction(u *url.URL, d map[string]getter.Decompressor) bool {
+	if d == nil || !IsArchiveURL(u) {
+		return false
+	}
+
+	if archive := u.Query().Get(archiveQueryKey); archive != "" {
+		return d[archive] == nil
+	}
+
+	for ext := range d {
+		if strings.HasSuffix(u.Path, "."+ext) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // claimsScheme reports whether a default getter built by [NewClient] accepts requests forced to scheme.

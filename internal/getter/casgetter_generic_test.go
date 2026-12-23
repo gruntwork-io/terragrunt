@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	tgcas "github.com/gruntwork-io/terragrunt/internal/cas"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -236,6 +238,193 @@ func TestCASGetter_HTTPArchiveFalseSkipsExtraction(t *testing.T) {
 		"archive=false must leave the downloaded tarball unextracted")
 	require.NoFileExists(t, filepath.Join(dst, "main.tf"),
 		"archive=false must stop the inner client from extracting")
+}
+
+func TestCASGetter_HTTPArchiveOverFilesLimitFails(t *testing.T) {
+	t.Parallel()
+
+	files := filesOverLimit()
+	body := moduleZipBytes(t, files)
+
+	testCases := []struct {
+		client func(t *testing.T, c *tgcas.CAS) *gogetter.Client
+		name   string
+	}{
+		{
+			name: "default generic dispatch",
+			client: func(t *testing.T, c *tgcas.CAS) *gogetter.Client {
+				t.Helper()
+
+				g := getter.NewCASGetter(logger.CreateLogger(), c, venvtest.NewOSWithEmptyEnv(), &tgcas.CloneOptions{},
+					getter.WithDefaultGenericDispatch(getter.WithHTTPClient(vhttp.NewOSClient())))
+
+				return &gogetter.Client{Getters: []gogetter.Getter{g}}
+			},
+		},
+		{
+			name: "client with cas option",
+			client: func(t *testing.T, c *tgcas.CAS) *gogetter.Client {
+				t.Helper()
+
+				v := venvtest.NewOSWithEmptyEnv().WithHTTP(vhttp.NewOSClient())
+
+				return getter.NewClient(logger.CreateLogger(), v, getter.WithCAS(c, &tgcas.CloneOptions{}))
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(&tarballHandler{body: body, etag: "stable-etag"})
+			t.Cleanup(srv.Close)
+
+			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+			c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath))
+			require.NoError(t, err)
+
+			dst := filepath.Join(t.TempDir(), "out")
+
+			_, err = tc.client(t, c).Get(t.Context(), &gogetter.Request{
+				Src:     srv.URL + "/mod.zip",
+				Dst:     dst,
+				GetMode: gogetter.ModeAny,
+			})
+			require.Error(t, err)
+			assert.Less(t, countEntries(t, dst), len(files))
+		})
+	}
+}
+
+func TestCASGetter_HTTPRedirectToArchiveAppliesLimits(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		assertErr require.ErrorAssertionFunc
+		name      string
+		body      string
+		entries   int
+	}{
+		{name: "at the size limit", body: strings.Repeat("a", 16), entries: 1, assertErr: require.NoError},
+		{name: "over the size limit", body: strings.Repeat("a", 17), assertErr: require.Error},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			archive := moduleZipBytes(t, map[string]string{"main.tf": tc.body})
+			v := venvtest.NewOSWithEmptyEnv().WithHTTP(vhttp.NewMemClient(
+				func(_ context.Context, r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/mod.zip" {
+						return vhttp.Respond(http.StatusOK, archive, nil), nil
+					}
+
+					return vhttp.Respond(http.StatusOK, nil, http.Header{
+						"X-Terraform-Get": {"http://getter.invalid/mod.zip"},
+					}), nil
+				}))
+
+			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+			c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath))
+			require.NoError(t, err)
+
+			client := getter.NewClient(logger.CreateLogger(), v, getter.WithCAS(c, &tgcas.CloneOptions{}),
+				getter.WithDecompressors(getter.LimitedDecompressors(v.FS, 2, 16)))
+			dst := filepath.Join(t.TempDir(), "out")
+
+			_, err = client.Get(t.Context(), &gogetter.Request{
+				Src:     "http://getter.invalid/mod/",
+				Dst:     dst,
+				GetMode: gogetter.ModeAny,
+			})
+			tc.assertErr(t, err)
+			assert.Equal(t, tc.entries, countEntries(t, dst))
+			assert.NoFileExists(t, filepath.Join(dst, "mod.zip"))
+		})
+	}
+}
+
+func TestCASGetter_HTTPArchiveUsesClientDecompressors(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(&tarballHandler{
+		body: moduleZipBytes(t, map[string]string{"main.tf": strings.Repeat("a", 17)}),
+		etag: "stable-etag",
+	})
+	t.Cleanup(srv.Close)
+
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+	c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath))
+	require.NoError(t, err)
+
+	v := venvtest.NewOSWithEmptyEnv().WithHTTP(vhttp.NewOSClient())
+	client := getter.NewClient(logger.CreateLogger(), v, getter.WithCAS(c, &tgcas.CloneOptions{}),
+		getter.WithDecompressors(getter.LimitedDecompressors(v.FS, 2, 16)))
+
+	_, err = client.Get(t.Context(), &gogetter.Request{
+		Src:     srv.URL + "/mod.zip",
+		Dst:     filepath.Join(t.TempDir(), "out"),
+		GetMode: gogetter.ModeAny,
+	})
+	require.ErrorIs(t, err, getter.ArchiveSizeLimitError{Limit: 16})
+}
+
+func TestCASGetter_HTTPArchiveRawAndExtractedKeysApart(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		decompressors func(v *venv.Venv) map[string]getter.Decompressor
+		name          string
+	}{
+		{
+			name: "empty map",
+			decompressors: func(_ *venv.Venv) map[string]getter.Decompressor {
+				return map[string]getter.Decompressor{}
+			},
+		},
+		{
+			name: "map without zip",
+			decompressors: func(v *venv.Venv) map[string]getter.Decompressor {
+				d := getter.LimitedDecompressors(v.FS, 2, 16)
+				delete(d, "zip")
+
+				return d
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(&tarballHandler{
+				body: moduleZipBytes(t, map[string]string{"main.tf": `output "a" {}`}),
+				etag: "stable-etag",
+			})
+			t.Cleanup(srv.Close)
+
+			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+			c, err := tgcas.New(venvtest.NewWithOSFS(), tgcas.WithStorePath(storePath))
+			require.NoError(t, err)
+
+			v := venvtest.NewOSWithEmptyEnv().WithHTTP(vhttp.NewOSClient())
+
+			raw := filepath.Join(t.TempDir(), "raw")
+			_, err = getter.NewClient(logger.CreateLogger(), v, getter.WithCAS(c, &tgcas.CloneOptions{}),
+				getter.WithDecompressors(tc.decompressors(v))).
+				Get(t.Context(), &gogetter.Request{Src: srv.URL + "/mod.zip", Dst: raw, GetMode: gogetter.ModeAny})
+			require.NoError(t, err)
+			assert.NoFileExists(t, filepath.Join(raw, "main.tf"))
+
+			extracted := filepath.Join(t.TempDir(), "extracted")
+			_, err = getter.NewClient(logger.CreateLogger(), v, getter.WithCAS(c, &tgcas.CloneOptions{})).
+				Get(t.Context(), &gogetter.Request{Src: srv.URL + "/mod.zip", Dst: extracted, GetMode: gogetter.ModeAny})
+			require.NoError(t, err)
+			assert.FileExists(t, filepath.Join(extracted, "main.tf"))
+		})
+	}
 }
 
 // TestCASGetter_HTTPChecksumAndArchiveFormatReachInnerFetch: the inner fetch applies checksum and archive format.

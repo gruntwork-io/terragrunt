@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Limit archive extraction for module sources
+
+Terragrunt extracted a `.zip`, `.tar.gz` or other archive `source` with no limit on its size or its number of entries. A small archive could expand until it filled the disk of the machine that ran Terragrunt.
+
+Terragrunt now stops the download when an archive source has more than 10000 entries or more than 1 GiB of content. The limits apply to the `source` of `terraform`, `unit` and `stack` blocks, `tfr://` registry downloads included, with or without the content-addressable store. Without the store, a source with `archive=true` now gets its archive format from the file extension, the same as with the store. See [Module sources](/reference/hcl/blocks/terraform#module-sources).
