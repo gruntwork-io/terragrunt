@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### A stack unit that declares no outputs no longer fails a dependent before its first apply
+
+A [`dependency`](/reference/hcl/blocks/dependency) block that points at a stack no longer fails when a unit of the stack declares no outputs — it has no [`outputs`](/reference/hcl/blocks/outputs) block, or an `outputs` block that declares no output — and its S3, GCS or Azure Storage backend has no state object yet. The unit is left out of the stack outputs until it is applied, so a dependent that reads another unit of the stack needs no `mock_outputs = {}` workaround.
+
+A unit that declares outputs still fails on a missing state object when no mock value applies to the current command, and so does a unit the dependent sets a `mock_outputs` entry for that the current command may not read.
