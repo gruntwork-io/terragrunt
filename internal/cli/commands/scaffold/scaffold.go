@@ -34,6 +34,7 @@ import (
 	"github.com/gruntwork-io/boilerplate/templates"
 	"github.com/gruntwork-io/boilerplate/variables"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
+	"github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 )
 
@@ -870,6 +871,10 @@ func fetchScaffoldSource(
 		WithIncludeInCopy(".*", "**/.*").
 		WithFastCopy(opts.ScaffoldRefuseEscapingSymlinks).
 		WithRefuseEscapingSymlinks(opts.ScaffoldRefuseEscapingSymlinks)
+
+	if opts.ScaffoldRefuseEscapingSymlinks {
+		fileCopy.WithExcludeFromCopy(hclparse.StackDir, "**/"+hclparse.StackDir)
+	}
 
 	base, subDir := getter.SourceDirSubdir(src)
 	if opts.ScaffoldRefuseEscapingSymlinks && subDir != "" {

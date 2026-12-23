@@ -404,6 +404,19 @@ func TestScaffoldRefusesALocalSourceLinkingOutsideItself(t *testing.T) {
 			target:   "secret.txt",
 			template: "templates/vpc",
 		},
+		{
+			name: "file beside the subdirectory of a template",
+			files: map[string]string{
+				"modules/vpc/variables.tf":      moduleVariables,
+				"templates/vpc/boilerplate.yml": "variables: []\n",
+				"templates/vpc/terragrunt.hcl":  "\n",
+				"templates/shared/common.hcl":   "# common\n",
+			},
+			args:     map[string]any{"source": "modules/vpc", "output_folder": "live/vpc"},
+			link:     "templates/shared/leak.txt",
+			target:   "secret.txt",
+			template: "templates//vpc",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -418,7 +431,7 @@ func TestScaffoldRefusesALocalSourceLinkingOutsideItself(t *testing.T) {
 
 			args := maps.Clone(tc.args)
 			if tc.template != "" {
-				args["template"] = filepath.ToSlash(filepath.Join(dir, tc.template))
+				args["template"] = filepath.ToSlash(dir) + "/" + tc.template
 			}
 
 			callToolRefused(t, newScaffoldSession(t, dir), "scaffold", args, tgmcp.ErrScaffoldUnsafeTemplate)
@@ -493,6 +506,43 @@ func TestScaffoldCopiesALocalUnitWithLinksInsideIt(t *testing.T) {
 	assert.Equal(t, "unit", out.Kind)
 	assert.Equal(t, "# common\n", readTreeFile(t, filepath.Join(dir, "live", "app", "common.hcl")))
 	assert.Equal(t, "# lint\n", readTreeFile(t, filepath.Join(dir, "live", "app", "shared-link", ".lint.hcl")))
+}
+
+func TestScaffoldLeavesOutGeneratedDirectoriesWithLinksOutOfAUnit(t *testing.T) {
+	t.Parallel()
+
+	for _, generated := range []string{
+		".terragrunt-cache",
+		".terragrunt-stack",
+		"nested/.terragrunt-cache",
+		"nested/.terragrunt-stack",
+	} {
+		t.Run(generated, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := vfs.NewOSFS()
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			dir := writeTree(t, map[string]string{
+				"units/app/terragrunt.hcl":    unitValuesConfig,
+				"units/app/nested/common.hcl": "# common\n",
+			})
+			link := filepath.Join(dir, "units", "app", filepath.FromSlash(generated), "provider")
+			require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
+			require.NoError(t, vfs.Symlink(fsys, filepath.Join(outside, "secret.txt"), link))
+
+			var out scaffoldOutput
+
+			callTool(t, newScaffoldSession(t, dir), "scaffold", map[string]any{
+				"source":        "units/app",
+				"output_folder": "live/app",
+				"values":        map[string]any{"name": `"app"`},
+			}, &out)
+
+			assert.Equal(t, "unit", out.Kind)
+			assert.Equal(t, "# common\n", readTreeFile(t, filepath.Join(dir, "live", "app", "nested", "common.hcl")))
+			assert.NoDirExists(t, filepath.Join(dir, "live", "app", filepath.FromSlash(generated)))
+		})
+	}
 }
 
 func TestScaffoldCopiesAUnitFromARemoteArchiveWithReadOnlyDirectories(t *testing.T) {
