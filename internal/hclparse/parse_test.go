@@ -2906,7 +2906,29 @@ unit "app" {
 	assert.Equal(t, int32(1), calls.Load())
 }
 
-func TestParseStackFile_MissingRequiredSourceOrPathReturnsError(t *testing.T) {
+func TestParseStackFile_DefaultComponentPaths(t *testing.T) {
+	t.Parallel()
+
+	result, err := hclparse.ParseStackFile(t.Context(), vfs.NewMemMapFS(), &hclparse.ParseStackFileInput{
+		Src: []byte(`
+unit "vpc" {
+  source = "../catalog/units/network"
+}
+stack "dev" {
+  source = "../catalog/stacks/environment"
+}
+`),
+		Filename: "terragrunt.stack.hcl",
+		StackDir: testStackDir,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Units, 1)
+	require.Len(t, result.Stacks, 1)
+	assert.Equal(t, "vpc", result.Units[0].Path)
+	assert.Equal(t, "dev", result.Stacks[0].Path)
+}
+
+func TestParseStackFile_MissingRequiredSourceReturnsError(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -2922,26 +2944,10 @@ unit "vpc" {
 `,
 		},
 		{
-			name: "unit missing path",
-			src: `
-unit "vpc" {
-  source = "../catalog/units/vpc"
-}
-`,
-		},
-		{
 			name: "stack missing source",
 			src: `
 stack "networking" {
   path = "networking"
-}
-`,
-		},
-		{
-			name: "stack missing path",
-			src: `
-stack "networking" {
-  source = "../catalog/stacks/networking"
 }
 `,
 		},
@@ -3387,7 +3393,7 @@ unit "app" {
 	assert.Equal(t, "terragrunt.stack.hcl", diags[0].Subject.Filename)
 }
 
-func TestParseStackFile_IncludeMissingRequiredSourceOrPathReturnsError(t *testing.T) {
+func TestParseStackFile_IncludeDefaultsUnitPath(t *testing.T) {
 	t.Parallel()
 
 	// The include path is resolved relative to the parent stack file's StackDir
@@ -3410,14 +3416,15 @@ unit "app" {
 }
 `)
 
-	_, err := hclparse.ParseStackFile(t.Context(), fs, &hclparse.ParseStackFileInput{
+	result, err := hclparse.ParseStackFile(t.Context(), fs, &hclparse.ParseStackFileInput{
 		Src:      src,
 		Filename: "terragrunt.stack.hcl",
 		StackDir: "/test",
 	})
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `path`)
+	require.NoError(t, err)
+	require.Len(t, result.Units, 2)
+	assert.Equal(t, "extra", result.Units[1].Path)
 }
 
 // resolvePathAutoInclude resolves the autoinclude of the unit app in the stack file src of stackDir.

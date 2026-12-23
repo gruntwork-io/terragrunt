@@ -74,6 +74,56 @@ stack "projects" {
 	assert.Nil(t, stack.NoStack)
 }
 
+func TestStackComponentPathDefaults(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg, err := parseStackStringAt(t, filepath.Join(dir, config.DefaultStackFile), `
+unit "vpc" {
+  source = "./network"
+}
+stack "dev" {
+  source = "./environment"
+  no_dot_terragrunt_stack = true
+}
+unit "app" {
+  source = "./app"
+  path   = "services/api"
+  values = {
+    network = unit.vpc.path
+    env     = stack.dev.path
+  }
+}
+`)
+	require.NoError(t, err)
+	require.Len(t, cfg.Units, 2)
+	require.Len(t, cfg.Stacks, 1)
+	assert.Equal(t, "vpc", cfg.Units[0].Path)
+	assert.Equal(t, "dev", cfg.Stacks[0].Path)
+	app := cfg.Units[1]
+	assert.Equal(t, "services/api", app.Path)
+	require.NotNil(t, app.Values)
+	assert.Equal(t, filepath.Join(dir, config.StackDir, "vpc"), app.Values.GetAttr("network").AsString())
+	assert.Equal(t, filepath.Join(dir, "dev"), app.Values.GetAttr("env").AsString())
+}
+
+func TestStackComponentExplicitEmptyPath(t *testing.T) {
+	t.Parallel()
+
+	err := parseStackErr(t, `
+unit "vpc" {
+  source = "./network"
+  path   = ""
+}
+stack "dev" {
+  source = "./environment"
+  path   = ""
+}
+`)
+	require.ErrorIs(t, err, config.ComponentFieldEmptyError{Kind: config.ComponentKindUnit, Field: "path", Name: "vpc"})
+	require.ErrorIs(t, err, config.ComponentFieldEmptyError{Kind: config.ComponentKindStack, Field: "path", Name: "dev"})
+}
+
 func TestParseTerragruntStackConfigComplex(t *testing.T) {
 	t.Parallel()
 

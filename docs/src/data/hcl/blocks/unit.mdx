@@ -15,12 +15,10 @@ attributes:
 
       unit "vpc" {
         source = "git::https://github.com/acme/units.git//vpc?ref=v1.0.0"
-        path   = "vpc"
       }
   - name: path
     type: string
-    required: true
-    description: The directory to generate the unit in, relative to the stack's `.terragrunt-stack` directory. Each unit in a stack file needs its own path. Terragrunt rejects an absolute path and a path that leaves the stack directory.
+    description: The directory to generate the unit in, relative to the stack's `.terragrunt-stack` directory. If omitted, it defaults to the block label. Each unit needs a unique path, so set `path` explicitly when expanding a block into multiple instances. Terragrunt rejects an absolute path and a path that leaves the stack directory.
     example: |
       # terragrunt.stack.hcl
 

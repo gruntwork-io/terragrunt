@@ -83,9 +83,8 @@ func stackViews(stacks []*Stack, stackDir string) []componentView {
 	return views
 }
 
-// generatedPathOrEmpty returns the empty string for a component that declared no path.
-// Joining an empty path lands on the stack directory itself, so two components that both
-// omit path would otherwise compare equal and be reported as colliding.
+// generatedPathOrEmpty preserves explicitly empty paths for validation.
+// Otherwise they would all resolve to the stack directory and trigger a spurious collision.
 func generatedPathOrEmpty(rawPath, generatedPath string) string {
 	if strings.TrimSpace(rawPath) == "" {
 		return ""
