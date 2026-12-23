@@ -779,6 +779,65 @@ func (d *Discovery) markDeletedDependency(fsys vfs.FS, err error, components com
 	return err
 }
 
+// dependsOnRemoved returns a [DeletedDependencyError] for the first of components that a Git diff did not remove but
+// that depends on one it did, at a reference where that dependency no longer exists.
+func (d *Discovery) dependsOnRemoved(fsys vfs.FS, components component.Components) error {
+	for _, c := range components {
+		if c.DiscoveryContext() != nil && c.DiscoveryContext().RemovedInRef() {
+			continue
+		}
+
+		if err := d.removedDependencyOf(fsys, c); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// removedDependencyOf returns a [DeletedDependencyError] for the first dependency of c that a Git diff removed,
+// when c runs at a reference where that dependency no longer exists.
+func (d *Discovery) removedDependencyOf(fsys vfs.FS, c component.Component) error {
+	root := d.worktreeRootOf(fsys, c.Path())
+
+	for _, dep := range c.Dependencies() {
+		dctx := dep.DiscoveryContext()
+		if dctx == nil || !dctx.RemovedInRef() {
+			continue
+		}
+
+		// A component in the worktree a dependency was removed from runs at a reference where it still exists,
+		// as when another Git expression selects that reference.
+		if root != "" && root == d.worktreeRootOf(fsys, dep.Path()) {
+			continue
+		}
+
+		rel, ok := repoRelPath(fsys, dctx.WorkingDir, dep.Path())
+		if !ok {
+			continue
+		}
+
+		if root == "" {
+			root = d.worktreeGitRoot
+		}
+
+		configFile := dep.ConfigFile()
+		if configFile == "" {
+			configFile = config.DefaultTerragruntConfigPath
+		}
+
+		return DeletedDependencyError{
+			Err: config.TerragruntConfigNotFoundError{
+				Path: filepath.Join(root, filepath.FromSlash(rel), configFile),
+			},
+			Path: rel,
+			Ref:  dctx.Ref,
+		}
+	}
+
+	return nil
+}
+
 // removedComponentRefs maps the repo path of each component removed in a Git diff to the reference it exists at.
 // Worktree discovery plans those components with a destroy command, which is how the runner recognizes them too.
 func removedComponentRefs(fsys vfs.FS, components component.Components) map[string]string {
@@ -826,14 +885,15 @@ func missingConfigErrors(err error) []config.TerragruntConfigNotFoundError {
 	return nil
 }
 
-// repoRelPath returns path relative to the repository or worktree root, reporting false when path is not below it.
+// repoRelPath returns path relative to the repository or worktree root, reporting false when path is outside it.
+// The root itself is ".", since a unit can sit at the root of the repository.
 func repoRelPath(fsys vfs.FS, root, path string) (string, bool) {
 	if root == "" {
 		return "", false
 	}
 
 	rel, err := filepath.Rel(vfs.ResolveForCompare(fsys, root), vfs.ResolveForCompare(fsys, path))
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+	if err != nil || !filepath.IsLocal(rel) {
 		return "", false
 	}
 

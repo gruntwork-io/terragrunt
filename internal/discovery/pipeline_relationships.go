@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 
 	"golang.org/x/sync/errgroup"
@@ -65,6 +66,17 @@ func readDependencyPaths(
 	paths, err = stackDependencyPaths(ctx, l, v, s, opts, paths)
 	if err != nil {
 		return dependencyPaths{err: err}
+	}
+
+	// The dependencies of a component the Git diff removed are the ones at the "to" reference, as [atToRef] describes,
+	// unless the diff removed them too.
+	if c.DiscoveryContext() != nil && c.DiscoveryContext().ToWorkingDir != "" {
+		for i, path := range paths {
+			paths[i] = dependencyAtToRef(v.FS, d.configFilenames, c.DiscoveryContext(), path)
+		}
+
+		slices.Sort(paths)
+		paths = slices.Compact(paths)
 	}
 
 	return dependencyPaths{paths: paths}
@@ -509,7 +521,7 @@ func (t *dependencyTraversal) reach(
 	c component.Component,
 	depPath string,
 ) (component.Component, bool) {
-	if t.boundary != "" && isExternal(fsys, t.boundary, depPath) {
+	if t.boundary != "" && t.outsideBoundary(fsys, depPath) {
 		l.Debugf("Dependency %s is outside discovery boundary %s; skipping", depPath, t.boundary)
 
 		return nil, false
@@ -525,6 +537,24 @@ func (t *dependencyTraversal) reach(
 	t.state.addReached(dep)
 
 	return dep, true
+}
+
+// outsideBoundary reports whether depPath is outside the boundary of the traversal. A path in another Git worktree
+// than the boundary, as the dependencies of a removed component are, is compared by its place in its worktree.
+func (t *dependencyTraversal) outsideBoundary(fsys vfs.FS, depPath string) bool {
+	d := t.state.discovery
+
+	boundaryRoot, depRoot := d.worktreeRootOf(fsys, t.boundary), d.worktreeRootOf(fsys, depPath)
+	if boundaryRoot == "" || depRoot == "" || boundaryRoot == depRoot {
+		return isExternal(fsys, t.boundary, depPath)
+	}
+
+	rel, err := filepath.Rel(vfs.ResolveForCompare(fsys, boundaryRoot), vfs.ResolveForCompare(fsys, t.boundary))
+	if err != nil {
+		return isExternal(fsys, t.boundary, depPath)
+	}
+
+	return isExternal(fsys, filepath.Join(depRoot, rel), depPath)
 }
 
 // continuesFrom reports whether the traversal goes on from c, which it reached with left depth to go: it does when

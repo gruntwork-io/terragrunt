@@ -442,8 +442,9 @@ type gitSurvey struct {
 }
 
 // neededRefs returns the references that have to be materialized. An expression
-// adding units reads only its "to" side, and one removing them only its "from"
-// side, so the other is never checked out.
+// adding units reads only its "to" side, so its "from" side is never checked
+// out. One removing them reads both: the removed units at the "from" side, and
+// the units related to them, such as their dependents, at the "to" side.
 func (s *gitSurvey) neededRefs(gitExpressions filter.GitExpressions) map[string]struct{} {
 	needed := make(map[string]struct{}, len(s.trees))
 
@@ -464,7 +465,7 @@ func (s *gitSurvey) neededRefs(gitExpressions filter.GitExpressions) map[string]
 			needed[gitExpression.FromRef] = struct{}{}
 		}
 
-		if len(expansion.toFilters) > 0 || both {
+		if len(expansion.toFilters) > 0 || len(expansion.fromFilters) > 0 || both {
 			needed[gitExpression.ToRef] = struct{}{}
 		}
 	}
@@ -899,8 +900,8 @@ func (s *gitSurvey) worktreePairs(
 // expandDiffPaths processes a list of added or removed paths from a worktree diff, creating filter
 // expressions for affected units and stacks. primaryExprs receives filters for config files (units/stacks)
 // and for non-config files read by other units via a glob (e.g. mark_glob_as_read), since those must be
-// matched against the same worktree the file exists in. fallbackExprs receives path filters for non-config
-// files adjacent to a unit in the "to" worktree.
+// matched against the same worktree the file exists in. fallbackExprs receives path filters for the other
+// files adjacent to a unit in the "to" worktree, including a unit configuration beside another one.
 func expandDiffPaths(
 	toTree git.TreePaths,
 	paths []string,
@@ -914,6 +915,14 @@ func expandDiffPaths(
 			expr, err := filter.NewPathFilter(dir)
 			if err != nil {
 				return fmt.Errorf("failed to create path filter for %s: %w", dir, err)
+			}
+
+			// A unit that still has a configuration at the "to" reference, as when only one of
+			// terragrunt.hcl and terragrunt.hcl.json is removed, was changed rather than removed.
+			if hasUnitConfigBeside(toTree, diffPath) {
+				*fallbackExprs = append(*fallbackExprs, expr)
+
+				continue
 			}
 
 			*primaryExprs = append(*primaryExprs, expr)

@@ -38,9 +38,12 @@ const (
 
 // graphTraversalParams consolidates parameters for filter graph traversal.
 type graphTraversalParams struct {
-	resultSet   map[string]component.Component
-	visited     map[string]int
-	boundary    string
+	resultSet map[string]component.Component
+	visited   map[string]int
+	boundary  string
+	// toBoundary is boundary moved to the "to" worktree of a target a Git diff removed, where the components related
+	// to it are found, and empty for any other target.
+	toBoundary  string
 	evalCtx     EvaluationContext
 	direction   GraphDirection
 	warnOnLimit bool
@@ -139,6 +142,22 @@ func (c EvaluationContext) TargetBoundary(bound GraphBound, target component.Com
 	}
 
 	return WorktreeBoundaryPath(dctx.WorkingDir, wt.GitRoot, boundary)
+}
+
+// toRefBoundary returns boundary, which is in the "from" worktree of a target a Git diff removed, at the same place in
+// the "to" worktree of that diff. It is empty for any other target or boundary.
+func toRefBoundary(target component.Component, boundary string) string {
+	dctx := target.DiscoveryContext()
+	if boundary == "" || dctx == nil || dctx.ToWorkingDir == "" || dctx.WorkingDir == "" {
+		return ""
+	}
+
+	rel, err := filepath.Rel(dctx.WorkingDir, boundary)
+	if err != nil || climbsOut(rel) {
+		return ""
+	}
+
+	return filepath.Join(dctx.ToWorkingDir, rel)
 }
 
 // WorktreeBoundaryPath resolves a boundary inside the Git worktree rooted at worktreeRoot, or "" when unbounded.
@@ -509,6 +528,7 @@ func evaluateGraphExpression(
 
 		for _, target := range targetMatches {
 			params.boundary = evalCtx.TargetBoundary(expr.Dependencies, target)
+			params.toBoundary = toRefBoundary(target, params.boundary)
 			traverseGraph(l, target, params, depth)
 		}
 	}
@@ -532,6 +552,7 @@ func evaluateGraphExpression(
 
 		for _, target := range targetMatches {
 			params.boundary = evalCtx.TargetBoundary(expr.Dependents, target)
+			params.toBoundary = toRefBoundary(target, params.boundary)
 			traverseGraph(l, target, params, depth)
 		}
 	}
@@ -628,7 +649,9 @@ func traverseGraph(
 		// A component reachable only by passing through the boundary is
 		// excluded along with the hop that leaves it, so traversal stops here
 		// rather than skipping the hop and continuing past it.
-		if outsideBoundary(params.boundary, params.evalCtx.canonical(relatedPath)) {
+		canonicalPath := params.evalCtx.canonical(relatedPath)
+		if outsideBoundary(params.boundary, canonicalPath) &&
+			(params.toBoundary == "" || outsideBoundary(params.toBoundary, canonicalPath)) {
 			l.Debugf(
 				"%s %s is outside discovery boundary %s; skipping",
 				params.direction,

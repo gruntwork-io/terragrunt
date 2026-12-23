@@ -323,6 +323,6 @@ func giveTips(l log.Logger, v *venv.Venv, opts *options.TerragruntOptions, err e
 	tips.GiveStackTargetTip(l, v.FS, opts.WorkingDir, opts.Filters, opts.Tips)
 
 	if deleted, ok := errors.AsType[discovery.DeletedDependencyError](err); ok {
-		tips.GiveMissingDependencyConfigTip(l, deleted.Path, deleted.Ref, opts.Tips)
+		tips.GiveMissingDependencyConfigTip(l, deleted.DisplayPath(), deleted.Ref, opts.Tips)
 	}
 }
