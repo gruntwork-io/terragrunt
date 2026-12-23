@@ -165,5 +165,10 @@ func (r *TFRResolver) Probe(ctx context.Context, source redact.URL) (string, err
 		return "", cas.ErrNoVersionMetadata
 	}
 
-	return cas.ContentKey("tfr-xtg", downloadURL), nil
+	return tfrDownloadKey(downloadURL), nil
+}
+
+// tfrDownloadKey returns the store key of the archive at an X-Terraform-Get download URL.
+func tfrDownloadKey(downloadURL string) string {
+	return cas.ContentKey("tfr-xtg", downloadURL)
 }
