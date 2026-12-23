@@ -444,14 +444,11 @@ func DownloadTerraformSourceIfNecessary(
 			currentVersion,
 		)
 
+		const initFilePerms = 0644
+
 		initFile := filepath.Join(terraformSource.WorkingDir, ModuleInitRequiredFile)
 
-		f, createErr := v.FS.Create(initFile)
-		if createErr != nil {
-			return false, createErr
-		}
-
-		if err := f.Close(); err != nil {
+		if err := vfs.WriteFileAtomic(v.FS, initFile, nil, initFilePerms); err != nil {
 			return false, err
 		}
 	}
@@ -518,7 +515,7 @@ func AlreadyHaveLatestCode(
 // that has already been downloaded is the same as the version the user is currently requesting. The version number is
 // calculated using the encodeSourceVersion method.
 func readVersionFile(fsys vfs.FS, terraformSource *tf.Source) (string, error) {
-	contents, err := vfs.ReadFile(fsys, terraformSource.VersionFile)
+	contents, err := vfs.ReadFileSharingDelete(fsys, terraformSource.VersionFile)
 	if err != nil {
 		return "", fmt.Errorf("error reading file at path %s: %w", terraformSource.VersionFile, err)
 	}

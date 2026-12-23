@@ -1,0 +1,8 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Terragrunt replaces symlinked `.terragrunt-source-version` and `.terragrunt-init-required` files
+
+If a downloaded module contained a symlink with one of these names, Terragrunt wrote through the link to a file outside `.terragrunt-cache`. Terragrunt now replaces the link with a regular file.

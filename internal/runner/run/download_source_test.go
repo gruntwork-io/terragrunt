@@ -338,6 +338,63 @@ func TestDownloadTerraformSourceIfNecessaryRemoteUrlToAlreadyDownloadedDirDiffer
 	)
 }
 
+func TestDownloadTerraformSourceIfNecessaryReplacesSymlinkedTerragruntFiles(t *testing.T) {
+	t.Parallel()
+
+	if helpers.IsWindows() {
+		t.Skip("creating a symlink on Windows takes a privilege the runner may not have")
+	}
+
+	outside := filepath.Join(helpers.TmpDirWOSymlinks(t), "outside.txt")
+	require.NoError(t, os.WriteFile(outside, []byte("keep"), 0o644))
+
+	repoDir := helpers.TmpDirWOSymlinks(t)
+	helpers.CreateFile(t, repoDir, "main.tf")
+	require.NoError(t, os.Symlink(outside, filepath.Join(repoDir, run.ModuleInitRequiredFile)))
+	require.NoError(t, os.Symlink(outside, filepath.Join(repoDir, "version-file.txt")))
+
+	gitignore := "!" + run.ModuleInitRequiredFile + "\n!version-file.txt\n"
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".gitignore"), []byte(gitignore), 0o644))
+	helpers.InitGitRepoOnBranch(t, repoDir, "main")
+
+	downloadDir := helpers.TmpDirWOSymlinks(t)
+	require.NoError(t, os.WriteFile(filepath.Join(downloadDir, "version-file.txt"), []byte("previous"), 0o644))
+
+	sourceURL := "git::" + getter.FileURL(repoDir).String() + "?ref=main"
+
+	terraformSource, opts, cfg, err := createConfig(t, sourceURL, downloadDir, false)
+	require.NoError(t, err)
+
+	opts.NoCAS = true
+
+	v := venvtest.NewOSWithEmptyEnv().WithEnv(map[string]string{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "core.symlinks",
+		"GIT_CONFIG_VALUE_0": "true",
+	})
+
+	_, err = run.DownloadTerraformSourceIfNecessary(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		v,
+		terraformSource,
+		configbridge.NewRunOptions(opts, tfimpl.OpenTofu),
+		cfg,
+		report.NewReport(),
+	)
+	require.NoError(t, err)
+
+	kept, err := os.ReadFile(outside)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(kept))
+
+	for _, name := range []string{run.ModuleInitRequiredFile, "version-file.txt"} {
+		info, err := os.Lstat(filepath.Join(downloadDir, name))
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular(), name)
+	}
+}
+
 func TestDownloadTerraformSourceIfNecessaryRemoteUrlToAlreadyDownloadedDirSameVersion(
 	t *testing.T,
 ) {
