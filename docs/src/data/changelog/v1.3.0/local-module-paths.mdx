@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Terragrunt preserves special characters in unit directories
+
+If a unit directory contained `#`, `%`, or `?`, Terragrunt could select the wrong directory or report `invalid URL escape`.
+
+Terragrunt now preserves these characters in the unit directory when it resolves a local source.
