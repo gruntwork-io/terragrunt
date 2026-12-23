@@ -749,6 +749,8 @@ func checkForDependencyBlockCycles(
 	visitedPaths := []string{}
 	currentTraversalPaths := []string{cfgPath}
 
+	direct := readDirectDependencyPaths(ctx, l, v, s, pctx, cfgPath, decodedDependency)
+
 	for _, dependency := range decodedDependency.Dependencies {
 		if dependency.isDisabled() {
 			continue
@@ -785,6 +787,7 @@ func checkForDependencyBlockCycles(
 			s,
 			dependencyContext,
 			dependencyPath,
+			direct,
 			&visitedPaths,
 			&currentTraversalPaths,
 		)
@@ -802,6 +805,132 @@ func checkForDependencyBlockCycles(
 	return nil
 }
 
+// maxConcurrentDependencyReads bounds how many dependency configs a cycle check reads at once, since each read can
+// call out to a secret store or run a command.
+const maxConcurrentDependencyReads = 8
+
+// dependencyPathsRead is the outcome of reading the dependency block config paths of one config.
+type dependencyPathsRead struct {
+	err   error
+	paths []string
+}
+
+// readDirectDependencyPaths reads the dependency block config paths of each dependency of the config at cfgPath
+// concurrently, keyed by the path of the dependency's config. Errors are kept with the read they belong to, so the
+// cycle check reports the one it reaches first in declaration order.
+//
+// It stops at the first dependency with an invalid config path, which is where the cycle check stops too. Once a read
+// fails, it starts no more and cancels the reads of later dependencies. The returned map lacks those, so the cycle
+// check never takes a cancellation for a failure of the dependency. It returns when every read has ended: a read that
+// ignores its context, such as a sops decrypt, delays the failure until then.
+func readDirectDependencyPaths(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *Store,
+	pctx *ParsingContext,
+	cfgPath string,
+	decodedDependency TerragruntDependency,
+) map[string]dependencyPathsRead {
+	reads := map[string]dependencyPathsRead{}
+	seen := map[string]struct{}{cfgPath: {}}
+
+	slots := make(chan struct{}, maxConcurrentDependencyReads)
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		failed  bool
+		cancels []context.CancelFunc
+	)
+
+	// Runs after wg.Wait, when no read is left to cancel.
+	defer func() {
+		for _, cancel := range cancels {
+			cancel()
+		}
+	}()
+
+	for _, dependency := range decodedDependency.Dependencies {
+		if dependency.isDisabled() {
+			continue
+		}
+
+		if !IsValidConfigPath(dependency.ConfigPath) {
+			if pctx.SkipOutput {
+				continue
+			}
+
+			break
+		}
+
+		dependencyPath := getCleanedTargetConfigPath(v.FS, dependency.ConfigPath.AsString(), cfgPath)
+
+		if _, ok := seen[dependencyPath]; ok || !vfs.Exists(v.FS, dependencyPath) {
+			continue
+		}
+
+		seen[dependencyPath] = struct{}{}
+
+		slots <- struct{}{}
+
+		mu.Lock()
+
+		// Checked once a slot is free, so a failure that frees one is seen here.
+		if failed {
+			mu.Unlock()
+
+			break
+		}
+
+		readCtx, cancel := context.WithCancel(ctx)
+		index := len(cancels)
+		cancels = append(cancels, cancel)
+
+		mu.Unlock()
+
+		wg.Go(func() {
+			defer func() { <-slots }()
+
+			var read dependencyPathsRead
+
+			l, dependencyContext, err := pctx.WithDependencyConfigPath(l, dependencyPath)
+			if err != nil {
+				read.err = err
+			} else {
+				read.paths, read.err = getDependencyBlockConfigPathsByFilepath(
+					readCtx, l, v, s, dependencyContext, dependencyPath,
+				)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			// An earlier dependency failed and canceled this read, so what it
+			// returned says nothing about the dependency.
+			if readCtx.Err() != nil && ctx.Err() == nil {
+				return
+			}
+
+			reads[dependencyPath] = read
+
+			if read.err == nil {
+				return
+			}
+
+			failed = true
+
+			for _, cancelLater := range cancels[index+1:] {
+				cancelLater()
+			}
+		})
+	}
+
+	wg.Wait()
+
+	return reads
+}
+
 // Helper function for checkForDependencyBlockCycles.
 //
 // Same implementation as configstack/graph.go:checkForCyclesUsingDepthFirstSearch, except walks the graph of
@@ -813,6 +942,7 @@ func checkForDependencyBlockCyclesUsingDFS(
 	s *Store,
 	pctx *ParsingContext,
 	dependencyPath string,
+	direct map[string]dependencyPathsRead,
 	visitedPaths *[]string,
 	currentTraversalPaths *[]string,
 ) error {
@@ -826,12 +956,16 @@ func checkForDependencyBlockCyclesUsingDFS(
 
 	*currentTraversalPaths = append(*currentTraversalPaths, dependencyPath)
 
-	dependencyPaths, err := getDependencyBlockConfigPathsByFilepath(ctx, l, v, s, pctx, dependencyPath)
-	if err != nil {
-		return err
+	read, ok := direct[dependencyPath]
+	if !ok {
+		read.paths, read.err = getDependencyBlockConfigPathsByFilepath(ctx, l, v, s, pctx, dependencyPath)
 	}
 
-	for _, dependency := range dependencyPaths {
+	if read.err != nil {
+		return read.err
+	}
+
+	for _, dependency := range read.paths {
 		dependencyPath := getCleanedTargetConfigPath(v.FS, dependency, dependencyPath)
 
 		// Skip cycle checking for nonexistent dependency targets such as stack directories.
@@ -851,6 +985,7 @@ func checkForDependencyBlockCyclesUsingDFS(
 			s,
 			dependencyContext,
 			dependencyPath,
+			direct,
 			visitedPaths,
 			currentTraversalPaths,
 		); err != nil {
