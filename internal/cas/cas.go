@@ -270,7 +270,7 @@ func (c *CAS) restrictStorePath(l log.Logger, v *venv.Venv) error {
 	if err := v.FS.Chmod(c.storePath, storeDirPerms); err != nil {
 		c.warnStoreMode(l, fmt.Sprintf(
 			"Failed to restrict CAS store %s to its owner: %v. "+
-				"Make the user who runs Terragrunt the owner of the store to fix it.",
+				"Make the user who runs Terragrunt the owner of the store, on a filesystem that permits chmod, to fix it.",
 			c.storePath, err,
 		))
 
