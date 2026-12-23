@@ -57,6 +57,7 @@ var (
 	ErrReadTree            = errors.New("failed to read tree")
 	ErrNoWorkDir           = errors.New("working directory not set")
 	ErrUnknownRevision     = errors.New("unknown revision")
+	ErrExtTransport        = errors.New("the git ext transport is not allowed, use an https, ssh or file URL")
 
 	// ErrParseVersion is returned when `git version` output has no version
 	// number.

@@ -3,6 +3,7 @@ package git_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -50,6 +51,17 @@ func TestNewGitRunner(t *testing.T) {
 		runner, err := git.NewGitRunner(venv.MemVenv().WithExec(e))
 		require.ErrorIs(t, err, git.ErrGitCommand)
 		assert.Nil(t, runner)
+	})
+
+	t.Run("missing platform", func(t *testing.T) {
+		t.Parallel()
+
+		v := venv.MemVenv().WithExec(vexec.NewMemExec(staticResult(vexec.Result{})))
+		v.Platform = nil
+
+		assert.PanicsWithValue(t, venv.ErrVenvGOOSUnset, func() {
+			_, _ = git.NewGitRunner(v)
+		})
 	})
 }
 
@@ -1324,6 +1336,294 @@ func TestGitRunner_MutationCommandFailures(t *testing.T) {
 			runner := newMemRunner(t, staticResult(vexec.Result{}))
 			err := tc.invoke(t.Context(), runner)
 			require.ErrorIs(t, err, git.ErrNoWorkDir)
+		})
+	}
+}
+
+func TestGitRunner_RefusesExtTransport(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		invoke func(context.Context, *git.GitRunner, string) error
+		name   string
+	}{
+		{
+			name: "clone",
+			invoke: func(ctx context.Context, runner *git.GitRunner, remote string) error {
+				return runner.Clone(ctx, remote, false, 0, "")
+			},
+		},
+		{
+			name: "fetch",
+			invoke: func(ctx context.Context, runner *git.GitRunner, remote string) error {
+				return runner.Fetch(ctx, remote, "main", 0)
+			},
+		},
+		{
+			name: "fetch unshallow",
+			invoke: func(ctx context.Context, runner *git.GitRunner, remote string) error {
+				return runner.FetchUnshallow(ctx, remote, "main")
+			},
+		},
+		{
+			name: "ls-remote",
+			invoke: func(ctx context.Context, runner *git.GitRunner, remote string) error {
+				_, err := runner.LsRemote(ctx, remote, "main")
+				return err
+			},
+		},
+		{
+			name: "ls-remote tags",
+			invoke: func(ctx context.Context, runner *git.GitRunner, remote string) error {
+				_, err := runner.LsRemoteTags(ctx, remote)
+				return err
+			},
+		},
+		{
+			name: "ls-remote default branch",
+			invoke: func(ctx context.Context, runner *git.GitRunner, remote string) error {
+				_, err := runner.LsRemoteDefaultBranch(ctx, remote)
+				return err
+			},
+		},
+		{
+			name: "remote add",
+			invoke: func(ctx context.Context, runner *git.GitRunner, remote string) error {
+				return runner.RemoteAdd(ctx, "origin", remote)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		for _, remote := range []string{"ext::helper", "EXT::helper", "ext://helper"} {
+			t.Run(tc.name+" "+remote, func(t *testing.T) {
+				t.Parallel()
+
+				runner := newMemRunner(t, func(_ context.Context, inv vexec.Invocation) vexec.Result {
+					assert.Fail(t, "git must not run for an ext remote", "args: %v", inv.Args)
+
+					return vexec.Result{}
+				}).WithWorkDir("/repo")
+
+				require.ErrorIs(t, tc.invoke(t.Context(), runner, remote), git.ErrExtTransport)
+			})
+		}
+	}
+}
+
+func TestGitRunner_ClonesOtherTransports(t *testing.T) {
+	t.Parallel()
+
+	remotes := []string{"ext:org/repo.git", "codecommit::us-east-1://repo", "https://example.com/ext::repo.git"}
+
+	for _, remote := range remotes {
+		t.Run(remote, func(t *testing.T) {
+			t.Parallel()
+
+			var got []string
+
+			runner := newArgvCapturingRunner(t, &got, nil).WithWorkDir("/repo")
+
+			require.NoError(t, runner.Clone(t.Context(), remote, false, 0, ""))
+			assert.Equal(t, []string{"clone", "--", remote, "/repo"}, got)
+		})
+	}
+}
+
+func TestGitRunner_DeniesExtTransportInEnv(t *testing.T) {
+	t.Parallel()
+
+	const deny = "'protocol.ext.allow=never'"
+
+	testCases := []struct {
+		env  map[string]string
+		want map[string]string
+		name string
+		goos string
+	}{
+		{
+			name: "empty env",
+			goos: "linux",
+			env:  map[string]string{},
+			want: map[string]string{"GIT_CONFIG_PARAMETERS": deny},
+		},
+		{
+			name: "inherited config parameters",
+			goos: "linux",
+			env:  map[string]string{"GIT_CONFIG_PARAMETERS": "'protocol.ext.allow'='always'"},
+			want: map[string]string{"GIT_CONFIG_PARAMETERS": "'protocol.ext.allow'='always' " + deny},
+		},
+		{
+			name: "numbered config entries",
+			goos: "linux",
+			env: map[string]string{
+				"GIT_CONFIG_COUNT":   "1",
+				"GIT_CONFIG_KEY_0":   "http.extraHeader",
+				"GIT_CONFIG_VALUE_0": "Authorization: token",
+			},
+			want: map[string]string{
+				"GIT_CONFIG_COUNT":      "1",
+				"GIT_CONFIG_KEY_0":      "http.extraHeader",
+				"GIT_CONFIG_VALUE_0":    "Authorization: token",
+				"GIT_CONFIG_PARAMETERS": deny,
+			},
+		},
+		{
+			name: "allowlist with ext",
+			goos: "linux",
+			env:  map[string]string{"GIT_ALLOW_PROTOCOL": "ext:file:https"},
+			want: map[string]string{"GIT_ALLOW_PROTOCOL": "file:https", "GIT_CONFIG_PARAMETERS": deny},
+		},
+		{
+			name: "allowlist of only ext",
+			goos: "linux",
+			env:  map[string]string{"GIT_ALLOW_PROTOCOL": "ext"},
+			want: map[string]string{"GIT_ALLOW_PROTOCOL": "", "GIT_CONFIG_PARAMETERS": deny},
+		},
+		{
+			name: "empty allowlist",
+			goos: "linux",
+			env:  map[string]string{"GIT_ALLOW_PROTOCOL": ""},
+			want: map[string]string{"GIT_ALLOW_PROTOCOL": "", "GIT_CONFIG_PARAMETERS": deny},
+		},
+		{
+			name: "lowercase allowlist on linux",
+			goos: "linux",
+			env:  map[string]string{"git_allow_protocol": "ext"},
+			want: map[string]string{"git_allow_protocol": "ext", "GIT_CONFIG_PARAMETERS": deny},
+		},
+		{
+			name: "lowercase allowlist on windows",
+			goos: "windows",
+			env:  map[string]string{"git_allow_protocol": "ext:https"},
+			want: map[string]string{"git_allow_protocol": "https", "GIT_CONFIG_PARAMETERS": deny},
+		},
+		{
+			name: "lowercase config parameters on windows",
+			goos: "windows",
+			env:  map[string]string{"git_config_parameters": "'core.autocrlf=false'"},
+			want: map[string]string{"git_config_parameters": "'core.autocrlf=false' " + deny},
+		},
+		{
+			name: "both config parameters names on windows",
+			goos: "windows",
+			env: map[string]string{
+				"GIT_CONFIG_PARAMETERS": "'core.autocrlf=false'",
+				"git_config_parameters": "'protocol.ext.allow=always'",
+			},
+			want: map[string]string{
+				"GIT_CONFIG_PARAMETERS": "'core.autocrlf=false' " + deny,
+				"git_config_parameters": "'protocol.ext.allow=always' " + deny,
+			},
+		},
+		{
+			name: "both config parameters names on linux",
+			goos: "linux",
+			env: map[string]string{
+				"GIT_CONFIG_PARAMETERS": "'core.autocrlf=false'",
+				"git_config_parameters": "'protocol.ext.allow=always'",
+			},
+			want: map[string]string{
+				"GIT_CONFIG_PARAMETERS": "'core.autocrlf=false' " + deny,
+				"git_config_parameters": "'protocol.ext.allow=always'",
+			},
+		},
+		{
+			name: "lowercase config count on windows",
+			goos: "windows",
+			env: map[string]string{
+				"git_config_count":   "1",
+				"GIT_CONFIG_KEY_0":   "http.extraHeader",
+				"GIT_CONFIG_VALUE_0": "Authorization: token",
+			},
+			want: map[string]string{
+				"git_config_count":      "1",
+				"GIT_CONFIG_KEY_0":      "http.extraHeader",
+				"GIT_CONFIG_VALUE_0":    "Authorization: token",
+				"GIT_CONFIG_PARAMETERS": deny,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got []string
+
+			e := vexec.NewMemExec(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+				got = inv.Env
+				return vexec.Result{}
+			})
+
+			before := maps.Clone(tc.env)
+
+			runner, err := git.NewGitRunner(venv.MemVenv().WithGOOS(tc.goos).WithEnv(tc.env).WithExec(e))
+			require.NoError(t, err)
+
+			_, err = runner.LsRemote(t.Context(), "https://example.com/org/repo.git", "main")
+			require.ErrorIs(t, err, git.ErrNoMatchingReference)
+			assert.Equal(t, tc.want, venv.ParseEnviron(got))
+			assert.Equal(t, before, tc.env, "the runner env must not change")
+		})
+	}
+}
+
+func TestGitRunner_DefaultBranchTransportEnv(t *testing.T) {
+	t.Parallel()
+
+	inherited := map[string]string{"GIT_ALLOW_PROTOCOL": "ext:https"}
+	guarded := map[string]string{
+		"GIT_ALLOW_PROTOCOL":    "https",
+		"GIT_CONFIG_PARAMETERS": "'protocol.ext.allow=never'",
+	}
+
+	testCases := []struct {
+		invoke func(context.Context, *git.GitRunner) error
+		want   map[string]string
+		name   string
+	}{
+		{
+			name: "origin default branch",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.GetDefaultBranchRemote(ctx)
+				return err
+			},
+			want: inherited,
+		},
+		{
+			name: "origin head update",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				return runner.SetRemoteHeadAuto(ctx)
+			},
+			want: inherited,
+		},
+		{
+			name: "source default branch",
+			invoke: func(ctx context.Context, runner *git.GitRunner) error {
+				_, err := runner.LsRemoteDefaultBranch(ctx, "https://example.com/org/repo.git")
+				return err
+			},
+			want: guarded,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var got []string
+
+			e := vexec.NewMemExec(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+				got = inv.Env
+				return vexec.Result{Stdout: []byte("ref: refs/heads/trunk\tHEAD\n")}
+			})
+
+			runner, err := git.NewGitRunner(venv.MemVenv().WithEnv(inherited).WithExec(e))
+			require.NoError(t, err)
+
+			require.NoError(t, tc.invoke(t.Context(), runner.WithWorkDir("/repo")))
+			assert.Equal(t, tc.want, venv.ParseEnviron(got))
 		})
 	}
 }

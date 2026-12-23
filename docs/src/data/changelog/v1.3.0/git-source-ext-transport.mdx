@@ -1,0 +1,16 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Git sources refuse the `ext::` transport
+
+Terragrunt passed a Git source to Git as given. If the Git configuration allowed the `ext::` transport, a source that used `ext::`, e.g. in a stack `unit` block, made Git run a local command. A submodule URL with `ext::` in `.gitmodules` did the same.
+
+If Terragrunt must download such a source, it now returns an error and does not start the download:
+
+```text
+git_ls_remote_symref: the git ext transport is not allowed, use an https, ssh or file URL
+```
+
+If Terragrunt must fetch a submodule through an `ext::` URL in `.gitmodules`, it also returns an error. With Git 2.12 or later, the Git commands that Terragrunt runs to download a Git source refuse `ext` also when the Git configuration or `GIT_ALLOW_PROTOCOL` allows it, e.g. after a `url.<base>.insteadOf` rewrite. Other Git sources, e.g. `https://`, `ssh://` and `codecommit::`, work as before. See [Module sources](/reference/hcl/blocks/terraform#module-sources).
