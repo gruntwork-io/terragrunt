@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Limit archive extraction for module sources
+
+Terragrunt extracted an archive source, e.g. a `source` URL that ends in `.zip` or `.tar.gz`, with no limit on its size or its number of files. A small archive could expand until it filled the disk.
+
+Terragrunt now fails the download when an archive expands to more than 512 MiB or contains more than 10000 files and directories. These are the limits that [OCI module archives](/features/units/oci) already have. The limits apply to every archive source that Terragrunt downloads, with or without the CAS.

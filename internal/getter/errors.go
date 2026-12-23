@@ -123,3 +123,27 @@ func (err OCIDuplicateDefaultBlockError) Error() string {
 func (err OCIDuplicateDefaultBlockError) Unwrap() error {
 	return ErrOCIDuplicateDefaultBlock
 }
+
+// ErrArchiveEmpty reports a tar archive with no files or directories.
+var ErrArchiveEmpty = errors.New("archive contains no files or directories")
+
+// ArchiveFilesLimitError reports an archive with more files and directories than [LimitedDecompressors] extracts.
+type ArchiveFilesLimitError struct {
+	Limit int
+}
+
+func (err ArchiveFilesLimitError) Error() string {
+	return fmt.Sprintf(
+		"archive contains more than %d files and directories, the limit for an extracted archive",
+		err.Limit,
+	)
+}
+
+// ArchiveSizeLimitError reports an archive that expands to more bytes than [LimitedDecompressors] extracts.
+type ArchiveSizeLimitError struct {
+	Limit int64
+}
+
+func (err ArchiveSizeLimitError) Error() string {
+	return fmt.Sprintf("archive expands to more than %d bytes, the limit for an extracted archive", err.Limit)
+}

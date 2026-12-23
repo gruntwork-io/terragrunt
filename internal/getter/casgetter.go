@@ -36,6 +36,7 @@ type CASGetter struct {
 	innerClient InnerClientBuilder
 
 	dispatchVenv *venv.Venv
+	innerReq     *getter.Request
 	innerQuery   innerFetchQuery
 	treeKey      string
 	Detectors    []Detector
@@ -202,7 +203,13 @@ func (g *CASGetter) Detect(req *getter.Request) (bool, error) {
 
 	if scheme, src, ok := g.matchGenericScheme(req); ok {
 		req.Forced = scheme
+
+		if req == g.innerReq && src == g.innerQuery.outer {
+			return true, nil
+		}
+
 		req.Src, g.innerQuery = outerFetchURL(src)
+		g.innerReq = req
 
 		return true, nil
 	}
@@ -375,9 +382,10 @@ const (
 	checksumQueryKey = "checksum"
 )
 
-// innerFetchQuery holds the source as written plus the archive and checksum values the inner fetch applies.
+// innerFetchQuery holds the source for fallback getters plus the archive and checksum values the inner fetch applies.
 type innerFetchQuery struct {
 	source   string
+	outer    string
 	archive  string
 	checksum string
 }
@@ -398,13 +406,18 @@ func outerFetchURL(rawURL string) (string, innerFetchQuery) {
 
 	if enabled, perr := strconv.ParseBool(inner.archive); perr == nil && enabled {
 		inner.archive = ""
+
+		q.Del(archiveQueryKey)
+		u.RawQuery = q.Encode()
+		inner.source = u.String()
 	}
 
 	q.Set(archiveQueryKey, "false")
 	q.Del(checksumQueryKey)
 	u.RawQuery = q.Encode()
+	inner.outer = u.String()
 
-	return u.String(), inner
+	return inner.outer, inner
 }
 
 // innerFetchURL puts the recorded archive value and checksum back on the URL the inner client downloads with.
@@ -603,7 +616,10 @@ func (g *CASGetter) defaultInnerClient(bare getter.Getter, scheme string) *gette
 	}
 
 	if v == nil {
-		return &getter.Client{Getters: []getter.Getter{bare}}
+		return &getter.Client{
+			Getters:       []getter.Getter{bare},
+			Decompressors: LimitedDecompressors(l, g.Venv.FS, DefaultArchiveFilesLimit, DefaultArchiveSizeLimit),
+		}
 	}
 
 	c := NewClient(l, v, WithCustomGettersPrepended(bare))

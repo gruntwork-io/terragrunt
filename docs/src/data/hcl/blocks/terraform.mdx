@@ -246,6 +246,7 @@ blocks:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Since from '@components/Since.astro';
 
 The `terraform` block configures how Terragrunt runs OpenTofu/Terraform: where to get the module, which files to copy into the working directory, extra CLI arguments, and commands to run before and after `tofu`/`terraform`.
 
@@ -287,6 +288,12 @@ terraform {
 - For a private registry, set `TG_TF_REGISTRY_TOKEN` to an API token for it.
 
 An `oci://` source pulls a module from an OCI registry, in the form `oci://REGISTRY_HOST/REPOSITORY[//SUBDIR][?tag=TAG|?digest=DIGEST]`, e.g. `oci://ghcr.io/acme/terraform-modules/vpc?tag=1.0.0`. Without a `tag` or `digest`, Terragrunt uses the `latest` tag. See [OCI registries](/features/units/oci).
+
+<Since version="v1.3.0">
+
+Terragrunt extracts an archive source, e.g. a URL that ends in `.zip` or `.tar.gz`, only when the archive expands to at most 512 MiB and contains at most 10000 files and directories. A larger archive fails the download.
+
+</Since>
 
 ### Version constraints
 

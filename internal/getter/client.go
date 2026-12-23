@@ -28,7 +28,8 @@ func NewClient(l log.Logger, v *venv.Venv, opts ...Option) *getter.Client {
 	}
 
 	c := &getter.Client{
-		Getters: buildGetters(b),
+		Getters:       buildGetters(b),
+		Decompressors: LimitedDecompressors(l, v.FS, DefaultArchiveFilesLimit, DefaultArchiveSizeLimit),
 	}
 
 	if b.decompressors != nil {

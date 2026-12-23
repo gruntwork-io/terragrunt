@@ -143,7 +143,7 @@ func TestGetCopiesHiddenFilesByDefault(t *testing.T) {
 }
 
 // TestNewClientWithDecompressorsEmptyMap verifies that passing a non-nil empty
-// map disables archive decompression while a nil map keeps the v2 defaults.
+// map disables archive decompression while a nil map keeps the bounded defaults.
 func TestNewClientWithDecompressorsEmptyMap(t *testing.T) {
 	t.Parallel()
 
@@ -155,5 +155,5 @@ func TestNewClientWithDecompressorsEmptyMap(t *testing.T) {
 
 	def := getter.NewClient(logger.CreateLogger(), venvtest.NewWithOSFS(),
 		getter.WithDecompressors(nil))
-	assert.Nil(t, def.Decompressors, "nil map must leave the v2 default decompressors untouched")
+	assert.Len(t, def.Decompressors, len(testDecompressors()), "nil map must keep the bounded default decompressors")
 }
