@@ -1,23 +1,21 @@
 package shell
 
 import (
-	"bytes"
 	"context"
 	"net/url"
 	"strings"
 
 	semver "github.com/gruntwork-io/terragrunt/internal/semver"
 
+	"github.com/gruntwork-io/terragrunt/internal/git"
+	"github.com/gruntwork-io/terragrunt/internal/redact"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 )
 
 const (
 	gitPrefix = "git::"
 	refsTags  = "refs/tags/"
-
-	tagSplitPart = 2
 )
 
 // GitRepoTags fetches git repository tags from passed url.
@@ -32,41 +30,21 @@ func GitRepoTags(
 	// remove git:: part if present
 	repoPath = strings.TrimPrefix(repoPath, gitPrefix)
 
-	stdout := bytes.Buffer{}
-	stderr := bytes.Buffer{}
-
-	gitV := v.WithWriter(&stdout).WithErrWriter(&stderr)
-
-	gitRunOpts := NewShellOptions(v.Env).WithWorkingDir(workingDir)
-
-	ctx = vexec.WithTrustedCommand(ctx)
-
-	output, err := RunCommandWithOutput(
-		ctx,
-		l,
-		gitV,
-		gitRunOpts,
-		workingDir,
-		true,
-		false,
-		"git",
-		"ls-remote",
-		"--tags",
-		repoPath,
-	)
+	runner, err := git.NewGitRunner(v)
 	if err != nil {
 		return nil, err
 	}
 
-	var tags []string
+	l.Debugf("Listing the tags of %s", redact.NewURL(repoPath))
 
-	tagLines := strings.SplitSeq(output.Stdout.String(), "\n")
+	results, err := runner.WithWorkDir(workingDir).LsRemoteTags(ctx, repoPath)
+	if err != nil {
+		return nil, err
+	}
 
-	for line := range tagLines {
-		fields := strings.Fields(line)
-		if len(fields) >= tagSplitPart {
-			tags = append(tags, fields[1])
-		}
+	tags := make([]string, 0, len(results))
+	for _, result := range results {
+		tags = append(tags, result.Ref)
 	}
 
 	return tags, nil

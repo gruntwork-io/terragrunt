@@ -37,14 +37,21 @@ const (
 	catFileMissingExitCode = 1
 
 	envCeilingDirectories = "GIT_CEILING_DIRECTORIES"
+	envAllowProtocol      = "GIT_ALLOW_PROTOCOL"
+	envConfigParameters   = "GIT_CONFIG_PARAMETERS"
+
+	denyExtParameter = "'protocol.ext.allow=never'"
+	windowsOS        = "windows"
 )
 
 // GitRunner handles git command execution
 type GitRunner struct {
-	exec    vexec.Exec
-	env     map[string]string
-	GitPath string
-	WorkDir string
+	exec     vexec.Exec
+	env      map[string]string
+	goos     string
+	GitPath  string
+	WorkDir  string
+	allowExt bool
 }
 
 // NewGitRunner creates a new GitRunner instance. It resolves the `git` binary
@@ -54,6 +61,7 @@ type GitRunner struct {
 func NewGitRunner(v *venv.Venv) (*GitRunner, error) {
 	v.RequireExec()
 	v.RequireEnv()
+	v.RequireGOOS()
 
 	gitPath, err := v.Exec.LookPath("git")
 	if err != nil {
@@ -68,6 +76,7 @@ func NewGitRunner(v *venv.Venv) (*GitRunner, error) {
 		GitPath: gitPath,
 		exec:    v.Exec,
 		env:     v.Env,
+		goos:    v.Platform.GOOS,
 	}, nil
 }
 
@@ -107,6 +116,10 @@ type LsRemoteResult struct {
 // LsRemote runs git ls-remote for a specific reference.
 // If ref is empty, we check HEAD instead.
 func (g *GitRunner) LsRemote(ctx context.Context, repo, ref string) ([]LsRemoteResult, error) {
+	if err := checkRemote("git_ls_remote", repo); err != nil {
+		return nil, err
+	}
+
 	if ref == "" {
 		ref = "HEAD"
 	}
@@ -315,6 +328,10 @@ func (g *GitRunner) Clone(
 	depth int,
 	branch string,
 ) error {
+	if err := checkRemote("git_clone", repo); err != nil {
+		return err
+	}
+
 	if err := g.RequiresWorkDir(); err != nil {
 		return err
 	}
@@ -1033,7 +1050,7 @@ func (g *GitRunner) GetDefaultBranchRemote(ctx context.Context) (string, error) 
 		return "", err
 	}
 
-	return g.LsRemoteDefaultBranch(ctx, "origin")
+	return g.withInheritedTransports().LsRemoteDefaultBranch(ctx, "origin")
 }
 
 // LsRemoteDefaultBranch asks remote for the branch its HEAD points at, using
@@ -1043,6 +1060,10 @@ func (g *GitRunner) GetDefaultBranchRemote(ctx context.Context) (string, error) 
 // Returns [ErrGitCommand] when git fails, and [ErrNoMatchingReference] when
 // remote does not advertise HEAD as a symbolic ref to a branch.
 func (g *GitRunner) LsRemoteDefaultBranch(ctx context.Context, remote string) (string, error) {
+	if err := checkRemote("git_ls_remote_symref", remote); err != nil {
+		return "", err
+	}
+
 	cmd := g.prepareCommand(ctx, "ls-remote", "--symref", "--", remote, "HEAD")
 
 	var stdout, stderr bytes.Buffer
@@ -1090,7 +1111,7 @@ func (g *GitRunner) SetRemoteHeadAuto(ctx context.Context) error {
 		return err
 	}
 
-	cmd := g.prepareCommand(ctx, "remote", "set-head", "origin", "--auto")
+	cmd := g.withInheritedTransports().prepareCommand(ctx, "remote", "set-head", "origin", "--auto")
 
 	var stderr bytes.Buffer
 
@@ -1236,6 +1257,10 @@ func (g *GitRunner) ConfigSet(ctx context.Context, name, value string) error {
 // RemoteAdd runs `git remote add` in the working directory, naming url as the
 // remote called name.
 func (g *GitRunner) RemoteAdd(ctx context.Context, name, url string) error {
+	if err := checkRemote("git_remote_add", url); err != nil {
+		return err
+	}
+
 	return g.runInWorkDir(ctx, "git_remote_add", "remote", "add", name, "--", url)
 }
 
@@ -1312,6 +1337,10 @@ func (g *GitRunner) Version(ctx context.Context) (*semver.Version, error) {
 
 // fetch runs `git fetch` with args placed ahead of the remote and refspec.
 func (g *GitRunner) fetch(ctx context.Context, repo, ref string, args []string) error {
+	if err := checkRemote("git_fetch", repo); err != nil {
+		return err
+	}
+
 	if err := g.RequiresWorkDir(); err != nil {
 		return err
 	}
@@ -1389,8 +1418,13 @@ func redactRemotes(stderr string, remotes ...string) string {
 func (g *GitRunner) prepareCommand(ctx context.Context, name string, args ...string) vexec.Cmd {
 	ctx = vexec.WithTrustedCommand(ctx)
 
+	env := g.env
+	if !g.allowExt {
+		env = denyExtTransport(g.env, g.goos)
+	}
+
 	cmd := g.exec.Command(ctx, g.GitPath, append([]string{name}, args...)...)
-	cmd.SetEnv(venv.Environ(g.env))
+	cmd.SetEnv(venv.Environ(env))
 	cmd.SetCancel(func() error {
 		sig := signal.SignalFromContext(ctx)
 		if sig == nil {
@@ -1409,4 +1443,55 @@ func (g *GitRunner) prepareCommand(ctx context.Context, name string, args ...str
 	}
 
 	return cmd
+}
+
+// withInheritedTransports returns a runner that leaves the git transport policy to the user's configuration.
+func (g *GitRunner) withInheritedTransports() *GitRunner {
+	newRunner := *g
+	newRunner.allowExt = true
+
+	return &newRunner
+}
+
+// checkRemote returns [ErrExtTransport] when git would reach remote through its ext transport.
+func checkRemote(op, remote string) error {
+	lower := strings.ToLower(remote)
+	if !strings.HasPrefix(lower, "ext::") && !strings.HasPrefix(lower, "ext://") {
+		return nil
+	}
+
+	return &WrappedError{Op: op, Err: ErrExtTransport}
+}
+
+// denyExtTransport returns a copy of env in which git refuses its ext transport.
+func denyExtTransport(env map[string]string, goos string) map[string]string {
+	out := maps.Clone(env)
+	denied := false
+
+	for name, value := range env {
+		switch {
+		case sameEnvName(goos, name, envAllowProtocol):
+			out[name] = strings.Join(slices.DeleteFunc(strings.Split(value, ":"), func(protocol string) bool {
+				return protocol == "ext"
+			}), ":")
+		case sameEnvName(goos, name, envConfigParameters):
+			out[name] = strings.TrimSpace(value + " " + denyExtParameter)
+			denied = true
+		}
+	}
+
+	if !denied {
+		out[envConfigParameters] = denyExtParameter
+	}
+
+	return out
+}
+
+// sameEnvName reports whether name is want, ignoring case on Windows.
+func sameEnvName(goos, name, want string) bool {
+	if goos == windowsOS {
+		return strings.EqualFold(name, want)
+	}
+
+	return name == want
 }

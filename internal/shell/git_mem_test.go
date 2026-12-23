@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/shell"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -13,8 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGitRepoTagsParsesLsRemote pins the parse of `git ls-remote --tags`
-// output: each non-empty line yields a tag in the second column.
+// Each non-empty line of the `git ls-remote` output yields the tag in its second column.
 func TestGitRepoTagsParsesLsRemote(t *testing.T) {
 	t.Parallel()
 
@@ -22,7 +22,7 @@ func TestGitRepoTagsParsesLsRemote(t *testing.T) {
 		assert.Equal(t, "git", inv.Name)
 		assert.Equal(
 			t,
-			[]string{"ls-remote", "--tags", "https://github.com/example/repo.git"},
+			[]string{"ls-remote", "--", "https://github.com/example/repo.git", "refs/tags/*"},
 			inv.Args,
 		)
 
@@ -41,6 +41,52 @@ func TestGitRepoTagsParsesLsRemote(t *testing.T) {
 	tags, err := shell.GitRepoTags(t.Context(), logger.CreateLogger(), v, "/work", u)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"refs/tags/v1.0.0", "refs/tags/v1.1.0", "refs/tags/v2.0.0"}, tags)
+}
+
+func TestGitRepoTagsRefusesExtTransport(t *testing.T) {
+	t.Parallel()
+
+	for _, source := range []string{"git::ext::helper", "ext::helper", "git::ext::helper:repo"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+
+			exec := vexec.NewMemExec(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+				assert.Fail(t, "git must not run for an ext remote", "args: %v", inv.Args)
+
+				return vexec.Result{}
+			})
+
+			u, err := url.Parse(source)
+			require.NoError(t, err)
+
+			_, err = shell.GitRepoTags(t.Context(), logger.CreateLogger(), venv.MemVenv().WithExec(exec), "/work", u)
+			require.ErrorIs(t, err, git.ErrExtTransport)
+		})
+	}
+}
+
+func TestGitRepoTagsDeniesExtTransportInEnv(t *testing.T) {
+	t.Parallel()
+
+	var env []string
+
+	exec := vexec.NewMemExec(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+		env = inv.Env
+
+		return vexec.Result{Stdout: []byte("abc123\trefs/tags/v1.0.0\n")}
+	})
+
+	u, err := url.Parse("git::https://github.com/example/repo.git")
+	require.NoError(t, err)
+
+	v := venv.MemVenv().WithExec(exec).WithEnv(map[string]string{"GIT_ALLOW_PROTOCOL": "ext:https"})
+
+	_, err = shell.GitRepoTags(t.Context(), logger.CreateLogger(), v, "/work", u)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"GIT_ALLOW_PROTOCOL":    "https",
+		"GIT_CONFIG_PARAMETERS": "'protocol.ext.allow=never'",
+	}, venv.ParseEnviron(env))
 }
 
 // TestGitLastReleaseTagSelectsHighestSemver pins the contract that

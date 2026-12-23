@@ -266,6 +266,41 @@ func TestGitGetterRefusesDashRef(t *testing.T) {
 	assert.Empty(t, log.argv())
 }
 
+func TestGitGetterRefusesExtTransport(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		src      string
+		existing bool
+	}{
+		{name: "clone", src: "git::ext::helper"},
+		{name: "clone with ref", src: "git::ext::helper?ref=v1"},
+		{name: "refresh", src: "git::ext::helper", existing: true},
+		{name: "refresh with ref", src: "git::ext::helper?ref=v1", existing: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := &commandLog{}
+			v := gitVenv(log)
+			dst := venvtest.Root("/work/module")
+
+			if tc.existing {
+				require.NoError(t, v.FS.MkdirAll(dst, 0o755))
+			}
+
+			err := download(t, getter.NewGitGetter(v), tc.src, dst, getter.ModeDir)
+			require.ErrorIs(t, err, git.ErrExtTransport)
+			assert.False(t, slices.ContainsFunc(log.argv(), func(line string) bool {
+				return strings.Contains(line, "ext::")
+			}), "no git command may receive the ext remote, got %v", log.argv())
+		})
+	}
+}
+
 func TestGitGetterRefusesPortOutOfRange(t *testing.T) {
 	t.Parallel()
 
