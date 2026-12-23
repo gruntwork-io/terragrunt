@@ -81,6 +81,9 @@ func (handler *ProxyProviderHandler) GetPlatform(
 		return err
 	}
 
+	// Drop the cache server token from the inbound request.
+	r.Header.Del("Authorization")
+
 	return handler.ReverseProxy.
 		WithModifyResponse(func(resp *http.Response) error {
 			return modifyDownloadURLsInJSONBody(resp, platformURL, downloaderController)

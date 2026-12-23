@@ -1,0 +1,8 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### The Provider Cache Server no longer sends its token to provider registries
+
+The [Provider Cache Server](/features/caching/provider-cache-server) sent its own token to a provider registry when you had no credentials for that registry. It now sends only the credentials that you configure for the registry host.

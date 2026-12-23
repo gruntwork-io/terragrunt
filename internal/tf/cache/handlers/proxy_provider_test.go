@@ -12,6 +12,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/tf/cache/handlers"
 	"github.com/gruntwork-io/terragrunt/internal/tf/cache/models"
 	"github.com/gruntwork-io/terragrunt/internal/tf/cache/router"
+	"github.com/gruntwork-io/terragrunt/internal/tf/cliconfig"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/stretchr/testify/assert"
@@ -231,6 +232,69 @@ func TestProxyProviderHandlerGetPlatformUnusableLinks(t *testing.T) {
 				http.StatusServiceUnavailable,
 				rec.Code,
 				"a response that cannot be rewritten should not reach the client",
+			)
+		})
+	}
+}
+
+func TestProxyProviderHandlerGetPlatformSendsOnlyRegistryCredentials(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		env               map[string]string
+		name              string
+		wantAuthorization string
+	}{
+		{
+			name:              "credentials for the registry host",
+			env:               map[string]string{"TF_TOKEN_registry_example_com": "registry-token"},
+			wantAuthorization: "Bearer registry-token",
+		},
+		{
+			name: "no credentials for the registry host",
+			env:  map[string]string{"TF_TOKEN_other_example_com": "other-token"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var platformAuthorizations []string
+
+			routes := registryRoutes(map[string]string{
+				"/.well-known/terraform.json": discoveryDocument,
+				platformPath:                  `{"download_url": "https://registry.example.com/example.zip"}`,
+			})
+
+			c := vhttp.NewMemClient(func(ctx context.Context, req *http.Request) (*http.Response, error) {
+				if req.URL.Path == platformPath {
+					platformAuthorizations = append(platformAuthorizations, req.Header.Get("Authorization"))
+				}
+
+				return routes(ctx, req)
+			})
+
+			handler := handlers.NewProxyProviderHandler(
+				logger.CreateLogger(),
+				c,
+				(&cliconfig.Config{}).CredentialsSource(tc.env),
+			)
+
+			req := newProxyRequest(t)
+			req.Header.Set("Authorization", "Bearer x-api-key:cache-server-token")
+
+			rec := httptest.NewRecorder()
+
+			require.NoError(t, handler.GetPlatform(router.NewResponseWriter(rec), req, mirroredProvider(), fakeDownloader{}))
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			require.Len(t, platformAuthorizations, 1, "the platform request should reach the registry once")
+			assert.Equal(
+				t,
+				tc.wantAuthorization,
+				platformAuthorizations[0],
+				"the registry should get only the user credentials for its host",
 			)
 		})
 	}
