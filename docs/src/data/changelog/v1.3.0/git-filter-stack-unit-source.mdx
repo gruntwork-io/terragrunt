@@ -1,0 +1,19 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Git filters select the units a stack generates from a changed source
+
+Git filters missed generated units when only the local `source` of an enabled `unit` or `stack` block changed. For example, `live/terragrunt.stack.hcl` defines this unit.
+
+```hcl
+unit "app" {
+  source = "../catalog/units/app"
+  path   = "app"
+}
+```
+
+A change to `catalog/units/app/terragrunt.hcl` made `terragrunt find --working-dir live --filter '[main...HEAD]'` list only `catalog/units/app`. With `--filter '!./catalog/**'`, it listed nothing.
+
+Terragrunt tracks local source files for each enabled `unit` and `stack` block, including those in nested stacks. Both commands now list `live` and `live/.terragrunt-stack/app`. See [Git expressions](/features/filter/git) and [files read by stacks](/features/filter/attributes#files-read-by-stacks).

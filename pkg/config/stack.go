@@ -16,6 +16,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cas"
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
+	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	inthclparse "github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
@@ -1569,13 +1570,7 @@ func copyFiles(
 		return nil
 	}
 
-	localSrc := cp.src
-
-	if !filepath.IsAbs(cp.src) {
-		localSrc = filepath.Join(cp.sourceDir, cp.src)
-	}
-
-	localSrc = filepath.Clean(localSrc)
+	localSrc := localComponentSource(cp.sourceDir, cp.src)
 
 	if err := util.CopyFolderContentsWithFilter(
 		l,
@@ -1619,6 +1614,40 @@ func isLocal(fsys vfs.FS, workingDir, src string) bool {
 	}
 
 	return strings.HasPrefix(src, "file://")
+}
+
+// MarkStackSourcesAsRead marks the files in the local sources of the blocks of stackCfg and its nested stacks as read.
+func MarkStackSourcesAsRead(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	s *Store,
+	pctx *ParsingContext,
+	stackFilePath string,
+	stackCfg *StackConfig,
+	maxDepth int,
+) error {
+	if !pctx.FilesRead.Tracking() {
+		return nil
+	}
+
+	layer := vfs.NewMemMapFS()
+	view := v.WithFS(vfs.NewOverlayFS(v.FS, layer))
+
+	return markStackSourcesAsRead(
+		ctx,
+		l,
+		view,
+		layer,
+		s,
+		pctx,
+		stackFilePath,
+		stackCfg,
+		map[string][]stackSourceFile{},
+		map[string]*stackSourceVisits{},
+		maxDepth,
+		0,
+	)
 }
 
 // ReadOutputs retrieves the OpenTofu/Terraform output JSON for this unit, converts it into a map of cty.Values,
@@ -2810,4 +2839,289 @@ func casFailureIsFinal(err error) bool {
 		errors.Is(err, cas.ErrRewriteIncomplete) ||
 		errors.Is(err, getter.ErrSubdirNotResolved) ||
 		errors.As(err, &packageErr)
+}
+
+// localComponentSource returns the directory of a local unit or stack source, resolved against sourceDir.
+func localComponentSource(sourceDir, src string) string {
+	if filepath.IsAbs(src) {
+		return filepath.Clean(src)
+	}
+
+	return filepath.Clean(filepath.Join(sourceDir, src))
+}
+
+type stackSourceFile struct {
+	path     string
+	contents []byte
+}
+
+// Recursive siblings share the limit for each active source.
+const maxStackSourceVisits = 128
+
+type stackSourceVisits struct {
+	values []*cty.Value
+	count  int
+}
+
+// markStackSourcesAsRead checks for cycles on the current stack path only.
+func markStackSourcesAsRead(
+	ctx context.Context,
+	l log.Logger,
+	view *venv.Venv,
+	layer vfs.FS,
+	s *Store,
+	pctx *ParsingContext,
+	stackFilePath string,
+	stackCfg *StackConfig,
+	walked map[string][]stackSourceFile,
+	ancestors map[string]*stackSourceVisits,
+	maxDepth int,
+	depth int,
+) error {
+	if depth > maxDepth {
+		return inthclparse.StackRecursionDepthExceededError{
+			MaxDepth: maxDepth,
+			StackDir: filepath.Dir(stackFilePath),
+		}
+	}
+
+	var errs []error
+
+	for _, unit := range stackCfg.Units {
+		if !unit.IsEnabled() {
+			continue
+		}
+
+		if _, err := markSourceAsRead(ctx, view, pctx, stackFilePath, unit.Source, walked); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	for _, stack := range stackCfg.Stacks {
+		if !stack.IsEnabled() {
+			continue
+		}
+
+		dir, err := markSourceAsRead(ctx, view, pctx, stackFilePath, stack.Source, walked)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		if dir == "" || !vfs.Exists(view.FS, filepath.Join(dir, DefaultStackFile)) {
+			continue
+		}
+
+		resolved := vfs.ResolveForCompare(view.FS, dir)
+
+		visits := ancestors[resolved]
+		if visits == nil {
+			visits = &stackSourceVisits{}
+		}
+
+		if visits.count > 0 && (depth >= maxDepth || visits.count >= min(maxDepth, maxStackSourceVisits)) {
+			continue
+		}
+
+		if slices.ContainsFunc(visits.values, func(previous *cty.Value) bool {
+			return previous == stack.Values || previous != nil && stack.Values != nil && previous.RawEquals(*stack.Values)
+		}) {
+			continue
+		}
+
+		visits.count++
+
+		generatedDir := stack.GeneratedPath(filepath.Dir(stackFilePath))
+
+		nestedCfg, err := readGeneratedStack(ctx, l, view, layer, s, pctx, dir, walked[dir], generatedDir, stack.Values)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("reading the sources of %s: %w", filepath.Join(dir, DefaultStackFile), err))
+
+			continue
+		}
+
+		nestedFile := filepath.Join(generatedDir, DefaultStackFile)
+
+		ancestors[resolved] = visits
+		visits.values = append(visits.values, stack.Values)
+		err = markStackSourcesAsRead(
+			ctx,
+			l,
+			view,
+			layer,
+			s,
+			pctx,
+			nestedFile,
+			nestedCfg,
+			walked,
+			ancestors,
+			maxDepth,
+			depth+1,
+		)
+
+		visits.values = visits.values[:len(visits.values)-1]
+		if len(visits.values) == 0 {
+			delete(ancestors, resolved)
+		}
+
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// The overlay uses the same files that the parent stack reads.
+func readGeneratedStack(
+	ctx context.Context,
+	l log.Logger,
+	view *venv.Venv,
+	layer vfs.FS,
+	s *Store,
+	pctx *ParsingContext,
+	sourceDir string,
+	files []stackSourceFile,
+	generatedDir string,
+	values *cty.Value,
+) (*StackConfig, error) {
+	if util.HasPathPrefix(generatedDir, sourceDir) || vfs.Within(view.FS, sourceDir, generatedDir) {
+		return nil, util.CopyDestinationInsideSourceError{
+			Source:      sourceDir,
+			Destination: generatedDir,
+			RelDest:     strings.TrimPrefix(generatedDir, sourceDir+string(filepath.Separator)),
+		}
+	}
+
+	for i := range files {
+		file := &files[i]
+		if file.contents == nil {
+			contents, err := vfs.ReadFile(view.FS, file.path)
+			if err != nil {
+				return nil, err
+			}
+
+			file.contents = contents
+		}
+
+		dest := filepath.Join(generatedDir, strings.TrimPrefix(file.path, sourceDir))
+		if err := vfs.WriteFile(layer, dest, file.contents, configContentPerm); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := writeValues(l, layer, values, generatedDir); err != nil {
+		return nil, err
+	}
+
+	parsePctx := pctx.Clone()
+	parsePctx.FilesRead = nil
+
+	return ReadStackConfigFile(ctx, l, view, s, parsePctx, filepath.Join(generatedDir, DefaultStackFile))
+}
+
+// stackSourceFS records each link that the path resolver follows.
+type stackSourceFS struct {
+	vfs.FS
+	reads *FilesRead
+}
+
+func (f stackSourceFS) LstatIfPossible(name string) (os.FileInfo, bool, error) {
+	info, err := vfs.Lstat(f.FS, name)
+
+	return info, err == nil, err
+}
+
+func (f stackSourceFS) ReadlinkIfPossible(name string) (string, error) {
+	f.reads.Add(name)
+
+	return vfs.Readlink(f.FS, name)
+}
+
+// markSourceAsRead marks the files of a block source as read once and returns its dir, or "" if it is not local.
+func markSourceAsRead(
+	ctx context.Context,
+	v *venv.Venv,
+	pctx *ParsingContext,
+	stackFilePath string,
+	source string,
+	walked map[string][]stackSourceFile,
+) (string, error) {
+	source, err := adjustSourceWithMap(pctx.SourceMap, source, stackFilePath)
+	if err != nil {
+		return "", err
+	}
+
+	dir := localComponentSource(filepath.Dir(stackFilePath), source)
+	if !vfs.Exists(v.FS, dir) {
+		return "", nil
+	}
+
+	if _, ok := walked[dir]; ok {
+		return dir, nil
+	}
+
+	checkLink := func(path string) error {
+		root, err := git.GoRepoRoot(ctx, v, pctx.WorkingDir)
+		if errors.Is(err, git.ErrNoRepoRoot) {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if !util.HasPathPrefix(dir, root) {
+			return nil
+		}
+
+		return vfs.ValidateResolvedSymlinkTarget(v.FS, root, path)
+	}
+
+	tracked := stackSourceFS{FS: v.FS, reads: pctx.FilesRead}
+
+	resolvePaths := vfs.ResolveForCompare(tracked, dir) != dir
+	if resolvePaths {
+		if err := checkLink(dir); err != nil {
+			return "", err
+		}
+	}
+
+	var files []stackSourceFile
+
+	visit := sourceFileVisitor(func(path string, entry fs.DirEntry) error {
+		pctx.FilesRead.Add(path)
+
+		mode := entry.Type()
+		if mode&fs.ModeSymlink != 0 {
+			if info, err := v.FS.Stat(path); err == nil {
+				if err := checkLink(path); err != nil {
+					return err
+				}
+
+				resolvePaths = true
+				mode = info.Mode()
+			}
+		}
+
+		if !mode.IsRegular() {
+			return nil
+		}
+
+		files = append(files, stackSourceFile{path: path})
+
+		if resolvePaths {
+			pctx.FilesRead.Add(vfs.ResolveForCompare(tracked, path))
+		}
+
+		return nil
+	})
+	if err := vfs.WalkDirWithSymlinks(v.FS, dir, visit); err != nil {
+		return "", fmt.Errorf("marking files of %s as read: %w", dir, err)
+	}
+
+	walked[dir] = files
+
+	return dir, nil
 }

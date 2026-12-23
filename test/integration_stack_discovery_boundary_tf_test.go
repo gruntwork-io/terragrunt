@@ -47,6 +47,10 @@ func TestTFStackRunDiscoveryBoundary(t *testing.T) {
 			name:    "changed catalog unit outside the boundary",
 			changed: boundaryStackCatalogUnit,
 			args:    boundaryStackBoundedFilter,
+			expected: []string{
+				boundaryStackGeneratedDir + "/.terragrunt-stack/account",
+				boundaryStackRolesUnitDir,
+			},
 		},
 		{
 			name:    "removed catalog unit outside the boundary",

@@ -22,6 +22,7 @@ const (
 	testFixtureMinimizeParsingDestroy = "fixtures/filter/minimize-parsing-destroy"
 	testFixtureExcludeByDefault       = "fixtures/exclude-by-default"
 	testFixtureFilterMarkAsRead       = "fixtures/filter/mark-as-read"
+	testFixtureGitStackSource         = "fixtures/filter/git-stack-component-source"
 )
 
 // createTestUnit creates a unit directory with terragrunt.hcl and main.tf files.
@@ -1302,6 +1303,60 @@ func TestFilterFlagWithGitFilterMarkGlobAsRead(t *testing.T) {
 	results := strings.Fields(stdout)
 	assert.ElementsMatch(t, []string{"unit-reads-added", "unit-reads-removed"}, results,
 		"units reading added or removed glob files should be selected; untouched unit should not")
+}
+
+func TestFilterFlagWithFindGitFilterStackUnitSource(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name    string
+		filters string
+		want    []string
+	}{
+		{
+			name:    "git filter alone",
+			filters: "--filter '[main...HEAD]'",
+			want:    []string{"catalog/units/app", "live", "live/.terragrunt-stack/app"},
+		},
+		{
+			name:    "git filter without the catalog",
+			filters: "--filter '[main...HEAD]' --filter '!./catalog/**'",
+			want:    []string{"live", "live/.terragrunt-stack/app"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tmpDir := helpers.TmpDirWOSymlinks(t)
+			helpers.CopyDir(t, testFixtureGitStackSource, tmpDir)
+
+			runner := helpers.InitTestGitRunner(t, tmpDir)
+			require.NoError(t, runner.Add(t.Context(), "."))
+			require.NoError(t, runner.Commit(t.Context(), "Initial commit"))
+
+			if b, err := runner.Config(t.Context(), "init.defaultBranch"); err != nil || b != "main" {
+				require.NoError(t, runner.Checkout(t.Context(), "main", true))
+			}
+
+			require.NoError(t, runner.Checkout(t.Context(), "change", true))
+
+			unitConfig := filepath.Join(tmpDir, "catalog", "units", "app", "terragrunt.hcl")
+			contents, err := os.ReadFile(unitConfig)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(unitConfig, []byte(strings.ReplaceAll(string(contents), `"app"`, `"app-x"`)), 0644))
+
+			require.NoError(t, runner.Add(t.Context(), "."))
+			require.NoError(t, runner.Commit(t.Context(), "Change the catalog unit"))
+
+			cmd := "terragrunt find --no-color --working-dir " + filepath.Join(tmpDir, "live") + " " + tc.filters
+			stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(t, cmd)
+			require.NoError(t, err, "stderr: %s", stderr)
+
+			require.ElementsMatch(t, tc.want, helpers.ToSlashAll(strings.Fields(stdout)))
+		})
+	}
 }
 
 func TestFilterFlagWithRunAllGitFilterDeletedDependency(t *testing.T) {

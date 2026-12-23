@@ -1364,6 +1364,72 @@ func TestNewWorktreesStackFileMaterializesBothReferences(t *testing.T) {
 	}
 }
 
+func TestNewWorktreesStackReads(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		diff      string
+		tree      string
+		fromReads []string
+		toReads   []string
+		bothRefs  bool
+	}{
+		{
+			name:     "changed unit in a tree with a stack file",
+			diff:     "M\tcatalog/units/app/terragrunt.hcl\n",
+			tree:     "catalog/units/app/terragrunt.hcl\x00live/terragrunt.stack.hcl\x00",
+			toReads:  []string{"catalog/units/app/terragrunt.hcl"},
+			bothRefs: true,
+		},
+		{
+			name:      "added, changed and removed files in a tree with a stack file",
+			diff:      "A\tcatalog/units/app/extra.hcl\nM\tcatalog/units/app/terragrunt.hcl\nD\tcatalog/units/app/old.hcl\n",
+			tree:      "catalog/units/app/extra.hcl\x00catalog/units/app/terragrunt.hcl\x00live/terragrunt.stack.hcl\x00",
+			fromReads: []string{"catalog/units/app/old.hcl"},
+			toReads:   []string{"catalog/units/app/extra.hcl", "catalog/units/app/terragrunt.hcl"},
+			bothRefs:  true,
+		},
+		{
+			name: "changed unit in a tree without a stack file",
+			diff: "M\tunit/terragrunt.hcl\n",
+			tree: "unit/terragrunt.hcl\x00",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := venvtest.Root("/repo")
+			fsys := venvtest.NewFS(t, root, map[string]string{".git": "gitdir: /elsewhere\n"})
+			v := venv.MemVenv().WithFS(fsys).WithHandler(func(ctx context.Context, inv vexec.Invocation) vexec.Result {
+				if slices.Contains(inv.Args, "ls-tree") {
+					return vexec.Result{Stdout: []byte(tc.tree)}
+				}
+
+				return memRepoHandler(tc.diff, noopGit)(ctx, inv)
+			})
+
+			w, err := worktrees.NewWorktrees(t.Context(), logger.CreateLogger(), v, worktrees.WorktreeOpts{
+				WorkingDir:     root,
+				GitExpressions: gitExpressions(t),
+			})
+			require.NoError(t, err)
+			require.Len(t, w.WorktreePairs, 1)
+
+			for _, pair := range w.WorktreePairs {
+				require.NotEmpty(t, pair.ToWorktree.Path)
+				require.Equal(t, tc.bothRefs, pair.FromWorktree.Path != "")
+
+				fromReads, toReads := pair.StackReads()
+				require.ElementsMatch(t, tc.fromReads, fromReads)
+				require.ElementsMatch(t, tc.toReads, toReads)
+			}
+		})
+	}
+}
+
 // TestExpandRejectsPathsThatDoNotCompile pins that every place a diff path becomes a filter reports a bad path.
 func TestExpandRejectsPathsThatDoNotCompile(t *testing.T) {
 	t.Parallel()
