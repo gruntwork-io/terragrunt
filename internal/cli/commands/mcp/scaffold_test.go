@@ -330,6 +330,27 @@ func TestScaffoldRefusesTemplatesThatReachPastTheOutputFolder(t *testing.T) {
 				"terragrunt.hcl":  "\n",
 			},
 		},
+		{
+			name: "URL-encoded path separators in a file name",
+			files: map[string]string{
+				"boilerplate.yml":   "\n",
+				"..%2F..%2Foutside": "\n",
+			},
+		},
+		{
+			name: "URL-encoded parent directory names",
+			files: map[string]string{
+				"boilerplate.yml":       "\n",
+				"%2E%2E/%2E%2E/outside": "\n",
+			},
+		},
+		{
+			name: "URL-encoded path separator as a directory name",
+			files: map[string]string{
+				"boilerplate.yml": "\n",
+				"%2F/main.hcl":    "\n",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -348,8 +369,85 @@ func TestScaffoldRefusesTemplatesThatReachPastTheOutputFolder(t *testing.T) {
 			}, tgmcp.ErrScaffoldUnsafeTemplate)
 
 			assert.NoDirExists(t, filepath.Join(dir, "live"))
+			assert.NoFileExists(t, filepath.Join(dir, "outside"))
 		})
 	}
+}
+
+func TestScaffoldRefusesATemplateDirectoryThatURLDecodingRenames(t *testing.T) {
+	t.Parallel()
+
+	dir := newModuleTree(t)
+	template := writeTree(t, map[string]string{
+		"sub+dir/boilerplate.yml": "\n",
+		"sub+dir/nested/main.hcl": "\n",
+	})
+
+	session := newScaffoldSession(t, dir)
+
+	callToolRefused(t, session, "scaffold", map[string]any{
+		"source":        "modules/vpc",
+		"template":      filepath.ToSlash(template) + "//sub+dir",
+		"output_folder": "live/vpc",
+	}, tgmcp.ErrScaffoldUnsafeTemplate)
+
+	assert.NoDirExists(t, filepath.Join(dir, "live"))
+}
+
+func TestScaffoldRefusesATemporaryDirectoryThatURLDecodingRenames(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		tempDir string
+	}{
+		{name: "plus sign", tempDir: "tmp+dir"},
+		{name: "invalid URL escape", tempDir: "tmp%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := writeTree(t, map[string]string{
+				"modules/vpc/variables.tf":                 moduleVariables,
+				"modules/vpc/.boilerplate/boilerplate.yml": "\n",
+				"modules/vpc/.boilerplate/nested/main.hcl": "\n",
+			})
+
+			tempDir := filepath.Join(t.TempDir(), tc.tempDir)
+			require.NoError(t, vfs.NewOSFS().MkdirAll(tempDir, 0o755))
+
+			v := venvtest.NewWithOSFS().WithTempDir(func() string { return tempDir })
+			session := newTestSessionWith(t, dir, v, allowFSRW, nil)
+
+			callToolRefused(t, session, "scaffold", map[string]any{
+				"source":        "modules/vpc",
+				"output_folder": "live/vpc",
+			}, tgmcp.ErrScaffoldUnsafeTemplate)
+
+			assert.NoDirExists(t, filepath.Join(dir, "live"))
+		})
+	}
+}
+
+func TestScaffoldWritesURLEncodedTemplateNamesDecoded(t *testing.T) {
+	t.Parallel()
+
+	dir := writeTree(t, map[string]string{
+		"modules/vpc/variables.tf":                 moduleVariables,
+		"modules/vpc/.boilerplate/boilerplate.yml": "\n",
+		"modules/vpc/.boilerplate/main%20file.hcl": "\n",
+	})
+
+	session := newScaffoldSession(t, dir)
+
+	var out scaffoldOutput
+
+	callTool(t, session, "scaffold", map[string]any{
+		"source":        "modules/vpc",
+		"output_folder": "live/vpc",
+	}, &out)
+
+	assert.Equal(t, []string{"main file.hcl"}, out.Files)
 }
 
 // TestScaffoldDoesNotRunTemplateShellHelpers pins that a template's shell

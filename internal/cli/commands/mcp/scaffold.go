@@ -63,8 +63,9 @@ func registerScaffold(srv *mcp.Server, l log.Logger, d *serverDeps, rootVenv *ve
 			"references. Pass what to fill in as values; anything left out is written as a TODO placeholder " +
 			"and listed in todo. output_folder, which defaults to working_dir, must be empty or not exist, and " +
 			"the call writes nothing anywhere else. A failed call removes what it wrote. Template shell helpers " +
-			"and hooks never run. A template with dependencies or templated file names is refused. A remote " +
-			"source needs --allow=http, or --allow=exec for git. Calls queue behind other runs.",
+			"and hooks never run. A template with dependencies, templated file names, or file names that " +
+			"URL-decode to a path is refused. A remote source needs --allow=http, or --allow=exec for git. " +
+			"Calls queue behind other runs.",
 		Annotations: &mcp.ToolAnnotations{
 			DestructiveHint: new(false),
 			OpenWorldHint:   new(d.reachesNetwork()),
@@ -438,10 +439,26 @@ func scaffoldCheckLinks(fsys vfs.FS, root string) error {
 	})
 }
 
-// scaffoldCheckTemplateNames refuses a template whose file or directory
-// names hold template syntax. Boilerplate renders each name, URL-decoded
-// first, into the path it writes.
+// scaffoldCheckTemplateNames refuses a template whose names URL-decode or render to a path outside output_folder.
 func scaffoldCheckTemplateNames(fsys vfs.FS, templateDir string) error {
+	decodedDir, err := url.QueryUnescape(templateDir)
+	if err != nil {
+		return fmt.Errorf(
+			"%w: the template directory %s holds an invalid URL escape, which boilerplate cannot decode",
+			ErrScaffoldUnsafeTemplate,
+			tui.SanitizeLabel(templateDir),
+		)
+	}
+
+	if decodedDir != templateDir || strings.Contains(templateDir, "{{") {
+		return fmt.Errorf(
+			"%w: the template directory %s changes when URL-decoded or holds template syntax, "+
+				"which can move its files outside output_folder",
+			ErrScaffoldUnsafeTemplate,
+			tui.SanitizeLabel(templateDir),
+		)
+	}
+
 	return scaffoldWalk(fsys, templateDir, func(path string, d fs.DirEntry) error {
 		name := d.Name()
 
@@ -455,6 +472,16 @@ func scaffoldCheckTemplateNames(fsys vfs.FS, templateDir string) error {
 				"%w: the template path %s contains template syntax, which could render to a path outside output_folder",
 				ErrScaffoldUnsafeTemplate,
 				tui.SanitizeLabel(renderRelPath(templateDir, path)),
+			)
+		}
+
+		if decoded == "." || decoded == ".." ||
+			strings.ContainsRune(decoded, '/') || strings.ContainsRune(decoded, filepath.Separator) {
+			return fmt.Errorf(
+				"%w: the template path %s URL-decodes to %s, which is not a single file or directory name",
+				ErrScaffoldUnsafeTemplate,
+				tui.SanitizeLabel(renderRelPath(templateDir, path)),
+				tui.SanitizeLabel(decoded),
 			)
 		}
 

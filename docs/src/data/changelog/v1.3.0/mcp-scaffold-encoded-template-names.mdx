@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### The `mcp` `scaffold` tool refuses template names that URL-decode to a path
+
+The `scaffold` tool of [`terragrunt mcp`](/reference/cli/commands/mcp#tools) refused a template file or directory name with template syntax. It did not refuse a name that URL-decodes to a path. Boilerplate URL-decodes each name before it computes where to write, so such a name wrote a file outside `output_folder`.
+
+The tool now refuses a template that has a file or directory name that decodes to `.`, `..`, or a path with a separator. It also refuses a template directory whose path changes when URL-decoded, such as `//sub+dir` or a temporary directory path with a `+`. A name that decodes to one plain name, such as `main%20file.hcl`, renders as before.

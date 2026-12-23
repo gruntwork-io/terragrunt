@@ -163,8 +163,10 @@ not exist yet. A local `source` or `template` is read from wherever it is, outsi
 
 A template's shell helpers and hooks never run, even under `--allow=exec`. The tool refuses a template that declares
 dependencies, which boilerplate would download past the server's capabilities, or that uses template syntax in a file or
-directory name, which can render to a path outside `output_folder`. It also refuses a source holding a symlink that
-leads out of it.
+directory name, which can render to a path outside `output_folder`. Boilerplate also URL-decodes each name, so the tool
+refuses a name that decodes to `.`, `..`, or a path with a separator. It also refuses a template directory whose path
+changes when URL-decoded, such as `//sub+dir` or a temporary directory path with a `+`. It also refuses a source holding
+a symlink that leads out of it.
 
 Under [`--allow=docs`](#docs), the server also relays the [Terragrunt docs tools](#terragrunt-docs).
 
