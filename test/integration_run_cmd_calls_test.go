@@ -12,6 +12,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/tf"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
@@ -204,6 +205,129 @@ func TestRunCmdCallsWithRacing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runCmdConditionalFixture calls run_cmd in both branches of conditionals; no unselected place may run.
+var runCmdConditionalFixture = map[string]string{
+	"root.hcl": `
+locals {
+  enabled = true
+  root    = local.enabled ? run_cmd("--terragrunt-quiet", "mark", "root-local") : run_cmd("--terragrunt-quiet", "mark", "root-local-unselected")
+}
+
+inputs = {
+  root = !local.enabled ? run_cmd("--terragrunt-quiet", "mark", "root-input-unselected") : run_cmd("--terragrunt-quiet", "mark", "root-input")
+}
+
+generate "marker" {
+  path      = "marker.tf"
+  if_exists = "overwrite"
+  contents  = "# ${local.enabled ? run_cmd("--terragrunt-quiet", "mark", "root-generate") : run_cmd("--terragrunt-quiet", "mark", "root-generate-unselected")}"
+}
+`,
+	filepath.Join("app", "terragrunt.hcl"): `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+locals {
+  ip = get_env("PUBLIC_IP", "") != "" ? get_env("PUBLIC_IP") : run_cmd("--terragrunt-quiet", "mark", "app-local")
+  id = local.ip == "app-local" ? run_cmd("--terragrunt-quiet", "mark", "app-id") : run_cmd("--terragrunt-quiet", "mark", "app-id-unselected")
+}
+
+inputs = {
+  id = local.id
+}
+`,
+	filepath.Join("app", "main.tf"): "",
+}
+
+func TestRunCmdConditionalRunsOnlySelectedBranch(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+	stub := &runCmdStub{root: root, marks: map[string]int{}}
+
+	v := venv.MemVenv().
+		WithFS(venvtest.NewFS(t, root, runCmdConditionalFixture)).
+		WithExec(vexec.NewMemExec(stub.handler(), vexec.WithLookPath(reportStubLookPath)))
+
+	_, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
+		t,
+		v,
+		"terragrunt run plan --non-interactive --working-dir "+filepath.Join(root, "app"),
+	)
+	require.NoError(t, err)
+
+	assert.Empty(t, stub.unexpectedCommands())
+	assert.ElementsMatch(
+		t,
+		[]string{"app-id", "app-local", "root-generate", "root-input", "root-local"},
+		slices.Collect(maps.Keys(stub.markCounts())),
+	)
+}
+
+// runCmdConditionalStackFixture is a stack whose locals, values and autoinclude call run_cmd in both branches.
+var runCmdConditionalStackFixture = map[string]string{
+	filepath.Join("live", "terragrunt.stack.hcl"): `
+locals {
+  enabled = true
+  name    = local.enabled ? run_cmd("--terragrunt-quiet", "mark", "stack-local") : run_cmd("--terragrunt-quiet", "mark", "stack-local-unselected")
+}
+
+unit "app" {
+  source = "../units/app"
+  path   = "app"
+
+  values = {
+    name  = local.name
+    other = !local.enabled ? run_cmd("--terragrunt-quiet", "mark", "stack-values-unselected") : run_cmd("--terragrunt-quiet", "mark", "stack-values")
+  }
+
+  autoinclude {
+    inputs = {
+      auto = local.enabled ? run_cmd("--terragrunt-quiet", "mark", "stack-autoinclude") : run_cmd("--terragrunt-quiet", "mark", "stack-autoinclude-unselected")
+    }
+  }
+}
+`,
+	filepath.Join("units", "app", "terragrunt.hcl"): `
+inputs = {
+  name = values.name
+}
+`,
+	filepath.Join("units", "app", "main.tf"): "",
+}
+
+func TestRunCmdConditionalInStackRunsOnlySelectedBranch(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+	stub := &runCmdStub{root: root, marks: map[string]int{}}
+
+	v := venv.MemVenv().
+		WithFS(venvtest.NewFS(t, root, runCmdConditionalStackFixture)).
+		WithExec(vexec.NewMemExec(stub.handler(), vexec.WithLookPath(reportStubLookPath)))
+
+	_, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
+		t,
+		v,
+		"terragrunt stack generate --working-dir "+filepath.Join(root, "live"),
+	)
+	require.NoError(t, err)
+
+	assert.Empty(t, stub.unexpectedCommands())
+	assert.ElementsMatch(
+		t,
+		[]string{"stack-autoinclude", "stack-local", "stack-values"},
+		slices.Collect(maps.Keys(stub.markCounts())),
+	)
+
+	autoIncludePath := filepath.Join(root, "live", ".terragrunt-stack", "app", "terragrunt.autoinclude.hcl")
+
+	autoInclude, err := vfs.ReadFile(v.FS, autoIncludePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(autoInclude), `"stack-autoinclude"`)
 }
 
 // runCmdStub answers the commands a run of [runCmdCallsFixture] spawns and counts the `mark` commands by place.

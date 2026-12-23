@@ -11,6 +11,7 @@ import (
 
 	"errors"
 
+	"github.com/gruntwork-io/terragrunt/internal/hclhelper"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -812,6 +813,8 @@ func readDiscoveryValues(
 		return nil, FileParseError{FilePath: valuesPath, Err: parseDiags}
 	}
 
+	hclhelper.DeferConditionalBranches(file)
+
 	evalCtx := &hcl.EvalContext{
 		Functions: funcs,
 		Variables: map[string]cty.Value{},
@@ -863,6 +866,8 @@ func mergeDiscoveryStackAutoInclude(
 	if parseDiags.HasErrors() {
 		return FileParseError{FilePath: autoIncludePath, Err: parseDiags}
 	}
+
+	hclhelper.DeferConditionalBranches(file)
 
 	syntaxBody, ok := file.Body.(*hclsyntax.Body)
 	if !ok {
