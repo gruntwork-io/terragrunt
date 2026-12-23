@@ -1,13 +1,21 @@
 package mcp_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"maps"
+	"net/http"
 	"path/filepath"
 	"testing"
 
 	tgmcp "github.com/gruntwork-io/terragrunt/internal/cli/commands/mcp"
+	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
 	"github.com/gruntwork-io/terragrunt/pkg/venv"
+	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -350,6 +358,226 @@ func TestScaffoldRefusesTemplatesThatReachPastTheOutputFolder(t *testing.T) {
 			assert.NoDirExists(t, filepath.Join(dir, "live"))
 		})
 	}
+}
+
+func TestScaffoldRefusesALocalSourceLinkingOutsideItself(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		files    map[string]string
+		args     map[string]any
+		name     string
+		link     string
+		target   string
+		template string
+	}{
+		{
+			name:   "file in a unit",
+			files:  map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
+			args:   map[string]any{"source": "units/app", "output_folder": "live/app"},
+			link:   "units/app/leak.txt",
+			target: "secret.txt",
+		},
+		{
+			name:   "directory in a unit",
+			files:  map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
+			args:   map[string]any{"source": "units/app", "output_folder": "live/app"},
+			link:   "units/app/leak",
+			target: ".",
+		},
+		{
+			name:   "subdirectory of a repository",
+			files:  map[string]string{"units/app/terragrunt.hcl": unitValuesConfig},
+			args:   map[string]any{"source": "units//lnk", "output_folder": "live/app"},
+			link:   "units/lnk",
+			target: ".",
+		},
+		{
+			name: "file in a template",
+			files: map[string]string{
+				"modules/vpc/variables.tf":      moduleVariables,
+				"templates/vpc/boilerplate.yml": "variables: []\n",
+				"templates/vpc/terragrunt.hcl":  "\n",
+			},
+			args:     map[string]any{"source": "modules/vpc", "output_folder": "live/vpc"},
+			link:     "templates/vpc/leak.txt",
+			target:   "secret.txt",
+			template: "templates/vpc",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			dir := writeTree(t, tc.files)
+			require.NoError(t, vfs.Symlink(
+				vfs.NewOSFS(),
+				filepath.Join(outside, tc.target),
+				filepath.Join(dir, filepath.FromSlash(tc.link)),
+			))
+
+			args := maps.Clone(tc.args)
+			if tc.template != "" {
+				args["template"] = filepath.ToSlash(filepath.Join(dir, tc.template))
+			}
+
+			callToolRefused(t, newScaffoldSession(t, dir), "scaffold", args, tgmcp.ErrScaffoldUnsafeTemplate)
+
+			assert.NoDirExists(t, filepath.Join(dir, "live"))
+		})
+	}
+}
+
+func TestScaffoldRefusesAMountedSMBSourceLinkingOutsideItself(t *testing.T) {
+	t.Parallel()
+
+	if helpers.IsWindows() {
+		t.Skip("Skipping on Windows: a macOS mount path is absolute only on a Unix host")
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+		link string
+	}{
+		{name: "whole source", path: "/repo/units/app", link: "leak.txt"},
+		{name: "subdirectory", path: "/repo//units/app", link: "units/app/leak.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+			dir := writeTree(t, map[string]string{"repo/units/app/terragrunt.hcl": unitValuesConfig})
+			require.NoError(t, vfs.Symlink(
+				vfs.NewOSFS(),
+				filepath.Join(outside, "secret.txt"),
+				filepath.Join(dir, "repo", "units", "app", "leak.txt"),
+			))
+
+			tempDir := t.TempDir()
+			v := venvtest.NewWithOSFS().WithTempDir(func() string { return tempDir }).WithGOOS("darwin")
+			session := newTestSessionWith(t, dir, v, allowFSRW, nil)
+
+			callToolRefused(t, session, "scaffold", map[string]any{
+				"source":        "smb://host/.." + dir + tc.path,
+				"output_folder": "live/app",
+			}, getter.SymlinkEscapesSourceError{Path: tc.link})
+
+			assert.NoDirExists(t, filepath.Join(dir, "live"))
+		})
+	}
+}
+
+func TestScaffoldCopiesALocalUnitWithLinksInsideIt(t *testing.T) {
+	t.Parallel()
+
+	fsys := vfs.NewOSFS()
+	dir := writeTree(t, map[string]string{
+		"units/app/terragrunt.hcl":    unitValuesConfig,
+		"units/app/shared/common.hcl": "# common\n",
+		"units/app/shared/.lint.hcl":  "# lint\n",
+	})
+	require.NoError(t, vfs.Symlink(fsys, ".", filepath.Join(dir, "units", "app", "self")))
+	require.NoError(t, vfs.Symlink(fsys, "shared", filepath.Join(dir, "units", "app", "shared-link")))
+	require.NoError(t, vfs.Symlink(fsys, "shared/common.hcl", filepath.Join(dir, "units", "app", "common.hcl")))
+	require.NoError(t, vfs.Symlink(fsys, "app", filepath.Join(dir, "units", "app-link")))
+
+	var out scaffoldOutput
+
+	callTool(t, newScaffoldSession(t, dir), "scaffold", map[string]any{
+		"source":        "units/app-link",
+		"output_folder": "live/app",
+		"values":        map[string]any{"name": `"app"`},
+	}, &out)
+
+	assert.Equal(t, "unit", out.Kind)
+	assert.Equal(t, "# common\n", readTreeFile(t, filepath.Join(dir, "live", "app", "common.hcl")))
+	assert.Equal(t, "# lint\n", readTreeFile(t, filepath.Join(dir, "live", "app", "shared-link", ".lint.hcl")))
+}
+
+func TestScaffoldCopiesAUnitFromARemoteArchiveWithReadOnlyDirectories(t *testing.T) {
+	t.Parallel()
+
+	var archive bytes.Buffer
+
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+
+	for _, entry := range []struct {
+		name     string
+		contents string
+		mode     int64
+		kind     byte
+	}{
+		{name: "units/", mode: 0o555, kind: tar.TypeDir},
+		{name: "units/app/", mode: 0o555, kind: tar.TypeDir},
+		{name: "units/app/shared/", mode: 0o555, kind: tar.TypeDir},
+		{name: "units/app/terragrunt.hcl", contents: unitValuesConfig, mode: 0o444, kind: tar.TypeReg},
+		{name: "units/app/shared/common.hcl", contents: "# common\n", mode: 0o444, kind: tar.TypeReg},
+	} {
+		require.NoError(t, tw.WriteHeader(&tar.Header{
+			Name:     entry.name,
+			Mode:     entry.mode,
+			Size:     int64(len(entry.contents)),
+			Typeflag: entry.kind,
+		}))
+
+		_, err := tw.Write([]byte(entry.contents))
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+
+	client := vhttp.NewMemClient(func(_ context.Context, _ *http.Request) (*http.Response, error) {
+		return vhttp.Respond(http.StatusOK, archive.Bytes(), nil), nil
+	})
+
+	dir := t.TempDir()
+	tempDir := t.TempDir()
+	v := venvtest.NewWithOSFS().WithTempDir(func() string { return tempDir }).WithHTTP(client)
+	session := newTestSessionWith(t, dir, v, func(o *tgmcp.Options) { o.Allow = []string{"fs-rw", "http"} }, nil)
+
+	var out scaffoldOutput
+
+	callTool(t, session, "scaffold", map[string]any{
+		"source":        "https://example.com/units.tar.gz//units/app",
+		"output_folder": "live/app",
+		"values":        map[string]any{"name": `"app"`},
+	}, &out)
+
+	assert.Equal(t, "unit", out.Kind)
+	assert.Equal(t, "# common\n", readTreeFile(t, filepath.Join(dir, "live", "app", "shared", "common.hcl")))
+
+	left, err := vfs.ReadDir(vfs.NewOSFS(), tempDir)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
+func TestScaffoldCopiesAUnitFromASubdirectoryBesideALinkOutOfTheRepository(t *testing.T) {
+	t.Parallel()
+
+	fsys := vfs.NewOSFS()
+	outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
+	dir := writeTree(t, map[string]string{
+		"repo/units/app/terragrunt.hcl": unitValuesConfig,
+		"repo/shared/common.hcl":        "# common\n",
+	})
+	repo := filepath.Join(dir, "repo")
+	require.NoError(t, fsys.MkdirAll(filepath.Join(repo, "tools"), 0o755))
+	require.NoError(t, vfs.Symlink(fsys, filepath.Join(outside, "secret.txt"), filepath.Join(repo, "tools", "python")))
+	require.NoError(t, vfs.Symlink(fsys, "../../shared/common.hcl", filepath.Join(repo, "units", "app", "common.hcl")))
+
+	var out scaffoldOutput
+
+	callTool(t, newScaffoldSession(t, dir), "scaffold", map[string]any{
+		"source":        "repo//units/app",
+		"output_folder": "live/app",
+		"values":        map[string]any{"name": `"app"`},
+	}, &out)
+
+	assert.Equal(t, "unit", out.Kind)
+	assert.Equal(t, "# common\n", readTreeFile(t, filepath.Join(dir, "live", "app", "common.hcl")))
 }
 
 // TestScaffoldDoesNotRunTemplateShellHelpers pins that a template's shell

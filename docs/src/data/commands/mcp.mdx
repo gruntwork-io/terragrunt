@@ -163,8 +163,9 @@ not exist yet. A local `source` or `template` is read from wherever it is, outsi
 
 A template's shell helpers and hooks never run, even under `--allow=exec`. The tool refuses a template that declares
 dependencies, which boilerplate would download past the server's capabilities, or that uses template syntax in a file or
-directory name, which can render to a path outside `output_folder`. It also refuses a source holding a symlink that
-leads out of it.
+directory name, which can render to a path outside `output_folder`. It also refuses a source or template, local or
+remote, that holds a symlink to a path outside it. The tool checks a local source or template before it copies a file.
+It does not detect such a symlink when a server redirects the source to a `//` subdirectory.
 
 Under [`--allow=docs`](#docs), the server also relays the [Terragrunt docs tools](#terragrunt-docs).
 

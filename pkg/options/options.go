@@ -210,6 +210,8 @@ type TerragruntOptions struct {
 	Diff bool
 	// Do not include root unit in scaffolding.
 	ScaffoldNoIncludeRoot bool
+	// Refuse a scaffold source or template with a symlink that resolves outside it.
+	ScaffoldRefuseEscapingSymlinks bool
 	// Enable check mode, by default it's disabled.
 	Check bool
 	// True if is required to show dependent units and confirm action
