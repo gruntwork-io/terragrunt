@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -25,11 +26,23 @@ const (
 	utf16CharSize           = 2
 )
 
+// renameUnsupportedErrnos are the codes for a system or volume without POSIX rename semantics.
+var renameUnsupportedErrnos = []error{
+	windows.ERROR_INVALID_FUNCTION,
+	windows.ERROR_NOT_SUPPORTED,
+	windows.ERROR_INVALID_PARAMETER,
+}
+
 // renameReplacing renames oldname onto newname through
 // SetFileInformationByHandle. MoveFileEx, which os.Rename uses, refuses to
 // replace a read-only file or a file another rename has just replaced.
 func renameReplacing(oldname, newname string) error {
-	if err := renameByHandle(oldname, newname); err != nil {
+	err := renameByHandle(oldname, newname)
+	if isRenameUnsupported(err) {
+		return renameOver(NewOSFS(), oldname, newname)
+	}
+
+	if err != nil {
 		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: err}
 	}
 
@@ -130,4 +143,10 @@ func verbatimPath(name string) (string, error) {
 	}
 
 	return `\\?\` + abs, nil
+}
+
+func isRenameUnsupported(err error) bool {
+	return slices.ContainsFunc(renameUnsupportedErrnos, func(errno error) bool {
+		return errors.Is(err, errno)
+	})
 }

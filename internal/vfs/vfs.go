@@ -651,7 +651,7 @@ func Link(fsys FS, oldname, newname string) error {
 //
 // On Windows the [RenameReplacer] path requires Windows 10 version 1809 or later
 // and a filesystem that supports POSIX rename semantics, e.g. NTFS. Elsewhere on
-// Windows the rename fails. A destination that another handle holds open without
+// Windows it uses a plain Rename; a destination that another handle holds open without
 // sharing delete access still cannot be replaced there.
 func RenameOver(fsys FS, oldPath, newPath string) error {
 	replacer, ok := fsys.(RenameReplacer)

@@ -360,28 +360,10 @@ func TestDownloadTerraformSourceIfNecessaryReplacesSymlinkedTerragruntFiles(t *t
 	downloadDir := helpers.TmpDirWOSymlinks(t)
 	require.NoError(t, os.WriteFile(filepath.Join(downloadDir, "version-file.txt"), []byte("previous"), 0o644))
 
-	sourceURL := "git::" + getter.FileURL(repoDir).String() + "?ref=main"
-
-	terraformSource, opts, cfg, err := createConfig(t, sourceURL, downloadDir, false)
+	terraformSource, opts, cfg, err := createConfig(t, gitSourceURL(repoDir), downloadDir, false)
 	require.NoError(t, err)
 
-	opts.NoCAS = true
-
-	v := venvtest.NewOSWithEmptyEnv().WithEnv(map[string]string{
-		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   "core.symlinks",
-		"GIT_CONFIG_VALUE_0": "true",
-	})
-
-	_, err = run.DownloadTerraformSourceIfNecessary(
-		config.WithCaches(t.Context()),
-		logger.CreateLogger(),
-		v,
-		terraformSource,
-		configbridge.NewRunOptions(opts, tfimpl.OpenTofu),
-		cfg,
-		report.NewReport(),
-	)
+	_, err = downloadWithSymlinks(t, terraformSource, opts, cfg)
 	require.NoError(t, err)
 
 	kept, err := os.ReadFile(outside)
@@ -392,6 +374,99 @@ func TestDownloadTerraformSourceIfNecessaryReplacesSymlinkedTerragruntFiles(t *t
 		info, err := os.Lstat(filepath.Join(downloadDir, name))
 		require.NoError(t, err)
 		assert.True(t, info.Mode().IsRegular(), name)
+	}
+}
+
+func TestDownloadTerraformSourceIfNecessaryIgnoresSymlinkedVersionFile(t *testing.T) {
+	t.Parallel()
+
+	if helpers.IsWindows() {
+		t.Skip("creating a symlink on Windows takes a privilege the runner may not have")
+	}
+
+	repoDir := helpers.TmpDirWOSymlinks(t)
+	helpers.CreateFile(t, repoDir, "main.tf")
+	helpers.InitGitRepoOnBranch(t, repoDir, "main")
+
+	downloadDir := helpers.TmpDirWOSymlinks(t)
+	helpers.CreateFile(t, downloadDir, "main.tf")
+
+	terraformSource, opts, cfg, err := createConfig(t, gitSourceURL(repoDir), downloadDir, false)
+	require.NoError(t, err)
+
+	currentVersion, err := terraformSource.EncodeSourceVersion(logger.CreateLogger(), vfs.NewOSFS())
+	require.NoError(t, err)
+
+	outside := filepath.Join(helpers.TmpDirWOSymlinks(t), "outside.txt")
+	require.NoError(t, os.WriteFile(outside, []byte(currentVersion), 0o644))
+	require.NoError(t, os.Symlink(outside, terraformSource.VersionFile))
+
+	downloaded, err := downloadWithSymlinks(t, terraformSource, opts, cfg)
+	require.NoError(t, err)
+	assert.True(t, downloaded)
+
+	info, err := os.Lstat(terraformSource.VersionFile)
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular())
+	assert.FileExists(t, filepath.Join(downloadDir, run.ModuleInitRequiredFile))
+	assert.Equal(t, currentVersion, readFile(t, outside))
+}
+
+func TestDownloadTerraformSourceIfNecessarySymlinkedWorkingDir(t *testing.T) {
+	t.Parallel()
+
+	if helpers.IsWindows() {
+		t.Skip("creating a symlink on Windows takes a privilege the runner may not have")
+	}
+
+	outside := helpers.TmpDirWOSymlinks(t)
+	require.NoError(t, os.Mkdir(filepath.Join(outside, "vpc"), 0o755))
+
+	testCases := []struct {
+		name        string
+		target      string
+		wantOutside bool
+	}{
+		{name: "target outside the download dir", target: outside, wantOutside: true},
+		{name: "target inside the download dir", target: "shared"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			repoDir := helpers.TmpDirWOSymlinks(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(repoDir, "shared", "vpc"), 0o755))
+			helpers.CreateFile(t, repoDir, "shared", "vpc", "main.tf")
+			require.NoError(t, os.Symlink(tc.target, filepath.Join(repoDir, "modules")))
+			helpers.InitGitRepoOnBranch(t, repoDir, "main")
+
+			downloadDir := helpers.TmpDirWOSymlinks(t)
+
+			terraformSource, opts, cfg, err := createConfig(t, gitSourceURL(repoDir), downloadDir, false)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(terraformSource.VersionFile, []byte("previous"), 0o644))
+
+			terraformSource.WorkingDir = filepath.Join(downloadDir, "modules", "vpc")
+
+			_, err = downloadWithSymlinks(t, terraformSource, opts, cfg)
+
+			if tc.wantOutside {
+				var outsideErr run.WorkingDirOutsideSource
+
+				require.ErrorAs(t, err, &outsideErr)
+				assert.Equal(t, filepath.Join("modules", "vpc"), outsideErr.Dir)
+
+				entries, readErr := os.ReadDir(filepath.Join(outside, "vpc"))
+				require.NoError(t, readErr)
+				assert.Empty(t, entries)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.FileExists(t, filepath.Join(downloadDir, "shared", "vpc", run.ModuleInitRequiredFile))
+		})
 	}
 }
 
@@ -766,6 +841,37 @@ func createConfig(
 	}
 
 	return terraformSource, opts, cfg, err
+}
+
+func gitSourceURL(repoDir string) string {
+	return "git::" + getter.FileURL(repoDir).String() + "?ref=main"
+}
+
+func downloadWithSymlinks(
+	t *testing.T,
+	terraformSource *tf.Source,
+	opts *options.TerragruntOptions,
+	cfg *runcfg.RunConfig,
+) (bool, error) {
+	t.Helper()
+
+	opts.NoCAS = true
+
+	v := venvtest.NewOSWithEmptyEnv().WithEnv(map[string]string{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "core.symlinks",
+		"GIT_CONFIG_VALUE_0": "true",
+	})
+
+	return run.DownloadTerraformSourceIfNecessary(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		v,
+		terraformSource,
+		configbridge.NewRunOptions(opts, tfimpl.OpenTofu),
+		cfg,
+		report.NewReport(),
+	)
 }
 
 func testAlreadyHaveLatestCode(

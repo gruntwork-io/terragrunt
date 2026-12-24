@@ -16,7 +16,7 @@ const writableFilePerms = os.FileMode(0o666)
 // read-only file, so the attribute is cleared first. A hard link shares the
 // attribute with every other name of the file, which stays writable under them.
 func renameOver(fsys FS, oldPath, newPath string) error {
-	info, err := fsys.Stat(newPath)
+	info, err := Lstat(fsys, newPath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

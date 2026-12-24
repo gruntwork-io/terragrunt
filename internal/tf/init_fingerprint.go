@@ -172,7 +172,7 @@ func WriteInitFingerprint(fsys vfs.FS, dataDir string, fingerprint InitFingerpri
 	lines := []string{fingerprint.Files, fingerprint.Config, fingerprint.Inputs, fingerprint.InputVars}
 	content := strings.Join(lines, "\n") + "\n"
 
-	return vfs.WriteFile(fsys, filepath.Join(dataDir, InitFingerprintFile), []byte(content), filePerms)
+	return vfs.WriteFileAtomic(fsys, filepath.Join(dataDir, InitFingerprintFile), []byte(content), filePerms)
 }
 
 // ReadInitFingerprint returns the fingerprint that [WriteInitFingerprint] recorded under dataDir.
@@ -180,7 +180,7 @@ func WriteInitFingerprint(fsys vfs.FS, dataDir string, fingerprint InitFingerpri
 //
 // Returns an error matching [os.ErrNotExist] when no fingerprint is recorded.
 func ReadInitFingerprint(fsys vfs.FS, dataDir string) (InitFingerprint, error) {
-	content, err := vfs.ReadFile(fsys, filepath.Join(dataDir, InitFingerprintFile))
+	content, err := vfs.ReadFileSharingDelete(fsys, filepath.Join(dataDir, InitFingerprintFile))
 	if err != nil {
 		return InitFingerprint{}, err
 	}
