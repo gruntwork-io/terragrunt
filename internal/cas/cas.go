@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"errors"
@@ -223,22 +224,83 @@ func (c *CAS) StorePath() string { return c.storePath }
 // ensureStorePaths creates the store directory hierarchy on v.FS. Callers
 // invoke this from any top-level entry point that may write to a store, so
 // the directories appear lazily on first use rather than at construction.
-func (c *CAS) ensureStorePaths(v *venv.Venv) error {
+func (c *CAS) ensureStorePaths(l log.Logger, v *venv.Venv) error {
 	if !vfs.IsOSFS(v.FS) {
 		return ErrGitStoreFSNotOS
 	}
 
-	if err := v.FS.MkdirAll(c.storePath, DefaultDirPerms); err != nil {
-		return fmt.Errorf("create CAS store path: %w", err)
+	if err := c.ensureStoreRoot(l, v); err != nil {
+		return err
 	}
 
 	for _, s := range []*Store{c.blobStore, c.treeStore, c.synthStore, c.gitFileStore} {
-		if err := v.FS.MkdirAll(s.Path(), DefaultDirPerms); err != nil {
+		if err := v.FS.MkdirAll(s.Path(), storeDirPerms); err != nil {
 			return fmt.Errorf("create CAS store subdirectory %s: %w", s.Path(), err)
 		}
 	}
 
 	return nil
+}
+
+// ensureStoreRoot creates the store root and removes group and other access from it.
+func (c *CAS) ensureStoreRoot(l log.Logger, v *venv.Venv) error {
+	v.RequireGOOS()
+
+	if err := v.FS.MkdirAll(c.storePath, storeDirPerms); err != nil {
+		return fmt.Errorf("create CAS store path: %w", err)
+	}
+
+	// Windows directories carry no POSIX mode bits.
+	if v.Platform.GOOS == WindowsOS {
+		return nil
+	}
+
+	info, err := v.FS.Stat(c.storePath)
+	if err != nil {
+		return fmt.Errorf("stat CAS store path: %w", err)
+	}
+
+	mode := info.Mode().Perm()
+	if mode&^storeDirPerms == 0 {
+		return nil
+	}
+
+	if err := v.FS.Chmod(c.storePath, mode&storeDirPerms); err != nil {
+		warnStoreMode(l, fmt.Sprintf(
+			"Failed to restrict CAS store %s to its owner: %v. "+
+				"Make the user who runs Terragrunt the owner of the store, on a filesystem that permits chmod, to fix it.",
+			c.storePath, err,
+		))
+
+		return nil
+	}
+
+	info, err = v.FS.Stat(c.storePath)
+	if err != nil {
+		return fmt.Errorf("stat CAS store path: %w", err)
+	}
+
+	if info.Mode().Perm()&^storeDirPerms != 0 {
+		warnStoreMode(l, fmt.Sprintf(
+			"CAS store %s keeps mode %s because its filesystem ignores chmod. "+
+				"Move the user cache directory to a filesystem that applies file modes to fix it.",
+			c.storePath, info.Mode().Perm(),
+		))
+	}
+
+	return nil
+}
+
+// storeModeWarnings holds every message [warnStoreMode] logged in this process.
+var storeModeWarnings sync.Map
+
+// warnStoreMode logs msg at most once per process.
+func warnStoreMode(l log.Logger, msg string) {
+	if _, logged := storeModeWarnings.LoadOrStore(msg, struct{}{}); logged {
+		return
+	}
+
+	l.Warn(msg)
 }
 
 // GitResolver is a [SourceResolver] for git URLs.
@@ -519,6 +581,7 @@ func (c *CAS) newGitResolver(l log.Logger, v *venv.Venv, branch, sshKey string) 
 // Requires v.FS for store I/O and v.Exec for the git runner the
 // underlying clone derives. Panics with [venv.ErrVenvFSUnset] or
 // [venv.ErrVenvExecUnset] if either is unset.
+// Panics with [venv.ErrVenvGOOSUnset] if v.Platform.GOOS is unset.
 func (c *CAS) Clone(
 	ctx context.Context,
 	l log.Logger,
