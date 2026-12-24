@@ -159,6 +159,7 @@ type SourceRequest struct {
 // Requires v.FS for store I/O. v.Exec is only consulted by fetchers that
 // shell out to git (e.g. the closure built by [CAS.Clone]); other
 // fetchers are free to leave it unset.
+// Panics with [venv.ErrVenvGOOSUnset] if v.Platform.GOOS is unset.
 func (c *CAS) FetchSource(
 	ctx context.Context,
 	l log.Logger,
@@ -328,6 +329,7 @@ func (c *CAS) MakeFetchTempDir(l log.Logger, v *venv.Venv) (string, func(), erro
 // through the same path the local-source flow uses.
 //
 // Requires v.FS.
+// Panics with [venv.ErrVenvGOOSUnset] if v.Platform.GOOS is unset.
 func (c *CAS) IngestDirectory(
 	l log.Logger,
 	v *venv.Venv,
@@ -741,7 +743,7 @@ func (c *CAS) storeFetchedContent(
 	treeData []byte,
 	alg HashAlgorithm,
 ) error {
-	if err := c.restrictStorePath(l, v); err != nil {
+	if err := c.ensureStoreRoot(l, v); err != nil {
 		return err
 	}
 

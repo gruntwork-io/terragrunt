@@ -62,6 +62,7 @@ func dropIgnoredSourceEntry(d fs.DirEntry) error {
 // and then links the persisted files to the target directory.
 //
 // Requires v.FS. v.Exec is not used.
+// Panics with [venv.ErrVenvGOOSUnset] if v.Platform.GOOS is unset.
 func (c *CAS) StoreLocalDirectory(
 	ctx context.Context,
 	l log.Logger,

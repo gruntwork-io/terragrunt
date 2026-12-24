@@ -179,7 +179,7 @@ The CAS lives under the platform user cache directory:
 
 <Since version="v1.3.0">
 
-On Linux and macOS, Terragrunt creates the store directories with mode `0700`, so only their owner can read them. An existing `store` directory gets that mode when Terragrunt fetches a remote source or stores a local source. Generating files and processing local stacks do not change the mode of an existing `store` directory.
+On Linux and macOS, Terragrunt creates the store directories with mode `0700`, so only their owner can read them. Terragrunt also removes group and other access from an existing `store` directory the next time it adds a source to the store. If Terragrunt cannot set the mode, it logs a warning and continues. Generating files does not change the mode of an existing `store` directory.
 
 </Since>
 

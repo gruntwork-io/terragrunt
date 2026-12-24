@@ -2,6 +2,7 @@ package cas_test
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/redact"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
+	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
@@ -228,15 +231,72 @@ func TestCAS_StoreLocalDirectoryRestrictsExistingStore(t *testing.T) {
 	assert.Equal(t, ownerOnlyDirPerms, info.Mode().Perm(), "an existing store root must lose group and other access")
 }
 
-func TestCAS_StoreLocalDirectoryToleratesFixedStoreMode(t *testing.T) {
+func TestCAS_RestrictsExistingStore(t *testing.T) {
+	t.Parallel()
+
+	if helpers.IsWindows() {
+		t.Skip("Skipping on Windows: the filesystem does not carry POSIX mode bits")
+	}
+
+	testCases := []struct {
+		store func(t *testing.T, c *cas.CAS, v *venv.Venv)
+		name  string
+	}{
+		{
+			name: "process local stack component",
+			store: func(t *testing.T, c *cas.CAS, v *venv.Venv) {
+				t.Helper()
+
+				result, err := c.ProcessStackComponent(t.Context(), logger.CreateLogger(), v,
+					buildLocalStackFixture(t)+"//stacks/my-stack", "stack")
+				require.NoError(t, err)
+
+				result.Cleanup()
+			},
+		},
+		{
+			name: "record tags",
+			store: func(t *testing.T, c *cas.CAS, v *venv.Venv) {
+				t.Helper()
+
+				c.RecordTags(logger.CreateLogger(), v, redact.NewURL("https://example.com/legacy.git"),
+					[]git.LsRemoteResult{{Hash: testTagHash(1), Ref: "refs/tags/v1.0.0"}})
+
+				assert.DirExists(t, filepath.Join(c.StorePath(), "probes"))
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, v := newCAS(t)
+
+			require.NoError(t, os.MkdirAll(c.BlobStore().Path(), 0o755))
+			require.NoError(t, os.Chmod(c.StorePath(), 0o755))
+
+			tc.store(t, c, v)
+
+			info, err := os.Stat(c.StorePath())
+			require.NoError(t, err)
+			assert.Equal(t, ownerOnlyDirPerms, info.Mode().Perm(), "an existing store root must lose group and other access")
+		})
+	}
+}
+
+func TestCAS_StoreLocalDirectoryKeepsOwnerModeBits(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		chmodErr error
-		name     string
+		name string
+		mode os.FileMode
+		want os.FileMode
 	}{
-		{name: "chmod refused", chmodErr: fs.ErrPermission},
-		{name: "chmod ignored"},
+		{name: "readable by others", mode: 0o755, want: 0o700},
+		{name: "writable by others", mode: 0o777, want: 0o700},
+		{name: "read-only for the owner", mode: 0o555, want: 0o500},
+		{name: "owner only", mode: 0o500, want: 0o500},
 	}
 
 	for _, tc := range testCases {
@@ -247,19 +307,70 @@ func TestCAS_StoreLocalDirectoryToleratesFixedStoreMode(t *testing.T) {
 			require.NoError(t, err)
 
 			memFS := vfs.NewMemMapFS()
-			require.NoError(t, memFS.MkdirAll(c.StorePath(), 0o755))
+			require.NoError(t, memFS.MkdirAll(c.StorePath(), tc.mode))
 			require.NoError(t, vfs.WriteFile(memFS, "/src/main.tf", []byte("# main"), 0o644))
 
-			fixedFS := &fixedModeFS{FS: memFS, path: c.StorePath(), err: tc.chmodErr}
-			v := venv.MemVenv().WithGOOS("linux").WithFS(fixedFS)
+			v := venv.MemVenv().WithGOOS("linux").WithFS(memFS)
 
 			require.NoError(t, c.StoreLocalDirectory(t.Context(), logger.CreateLogger(), v, "/src", "/dst"))
 
-			assert.Positive(t, fixedFS.calls.Load(), "the store root must get a chmod")
-
-			got, err := vfs.ReadFile(memFS, "/dst/main.tf")
+			info, err := memFS.Stat(c.StorePath())
 			require.NoError(t, err)
-			assert.Equal(t, "# main", string(got))
+			assert.Equal(t, tc.want, info.Mode().Perm())
+		})
+	}
+}
+
+func TestCAS_StoreLocalDirectoryToleratesFixedStoreMode(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		chmodErrs    []error
+		wantWarnings int32
+		newStore     bool
+	}{
+		{name: "chmod refused", chmodErrs: []error{fs.ErrPermission, fs.ErrPermission}, wantWarnings: 1},
+		{name: "chmod ignored", chmodErrs: []error{nil, nil}, wantWarnings: 1},
+		{name: "chmod ignored on a new store", chmodErrs: []error{nil}, wantWarnings: 1, newStore: true},
+		{name: "chmod refused then ignored", chmodErrs: []error{fs.ErrPermission, nil}, wantWarnings: 2},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			storePath := filepath.Join(t.TempDir(), "store")
+
+			memFS := vfs.NewMemMapFS()
+			require.NoError(t, vfs.WriteFile(memFS, "/src/main.tf", []byte("# main"), 0o644))
+
+			if !tc.newStore {
+				require.NoError(t, memFS.MkdirAll(storePath, 0o755))
+			}
+
+			fixedFS := &fixedModeFS{FS: memFS, path: storePath}
+			v := venv.MemVenv().WithGOOS("linux").WithFS(fixedFS)
+
+			warnings := &warningCounter{}
+			l := logger.CreateLogger().WithOptions(log.WithOutput(io.Discard), log.WithHooks(warnings))
+
+			for i, chmodErr := range tc.chmodErrs {
+				fixedFS.err = chmodErr
+
+				c, err := cas.New(venv.MemVenv(), cas.WithStorePath(storePath))
+				require.NoError(t, err)
+
+				dst := fmt.Sprintf("/dst%d", i)
+				require.NoError(t, c.StoreLocalDirectory(t.Context(), l, v, "/src", dst))
+
+				got, err := vfs.ReadFile(memFS, filepath.Join(dst, "main.tf"))
+				require.NoError(t, err)
+				assert.Equal(t, "# main", string(got))
+			}
+
+			assert.Positive(t, fixedFS.calls.Load(), "the store root must get a chmod")
+			assert.Equal(t, tc.wantWarnings, warnings.count.Load(), "each cause must be reported once per process")
 		})
 	}
 }
@@ -293,6 +404,14 @@ type fixedModeFS struct {
 	calls atomic.Int32
 }
 
+func (f *fixedModeFS) MkdirAll(name string, perm os.FileMode) error {
+	if name != f.path {
+		return f.FS.MkdirAll(name, perm)
+	}
+
+	return f.FS.MkdirAll(name, 0o755)
+}
+
 func (f *fixedModeFS) Chmod(name string, mode os.FileMode) error {
 	if name != f.path {
 		return f.FS.Chmod(name, mode)
@@ -301,6 +420,21 @@ func (f *fixedModeFS) Chmod(name string, mode os.FileMode) error {
 	f.calls.Add(1)
 
 	return f.err
+}
+
+// warningCounter counts the warnings of a logger.
+type warningCounter struct {
+	count atomic.Int32
+}
+
+func (c *warningCounter) Levels() []logrus.Level {
+	return []logrus.Level{log.WarnLevel.ToLogrusLevel()}
+}
+
+func (c *warningCounter) Fire(*logrus.Entry) error {
+	c.count.Add(1)
+
+	return nil
 }
 
 func fetchOwnerOnlyFixture(t *testing.T, c *cas.CAS, v *venv.Venv) {

@@ -123,7 +123,14 @@ func (s *GitStore) StoredTags(ctx context.Context, gv *GitStoreVenv, u redact.UR
 
 // RecordTags records refs, a tag listing of u's remote, so [CAS.StoredTags]
 // can answer for u offline. It logs a failed write.
+// Panics with [venv.ErrVenvGOOSUnset] if v.Platform.GOOS is unset.
 func (c *CAS) RecordTags(l log.Logger, v *venv.Venv, u redact.URL, refs []git.LsRemoteResult) {
+	if err := c.ensureStoreRoot(l, v); err != nil {
+		l.Debugf("cas: tag cache write for %s failed: %v", u, err)
+
+		return
+	}
+
 	if err := c.probeCache.StoreTags(v.FS, u, refs); err != nil {
 		l.Debugf("cas: tag cache write for %s failed: %v", u, err)
 	}

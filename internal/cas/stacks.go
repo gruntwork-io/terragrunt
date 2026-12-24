@@ -107,6 +107,7 @@ type SourceInsideStack struct {
 // Requires v.FS unconditionally. Remote sources additionally require
 // v.Exec for the git runner; the assertion fires once dispatch picks
 // the remote branch.
+// Panics with [venv.ErrVenvGOOSUnset] if v.Platform.GOOS is unset.
 //
 // Returns the [NewGitStoreVenv] error for a remote source when v cannot
 // back the git store.
@@ -554,6 +555,10 @@ func (c *CAS) processUnitFile(
 func (c *CAS) buildSyntheticTree(
 	l log.Logger, v *venv.Venv, dirPath, refHash, repoRoot string, hashAlg HashAlgorithm,
 ) (string, error) {
+	if err := c.ensureStoreRoot(l, v); err != nil {
+		return "", err
+	}
+
 	var treeData []byte
 
 	blobContent := NewContent(c.blobStore)

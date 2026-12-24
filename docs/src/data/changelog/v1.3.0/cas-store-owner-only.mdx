@@ -5,6 +5,6 @@ category: "bug-fixes"
 
 #### The CAS store is readable only by the user who ran Terragrunt
 
-The [CAS](/features/caching/cas) store directory and its subdirectories had mode `0755`, so other users on the same machine could read the module sources Terragrunt fetched.
+On Linux and macOS, the [CAS](/features/caching/cas) store directory and its subdirectories had mode `0755`, so other users on the same machine could read the module sources Terragrunt fetched.
 
-Terragrunt now creates the store directories as `0700`. An existing store gets the same mode the next time Terragrunt fetches a remote source or stores a local source in it.
+Terragrunt now creates the store directories as `0700`. It also removes group and other access from an existing store directory the next time it adds a source to the store. If Terragrunt cannot set the mode, it logs a warning and continues.
