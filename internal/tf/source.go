@@ -103,6 +103,19 @@ func (src Source) String() string {
 	)
 }
 
+// SubdirOutsideSourceError is returned when the path after "//" in a source resolves outside the downloaded source.
+type SubdirOutsideSourceError struct {
+	Subdir string
+}
+
+func (err SubdirOutsideSourceError) Error() string {
+	return fmt.Sprintf(
+		"The path '%s' after the double-slash (//) in the source URL resolves outside the downloaded source."+
+			" Use a path inside the downloaded source, e.g. '//modules/vpc'.",
+		err.Subdir,
+	)
+}
+
 // EncodeSourceVersion encodes a version number for the given source. When calculating a version number, we take the query
 // string of the source URL, calculate its sha1, and base 64 encode it. For remote URLs (e.g. Git URLs), this is
 // based on the assumption that the scheme/host/path of the URL (e.g. git::github.com/foo/bar) identifies the module
@@ -292,6 +305,11 @@ func NewSource(
 	encodedWorkingDir := util.EncodeBase64Sha1(canonicalWorkingDir)
 	updatedDownloadDir := filepath.Join(downloadDir, encodedWorkingDir, rootPath)
 	updatedWorkingDir := filepath.Join(updatedDownloadDir, modulePath)
+
+	if !util.HasPathPrefix(updatedWorkingDir, updatedDownloadDir) {
+		return nil, SubdirOutsideSourceError{Subdir: modulePath}
+	}
+
 	versionFile := filepath.Join(updatedDownloadDir, ".terragrunt-source-version")
 
 	return &Source{

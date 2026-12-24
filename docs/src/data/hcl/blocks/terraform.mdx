@@ -246,6 +246,7 @@ blocks:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import Since from '@components/Since.astro';
 
 The `terraform` block configures how Terragrunt runs OpenTofu/Terraform: where to get the module, which files to copy into the working directory, extra CLI arguments, and commands to run before and after `tofu`/`terraform`.
 
@@ -268,6 +269,12 @@ terraform {
 ```
 
 With a `source`, Terragrunt downloads the module into `.terragrunt-cache`, copies the unit's directory into the same place, and runs `tofu`/`terraform` there. It skips hidden files and directories in the copy unless [`include_in_copy`](/reference/hcl/blocks/terraform#include_in_copy) names them.
+
+<Since version="v1.3.0">
+
+The path after `//` must stay inside the downloaded source, e.g. `//modules/vpc`. A path that leaves it, e.g. `//../other`, is an error.
+
+</Since>
 
 ### Module sources
 
