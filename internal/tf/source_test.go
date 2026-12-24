@@ -386,16 +386,30 @@ func TestNewSourceRejectsSubdirOutsideDownloadDir(t *testing.T) {
 	testCases := []struct {
 		name   string
 		source string
+		subdir string
 	}{
-		{name: "parent", source: "git::https://example.com/acme/modules.git//.."},
-		{name: "parent-then-path", source: "git::https://example.com/acme/modules.git//../../outside"},
-		{name: "nested-then-parents", source: "git::https://example.com/acme/modules.git//vpc/../../outside?ref=v1.0.0"},
+		{name: "parent", source: "git::https://example.com/acme/modules.git//..", subdir: ".."},
+		{
+			name:   "parent-then-path",
+			source: "git::https://example.com/acme/modules.git//../../outside",
+			subdir: "../../outside",
+		},
+		{
+			name:   "nested-then-parents",
+			source: "git::https://example.com/acme/modules.git//vpc/../../outside?ref=v1.0.0",
+			subdir: "vpc/../../outside",
+		},
 		{
 			name:   "many-parents",
 			source: "git::https://example.com/acme/modules.git//" + strings.Repeat("../", 20) + "abs/path",
+			subdir: strings.Repeat("../", 20) + "abs/path",
 		},
-		{name: "cas-ref", source: "cas::sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709//../outside"},
-		{name: "local-source", source: "../modules//../outside"},
+		{
+			name:   "cas-ref",
+			source: "cas::sha1:da39a3ee5e6b4b0d3255bfef95601890afd80709//../outside",
+			subdir: "../outside",
+		},
+		{name: "local-source", source: "../modules//../outside", subdir: "../outside"},
 	}
 
 	for _, tc := range testCases {
@@ -408,9 +422,32 @@ func TestNewSourceRejectsSubdirOutsideDownloadDir(t *testing.T) {
 
 			var subdirErr tf.SubdirOutsideSourceError
 			require.ErrorAs(t, err, &subdirErr)
+			assert.Equal(t, tc.subdir, subdirErr.Subdir)
 			assert.Nil(t, src)
 		})
 	}
+}
+
+func TestNewSourceSubdirOutsideDownloadDirMessage(t *testing.T) {
+	t.Parallel()
+
+	l := logger.CreateLogger()
+
+	src, err := tf.NewSource(
+		l,
+		vfs.NewMemMapFS(),
+		"git::https://example.com/acme/modules.git//../../other",
+		t.TempDir(),
+		t.TempDir(),
+		false,
+	)
+	require.EqualError(
+		t,
+		err,
+		"The path '../../other' after the double-slash (//) in the source URL resolves outside the downloaded source."+
+			" Use a path inside the downloaded source, e.g. '//modules/vpc'.",
+	)
+	assert.Nil(t, src)
 }
 
 func TestNewSourceKeepsSubdirInsideDownloadDir(t *testing.T) {
