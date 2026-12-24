@@ -368,12 +368,14 @@ func DownloadTerraformSourceIfNecessary(
 	var previousVersion = ""
 	// read previous source version
 	// https://github.com/gruntwork-io/terragrunt/issues/1921
-	versionFileExists, err := vfs.FileExists(v.FS, terraformSource.VersionFile)
-	if err != nil {
+	versionFileInfo, err := vfs.Lstat(v.FS, terraformSource.VersionFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
 
-	if versionFileExists {
+	previousVersionUnknown := err == nil && !versionFileInfo.Mode().IsRegular()
+
+	if err == nil && !previousVersionUnknown {
 		previousVersion, err = readVersionFile(v.FS, terraformSource)
 		if err != nil {
 			return false, err
@@ -437,21 +439,18 @@ func DownloadTerraformSourceIfNecessary(
 	currentVersion, err := terraformSource.EncodeSourceVersion(l, v.FS, copyOpts...)
 	// if source versions are different or calculating version failed, create file to run init
 	// https://github.com/gruntwork-io/terragrunt/issues/1921
-	if (previousVersion != "" && previousVersion != currentVersion) || err != nil {
+	if previousVersionUnknown || (previousVersion != "" && previousVersion != currentVersion) || err != nil {
 		l.Debugf(
 			"Requesting re-init, source version has changed from %s to %s recently.",
 			previousVersion,
 			currentVersion,
 		)
 
+		const initFilePerms = 0644
+
 		initFile := filepath.Join(terraformSource.WorkingDir, ModuleInitRequiredFile)
 
-		f, createErr := v.FS.Create(initFile)
-		if createErr != nil {
-			return false, createErr
-		}
-
-		if err := f.Close(); err != nil {
+		if err := vfs.WriteFileAtomic(v.FS, initFile, nil, initFilePerms); err != nil {
 			return false, err
 		}
 	}
@@ -479,6 +478,15 @@ func AlreadyHaveLatestCode(
 		if !exists {
 			return false, nil
 		}
+	}
+
+	versionFileInfo, err := vfs.Lstat(v.FS, terraformSource.VersionFile)
+	if err != nil {
+		return false, err
+	}
+
+	if !versionFileInfo.Mode().IsRegular() {
+		return false, nil
 	}
 
 	hasFiles, err := util.DirContainsTFFiles(v.FS, terraformSource.WorkingDir)
@@ -518,7 +526,7 @@ func AlreadyHaveLatestCode(
 // that has already been downloaded is the same as the version the user is currently requesting. The version number is
 // calculated using the encodeSourceVersion method.
 func readVersionFile(fsys vfs.FS, terraformSource *tf.Source) (string, error) {
-	contents, err := vfs.ReadFile(fsys, terraformSource.VersionFile)
+	contents, err := vfs.ReadFileSharingDelete(fsys, terraformSource.VersionFile)
 	if err != nil {
 		return "", fmt.Errorf("error reading file at path %s: %w", terraformSource.VersionFile, err)
 	}
@@ -778,7 +786,7 @@ func BuildDownloadClient(
 	return getter.NewClient(l, v, clientOpts...), nil
 }
 
-// ValidateWorkingDir checks if working terraformSource.WorkingDir exists and is a directory
+// ValidateWorkingDir checks that terraformSource.WorkingDir is a directory inside terraformSource.DownloadDir.
 func ValidateWorkingDir(fsys vfs.FS, terraformSource *tf.Source) error {
 	workingLocalDir := strings.ReplaceAll(
 		terraformSource.WorkingDir,
@@ -805,6 +813,13 @@ func ValidateWorkingDir(fsys vfs.FS, terraformSource *tf.Source) error {
 		}
 	}
 
+	if !vfs.Within(fsys, terraformSource.DownloadDir, terraformSource.WorkingDir) {
+		return WorkingDirOutsideSource{
+			Dir:    workingLocalDir,
+			Source: redact.NewURL(terraformSource.CanonicalSourceURL.String()).String(),
+		}
+	}
+
 	return nil
 }
 
@@ -828,6 +843,21 @@ type WorkingDirNotDir struct {
 
 func (err WorkingDirNotDir) Error() string {
 	return fmt.Sprintf("Valid working dir %s from source %s", err.Dir, err.Source)
+}
+
+// WorkingDirOutsideSource is returned by [ValidateWorkingDir] when a symlink leads out of the downloaded source.
+type WorkingDirOutsideSource struct {
+	Source string
+	Dir    string
+}
+
+func (err WorkingDirOutsideSource) Error() string {
+	return fmt.Sprintf(
+		"Working dir %s from source %s resolves through a symlink to a path outside the downloaded source. "+
+			"Point the source at a directory inside the repository",
+		err.Dir,
+		err.Source,
+	)
 }
 
 // DownloadingTerraformSourceErr is the error for a terraform source that failed to download. It wraps the

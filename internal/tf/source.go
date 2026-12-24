@@ -227,7 +227,7 @@ func (src Source) WriteVersionFile(
 
 	const ownerReadWriteGroupReadPerms = 0640
 
-	return vfs.WriteFile(fsys, src.VersionFile, []byte(version), ownerReadWriteGroupReadPerms)
+	return vfs.WriteFileAtomic(fsys, src.VersionFile, []byte(version), ownerReadWriteGroupReadPerms)
 }
 
 // NewSource takes the given source path and create a Source struct from it, including the folder where the source should

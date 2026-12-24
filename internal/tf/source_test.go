@@ -544,6 +544,36 @@ func TestWriteVersionFileUsesSuppliedFilesystem(t *testing.T) {
 	assert.Equal(t, want, string(got))
 }
 
+func TestWriteVersionFileReplacesSymlink(t *testing.T) {
+	t.Parallel()
+
+	l := logger.CreateLogger()
+
+	src, fsys, _ := memSource(t, l)
+
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	require.NoError(t, vfs.WriteFile(fsys, outside, []byte("keep"), 0644))
+	require.NoError(t, fsys.MkdirAll(src.DownloadDir, 0755))
+	require.NoError(t, vfs.Symlink(fsys, outside, src.VersionFile))
+
+	require.NoError(t, src.WriteVersionFile(l, fsys))
+
+	kept, err := vfs.ReadFile(fsys, outside)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(kept))
+
+	info, err := vfs.Lstat(fsys, src.VersionFile)
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular())
+
+	want, err := src.EncodeSourceVersion(l, fsys)
+	require.NoError(t, err)
+
+	got, err := vfs.ReadFile(fsys, src.VersionFile)
+	require.NoError(t, err)
+	assert.Equal(t, want, string(got))
+}
+
 // memSource stages a source tree that exists only in the returned filesystem, so a
 // caller that reaches for the real disk instead finds nothing.
 func memSource(t *testing.T, l log.Logger) (*tf.Source, vfs.FS, string) {

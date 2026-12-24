@@ -1106,6 +1106,34 @@ func TestWriteInitFingerprintCreatesTheDataDir(t *testing.T) {
 	assert.Equal(t, written, read)
 }
 
+func TestWriteInitFingerprintReplacesSymlink(t *testing.T) {
+	t.Parallel()
+
+	fsys := vfs.NewMemMapFS()
+	dataDir := "/work/unit/.terraform"
+	outside := "/outside/file.txt"
+	path := filepath.Join(dataDir, tf.InitFingerprintFile)
+
+	require.NoError(t, vfs.WriteFile(fsys, outside, []byte("keep"), 0o644))
+	require.NoError(t, fsys.MkdirAll(dataDir, 0o755))
+	require.NoError(t, vfs.Symlink(fsys, outside, path))
+
+	written := tf.InitFingerprint{Files: "abc", Config: "def", Inputs: "ghi", InputVars: "a,b"}
+	require.NoError(t, tf.WriteInitFingerprint(fsys, dataDir, written))
+
+	kept, err := vfs.ReadFile(fsys, outside)
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(kept))
+
+	info, err := vfs.Lstat(fsys, path)
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular())
+
+	read, err := tf.ReadInitFingerprint(fsys, dataDir)
+	require.NoError(t, err)
+	assert.Equal(t, written, read)
+}
+
 func TestReadInitFingerprint(t *testing.T) {
 	t.Parallel()
 

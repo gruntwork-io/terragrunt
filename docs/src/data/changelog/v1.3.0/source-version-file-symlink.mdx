@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Symlinks in a downloaded module no longer redirect Terragrunt writes outside `.terragrunt-cache`
+
+If a downloaded module contained a symlink named `.terragrunt-source-version`, `.terragrunt-init-required` or `.terraform/terragrunt-init-fingerprint`, Terragrunt followed the link and overwrote its target. Terragrunt now replaces the symlink with a regular file.
+
+If the `//subdir` part of a source resolved through a symlink to a directory outside the downloaded source, Terragrunt copied the unit files into that directory. Terragrunt now returns an error. A symlink that stays inside the downloaded source works as before.
