@@ -2,6 +2,8 @@ package getter
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	getter "github.com/hashicorp/go-getter/v2"
 
@@ -45,7 +47,7 @@ func Download(ctx context.Context, c *Client, req *Request) (*GetResult, error) 
 
 	res, err := c.Get(ctx, req)
 	if err != nil {
-		return nil, redactSourceError(err, src, req.Src)
+		return nil, joinCopyRefusal(c, redactSourceError(err, src, req.Src))
 	}
 
 	return res, nil
@@ -95,4 +97,18 @@ func GetFile(
 		Dst:     dst,
 		GetMode: ModeFile,
 	})
+}
+
+// joinCopyRefusal wraps the refusal of c's file getter in err when go-getter kept only its text.
+func joinCopyRefusal(c *Client, err error) error {
+	for _, g := range c.Getters {
+		fileCopy, ok := g.(*FileCopyGetter)
+		if !ok || fileCopy.refusal == nil || errors.Is(err, fileCopy.refusal) {
+			continue
+		}
+
+		return fmt.Errorf("%w: %w", fileCopy.refusal, err)
+	}
+
+	return err
 }

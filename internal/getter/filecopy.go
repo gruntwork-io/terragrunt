@@ -3,6 +3,7 @@ package getter
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"path"
@@ -79,8 +80,10 @@ const maxSourceEntries = 50_000
 // FileCopyGetter implements the v2 [getter.Getter] interface. Construct via
 // newFileCopyGetter so FS is populated.
 type FileCopyGetter struct {
-	Logger                 log.Logger
-	FS                     vfs.FS
+	Logger log.Logger
+	FS     vfs.FS
+	// refusal is the error of the symlink check in the last Get.
+	refusal                error
 	SymlinkCheckSubdir     string
 	IncludeInCopy          []string
 	ExcludeFromCopy        []string
@@ -124,15 +127,8 @@ func (g *FileCopyGetter) Get(_ context.Context, req *getter.Request) error {
 	}
 
 	dir, rel, err := refuseEscapingSymlinks(g.Logger, g.FS, path, g.SymlinkCheckSubdir, copyOpts...)
-	if err != nil {
-		return err
-	}
+	g.refusal = err
 
-	if err := g.FS.MkdirAll(req.Dst, dstDirPerms); err != nil {
-		return err
-	}
-
-	dst, err := vfs.EvalSymlinks(g.FS, req.Dst)
 	if err != nil {
 		return err
 	}
@@ -141,7 +137,7 @@ func (g *FileCopyGetter) Get(_ context.Context, req *getter.Request) error {
 		g.Logger,
 		g.FS,
 		dir,
-		filepath.Join(dst, rel),
+		filepath.Join(vfs.ResolveForCompare(g.FS, req.Dst), rel),
 		SourceManifestName,
 		copyOpts...,
 	)
@@ -316,9 +312,15 @@ func refuseEscapingSymlinks(
 func matchSubdir(fsys vfs.FS, source, subdir string) (string, error) {
 	pattern := path.Clean(strings.TrimLeft(filepath.ToSlash(subdir), "/"))
 
-	matches, err := fs.Glob(sourceFS{fsys: fsys, root: source}, pattern)
+	var limitErr error
+
+	matches, err := fs.Glob(sourceFS{fsys: fsys, limitErr: &limitErr, root: source}, pattern)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrSubdirNotResolved, err)
+	}
+
+	if limitErr != nil {
+		return "", limitErr
 	}
 
 	if len(matches) != 1 {
@@ -331,7 +333,9 @@ func matchSubdir(fsys vfs.FS, source, subdir string) (string, error) {
 // sourceFS is the [fs.ReadDirFS] view of the directory root in fsys.
 type sourceFS struct {
 	fsys vfs.FS
-	root string
+	// limitErr receives the error for a directory over the entry limit, which [fs.Glob] ignores.
+	limitErr *error
+	root     string
 }
 
 func (s sourceFS) Open(name string) (fs.File, error) {
@@ -347,7 +351,55 @@ func (s sourceFS) ReadDir(name string) ([]fs.DirEntry, error) {
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrInvalid}
 	}
 
-	return vfs.ReadDir(s.fsys, filepath.Join(s.root, filepath.FromSlash(name)))
+	dir := filepath.Join(s.root, filepath.FromSlash(name))
+	if err := vfs.ValidateResolvedSymlinkTarget(s.fsys, s.root, dir); err != nil {
+		return nil, err
+	}
+
+	entries, err := readDirAtMost(s.fsys, dir, maxSourceEntries)
+	if errors.Is(err, SourceTooLargeError{Limit: maxSourceEntries}) {
+		*s.limitErr = err
+	}
+
+	return entries, err
+}
+
+// readDirAtMost returns the sorted entries of dir; returns [SourceTooLargeError] when dir has more than limit.
+func readDirAtMost(fsys vfs.FS, dir string, limit int) (_ []fs.DirEntry, retErr error) {
+	f, err := fsys.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() {
+		if err := f.Close(); err != nil && retErr == nil {
+			retErr = err
+		}
+	}()
+
+	reader, ok := f.(fs.ReadDirFile)
+	if !ok {
+		return vfs.ReadDir(fsys, dir)
+	}
+
+	var entries []fs.DirEntry
+
+	for len(entries) <= limit {
+		batch, err := reader.ReadDir(limit + 1 - len(entries))
+		entries = append(entries, batch...)
+
+		if errors.Is(err, io.EOF) || err == nil && len(batch) == 0 {
+			slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+
+			return entries, nil
+		}
+
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return nil, SourceTooLargeError{Limit: maxSourceEntries}
 }
 
 func refuseEscapingSymlinksIn(
@@ -361,7 +413,7 @@ func refuseEscapingSymlinksIn(
 		return SourceTooDeepError{Path: filepath.ToSlash(rel), Limit: maxSourceDepth}
 	}
 
-	entries, err := vfs.ReadDir(fsys, chain[len(chain)-1])
+	entries, err := readDirAtMost(fsys, chain[len(chain)-1], maxSourceEntries-*seen)
 	if err != nil {
 		return err
 	}

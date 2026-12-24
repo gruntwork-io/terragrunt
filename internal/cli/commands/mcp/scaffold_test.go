@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	tgmcp "github.com/gruntwork-io/terragrunt/internal/cli/commands/mcp"
@@ -474,7 +475,7 @@ func TestScaffoldRefusesAMountedSMBSourceLinkingOutsideItself(t *testing.T) {
 			callToolRefused(t, session, "scaffold", map[string]any{
 				"source":        "smb://host/.." + dir + tc.path,
 				"output_folder": "live/app",
-			}, getter.SymlinkEscapesSourceError{Path: tc.link})
+			}, tgmcp.ErrScaffoldUnsafeTemplate)
 
 			assert.NoDirExists(t, filepath.Join(dir, "live"))
 		})
@@ -516,6 +517,8 @@ func TestScaffoldLeavesOutGeneratedDirectoriesWithLinksOutOfAUnit(t *testing.T) 
 		".terragrunt-stack",
 		"nested/.terragrunt-cache",
 		"nested/.terragrunt-stack",
+		".terraform",
+		"nested/.terraform",
 	} {
 		t.Run(generated, func(t *testing.T) {
 			t.Parallel()
@@ -523,8 +526,9 @@ func TestScaffoldLeavesOutGeneratedDirectoriesWithLinksOutOfAUnit(t *testing.T) 
 			fsys := vfs.NewOSFS()
 			outside := writeTree(t, map[string]string{"secret.txt": "secret\n"})
 			dir := writeTree(t, map[string]string{
-				"units/app/terragrunt.hcl":    unitValuesConfig,
-				"units/app/nested/common.hcl": "# common\n",
+				"units/app/terragrunt.hcl":      unitValuesConfig,
+				"units/app/nested/common.hcl":   "# common\n",
+				"units/app/.terraform.lock.hcl": "# lock\n",
 			})
 			link := filepath.Join(dir, "units", "app", filepath.FromSlash(generated), "provider")
 			require.NoError(t, fsys.MkdirAll(filepath.Dir(link), 0o755))
@@ -540,6 +544,7 @@ func TestScaffoldLeavesOutGeneratedDirectoriesWithLinksOutOfAUnit(t *testing.T) 
 
 			assert.Equal(t, "unit", out.Kind)
 			assert.Equal(t, "# common\n", readTreeFile(t, filepath.Join(dir, "live", "app", "nested", "common.hcl")))
+			assert.Equal(t, "# lock\n", readTreeFile(t, filepath.Join(dir, "live", "app", ".terraform.lock.hcl")))
 			assert.NoDirExists(t, filepath.Join(dir, "live", "app", filepath.FromSlash(generated)))
 		})
 	}
@@ -602,6 +607,30 @@ func TestScaffoldCopiesAUnitFromARemoteArchiveWithReadOnlyDirectories(t *testing
 	left, err := vfs.ReadDir(vfs.NewOSFS(), tempDir)
 	require.NoError(t, err)
 	assert.Empty(t, left)
+}
+
+func TestScaffoldRefusesASubdirectoryOutsideARemoteSourceBeforeTheDownload(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+
+	client := vhttp.NewMemClient(func(_ context.Context, _ *http.Request) (*http.Response, error) {
+		requests.Add(1)
+
+		return vhttp.Respond(http.StatusNotFound, nil, nil), nil
+	})
+
+	dir := t.TempDir()
+	tempDir := t.TempDir()
+	v := venvtest.NewWithOSFS().WithTempDir(func() string { return tempDir }).WithHTTP(client)
+	session := newTestSessionWith(t, dir, v, func(o *tgmcp.Options) { o.Allow = []string{"fs-rw", "http"} }, nil)
+
+	callToolRefused(t, session, "scaffold", map[string]any{
+		"source":        "https://example.com/units.tar.gz//../outside",
+		"output_folder": "live/app",
+	}, getter.ErrSubdirNotResolved)
+
+	assert.Zero(t, requests.Load())
 }
 
 func TestScaffoldCopiesAUnitFromASubdirectoryBesideALinkOutOfTheRepository(t *testing.T) {

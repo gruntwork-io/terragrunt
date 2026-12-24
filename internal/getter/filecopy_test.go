@@ -1,9 +1,12 @@
 package getter_test
 
 import (
+	"errors"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -429,6 +432,41 @@ func TestFileCopyGetterRefusesADestinationInsideASourceReachedThroughALink(t *te
 
 	var insideErr util.CopyDestinationInsideSourceError
 	require.ErrorAs(t, err, &insideErr)
+	assert.NoDirExists(t, filepath.Join(base, "src", "tmp"))
+}
+
+func TestFileCopyGetterDoesNotListADirectoryOutsideTheSource(t *testing.T) {
+	t.Parallel()
+
+	base := newSymlinkTree(t, map[string]string{"src/lnk": "/outside"})
+	g := tggetter.NewFileCopyGetter(vfs.NewOSFS()).
+		WithRefuseEscapingSymlinks(true).
+		WithSymlinkCheckSubdir("lnk/secret*")
+
+	err := download(t, g, fileSourceURL(filepath.Join(base, "src")), filepath.Join(base, "dst"), getter.ModeDir)
+	require.ErrorIs(t, err, tggetter.ErrSubdirNotResolved)
+	assert.NotContains(t, err.Error(), "secret.txt")
+}
+
+func TestFileCopyGetterStopsTheReadOfAnEndlessDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, subdir := range []string{"", "a*"} {
+		t.Run("subdir "+subdir, func(t *testing.T) {
+			t.Parallel()
+
+			base := newSymlinkTree(t, nil)
+			src := filepath.Join(base, "src")
+			g := tggetter.NewFileCopyGetter(endlessDirFS{FS: vfs.NewOSFS(), dir: src}).
+				WithRefuseEscapingSymlinks(true).
+				WithSymlinkCheckSubdir(subdir)
+
+			err := download(t, g, fileSourceURL(src), filepath.Join(base, "dst"), getter.ModeDir)
+
+			var sizeErr tggetter.SourceTooLargeError
+			require.ErrorAs(t, err, &sizeErr)
+		})
+	}
 }
 
 func TestFileCopyGetterMatchesTheSubdirectoryInASourceWithBrackets(t *testing.T) {
@@ -501,4 +539,36 @@ func newSymlinkTree(t *testing.T, links map[string]string) string {
 	}
 
 	return base
+}
+
+// endlessDirFS has one directory with no last entry.
+type endlessDirFS struct {
+	vfs.FS
+	dir string
+}
+
+func (f endlessDirFS) Open(name string) (vfs.File, error) {
+	file, err := f.FS.Open(name)
+	if err != nil || name != f.dir {
+		return file, err
+	}
+
+	return endlessDir{File: file}, nil
+}
+
+type endlessDir struct {
+	vfs.File
+}
+
+func (d endlessDir) ReadDir(n int) ([]fs.DirEntry, error) {
+	if n <= 0 {
+		return nil, errors.New("the read has no limit")
+	}
+
+	info, err := d.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.Repeat([]fs.DirEntry{fs.FileInfoToDirEntry(info)}, n), nil
 }

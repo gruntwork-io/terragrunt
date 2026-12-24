@@ -873,7 +873,10 @@ func fetchScaffoldSource(
 		WithRefuseEscapingSymlinks(opts.ScaffoldRefuseEscapingSymlinks)
 
 	if opts.ScaffoldRefuseEscapingSymlinks {
-		fileCopy.WithExcludeFromCopy(hclparse.StackDir, "**/"+hclparse.StackDir)
+		fileCopy.WithExcludeFromCopy(
+			hclparse.StackDir, "**/"+hclparse.StackDir,
+			util.TerraformCacheDir, "**/"+util.TerraformCacheDir,
+		)
 	}
 
 	base, subDir := getter.SourceDirSubdir(src)
@@ -886,6 +889,10 @@ func fetchScaffoldSource(
 		}
 
 		if !tf.IsLocalSource(baseURL) {
+			if !filepath.IsLocal(strings.TrimLeft(subDir, "/")) {
+				return fmt.Errorf("%w: %q leads out of the source", getter.ErrSubdirNotResolved, subDir)
+			}
+
 			parent, err := vfs.MkdirTemp(v.FS, v.Platform.TempDir(), "scaffold-source")
 			if err != nil {
 				return err
