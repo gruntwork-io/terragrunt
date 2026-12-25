@@ -80,9 +80,9 @@ func TestExecScaffoldChecksTheLinksOfARedirectedSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			outside := writeTree(t, map[string]string{"common.hcl": "# common\n"})
+			outside := writeTree(t, map[string]string{"common.hcl": "# common"})
 			repo := writeTree(t, map[string]string{
-				"shared/common.hcl":        "# common\n",
+				"shared/common.hcl":        "# common",
 				"units/app/terragrunt.hcl": unitValuesConfig,
 			})
 
@@ -127,7 +127,7 @@ func TestExecScaffoldChecksTheLinksOfARedirectedSource(t *testing.T) {
 			var out scaffoldOutput
 
 			callTool(t, session, "scaffold", args, &out)
-			assert.Equal(t, "# common\n", readTreeFile(t, filepath.Join(dir, "live", "app", "common.hcl")))
+			assert.Equal(t, "# common", readTreeFile(t, filepath.Join(dir, "live", "app", "common.hcl")))
 		})
 	}
 }
