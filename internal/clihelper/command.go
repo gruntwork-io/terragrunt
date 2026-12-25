@@ -278,16 +278,13 @@ func (cmd *Command) flagSetParse(
 		// cut off the args
 		var notFoundMatch bool
 
-		for i, arg := range args {
-			// `--var=input=from_env` trims to `var`
-			trimmed, _, _ := strings.Cut(strings.Trim(arg, "-"), "=")
-			if trimmed == undefArg {
-				undefArgs = append(undefArgs, arg)
-				notFoundMatch = true
-				args = args[i+1:]
-
-				break
-			}
+		// The failed Parse leaves the args after the undefined flag in flagSet.Args(),
+		// so the undefined flag is the arg right before them. Matching by name instead
+		// could pick a flag value that happens to have the same name.
+		if i := len(args) - len(flagSet.Args()) - 1; i >= 0 && i < len(args) {
+			undefArgs = append(undefArgs, args[i])
+			notFoundMatch = true
+			args = args[i+1:]
 		}
 
 		if !cmd.DisabledErrorOnUndefinedFlag && !ctx.shellComplete {

@@ -163,6 +163,107 @@ func TestCommandRun(t *testing.T) {
 				},
 			}
 		},
+		func(action TestActionFunc, skip clihelper.ActionFunc) TestCase {
+			// The value of the global `--working-dir` flag has the same name as the
+			// subcommand `--queue-include-dir` flag, it must not be mistaken for it.
+			var queueIncludeDir string
+
+			return TestCase{
+				args: []string{"cmd-run", "--working-dir", "queue-include-dir", "--queue-include-dir", "foo", "plan"},
+				command: clihelper.Command{
+					Flags: clihelper.Flags{
+						&clihelper.GenericFlag[string]{Name: "working-dir"},
+					},
+					Before: action(1, nil),
+					Action: skip,
+					After:  action(5, nil),
+					Subcommands: clihelper.Commands{
+						&clihelper.Command{
+							Name: "cmd-run",
+							Flags: clihelper.Flags{
+								&clihelper.GenericFlag[string]{Name: "queue-include-dir", Destination: &queueIncludeDir},
+							},
+							Before: action(2, nil),
+							Action: func(ctx context.Context, cliCtx *clihelper.Context) error {
+								if queueIncludeDir != "foo" {
+									return fmt.Errorf("unexpected queue-include-dir value %q", queueIncludeDir)
+								}
+
+								return action(3, []string{"plan"})(ctx, cliCtx)
+							},
+							After:                        action(4, nil),
+							DisabledErrorOnUndefinedFlag: true,
+						},
+					},
+				},
+			}
+		},
+		func(action TestActionFunc, skip clihelper.ActionFunc) TestCase {
+			// The value of the subcommand `--queue-include-dir` flag has the same name
+			// as the undefined `-out` flag, it must not be mistaken for it.
+			var queueIncludeDir string
+
+			return TestCase{
+				args: []string{"cmd-run", "--queue-include-dir", "out", "-out", "x"},
+				command: clihelper.Command{
+					Before: action(1, nil),
+					Action: skip,
+					After:  action(5, nil),
+					Subcommands: clihelper.Commands{
+						&clihelper.Command{
+							Name: "cmd-run",
+							Flags: clihelper.Flags{
+								&clihelper.GenericFlag[string]{Name: "queue-include-dir", Destination: &queueIncludeDir},
+							},
+							Before: action(2, nil),
+							Action: func(ctx context.Context, cliCtx *clihelper.Context) error {
+								if queueIncludeDir != "out" {
+									return fmt.Errorf("unexpected queue-include-dir value %q", queueIncludeDir)
+								}
+
+								return action(3, []string{"-out", "x"})(ctx, cliCtx)
+							},
+							After:                        action(4, nil),
+							DisabledErrorOnUndefinedFlag: true,
+						},
+					},
+				},
+			}
+		},
+		func(action TestActionFunc, skip clihelper.ActionFunc) TestCase {
+			// Same as the first case, but the `--working-dir` value also looks like the flag.
+			var queueIncludeDir string
+
+			return TestCase{
+				args: []string{"cmd-run", "--working-dir", "--queue-include-dir=bar", "--queue-include-dir", "foo", "plan"},
+				command: clihelper.Command{
+					Flags: clihelper.Flags{
+						&clihelper.GenericFlag[string]{Name: "working-dir"},
+					},
+					Before: action(1, nil),
+					Action: skip,
+					After:  action(5, nil),
+					Subcommands: clihelper.Commands{
+						&clihelper.Command{
+							Name: "cmd-run",
+							Flags: clihelper.Flags{
+								&clihelper.GenericFlag[string]{Name: "queue-include-dir", Destination: &queueIncludeDir},
+							},
+							Before: action(2, nil),
+							Action: func(ctx context.Context, cliCtx *clihelper.Context) error {
+								if queueIncludeDir != "foo" {
+									return fmt.Errorf("unexpected queue-include-dir value %q", queueIncludeDir)
+								}
+
+								return action(3, []string{"plan"})(ctx, cliCtx)
+							},
+							After:                        action(4, nil),
+							DisabledErrorOnUndefinedFlag: true,
+						},
+					},
+				},
+			}
+		},
 	}
 
 	for i, tcFn := range testCaseFuncs {
