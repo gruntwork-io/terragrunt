@@ -229,15 +229,22 @@ func buildGetters(b *builder) []Getter {
 		out = append(out, b.oci)
 	}
 
+	var linkFS vfs.FS
+	if fileGetter.RefuseEscapingSymlinks {
+		linkFS = fileGetter.FS
+	}
+
 	gitGetter := NewGitGetter(b.v)
 
 	var httpGetter Getter = &HTTPSchemeGetter{
 		Inner:  newHTTPGetter(b.httpClient, b.httpExtraHeader),
+		linkFS: linkFS,
 		Scheme: SchemeHTTP,
 	}
 
 	var httpsGetter Getter = &HTTPSchemeGetter{
 		Inner:  newHTTPGetter(b.httpClient, b.httpsExtraHeader),
+		linkFS: linkFS,
 		Scheme: SchemeHTTPS,
 	}
 

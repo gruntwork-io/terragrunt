@@ -34,6 +34,7 @@ import (
 	"github.com/gruntwork-io/boilerplate/templates"
 	"github.com/gruntwork-io/boilerplate/variables"
 	"github.com/gruntwork-io/terragrunt/internal/getter"
+	"github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 )
 
@@ -302,7 +303,7 @@ func Prepare(
 		Collect(ctx, l, "scaffold_get_module", map[string]any{
 			"module_url": resolvedURL,
 		}, func(ctx context.Context, l log.Logger) error {
-			if getErr := fetchScaffoldSource(ctx, l, v, tempDir, resolvedURL); getErr != nil {
+			if getErr := fetchScaffoldSource(ctx, l, v, opts, tempDir, resolvedURL); getErr != nil {
 				return fmt.Errorf("downloading scaffold module from %s: %w", resolvedURL, getErr)
 			}
 
@@ -824,6 +825,7 @@ func downloadTemplate(
 				ctx,
 				l,
 				v,
+				opts,
 				templateDir,
 				baseURL.String(),
 			); getErr != nil {
@@ -857,16 +859,92 @@ func downloadTemplate(
 }
 
 // fetchScaffoldSource downloads the module or template at src into dst.
-func fetchScaffoldSource(ctx context.Context, l log.Logger, v *venv.Venv, dst, src string) error {
+func fetchScaffoldSource(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	opts *options.TerragruntOptions,
+	dst, src string,
+) error {
 	fileCopy := getter.NewFileCopyGetter(v.FS).
 		WithLogger(l).
-		WithIncludeInCopy(".*", "**/.*")
+		WithIncludeInCopy(".*", "**/.*").
+		WithFastCopy(opts.ScaffoldRefuseEscapingSymlinks).
+		WithRefuseEscapingSymlinks(opts.ScaffoldRefuseEscapingSymlinks)
+
+	if opts.ScaffoldRefuseEscapingSymlinks {
+		fileCopy.WithExcludeFromCopy(
+			hclparse.StackDir, "**/"+hclparse.StackDir,
+			util.TerraformCacheDir, "**/"+util.TerraformCacheDir,
+		)
+	}
+
+	base, subDir := getter.SourceDirSubdir(src)
+	if opts.ScaffoldRefuseEscapingSymlinks && subDir != "" {
+		fileCopy.WithSymlinkCheckSubdir(subDir)
+
+		baseURL, err := getter.URLParse(base)
+		if err != nil {
+			return err
+		}
+
+		if !tf.IsLocalSource(baseURL) {
+			if !filepath.IsLocal(strings.TrimLeft(subDir, "/")) {
+				return fmt.Errorf("%w: %q leads out of the source", getter.ErrSubdirNotResolved, subDir)
+			}
+
+			parent, err := vfs.MkdirTemp(v.FS, v.Platform.TempDir(), "scaffold-source")
+			if err != nil {
+				return err
+			}
+
+			defer func() {
+				if err := v.FS.RemoveAll(parent); err != nil {
+					l.Warnf("Failed to clean up dir %s: %v", parent, err)
+				}
+			}()
+
+			fetched := filepath.Join(parent, "source")
+
+			if _, err := getter.GetAny(ctx, l, v, fetched, base, getter.WithFileCopy(fileCopy)); err != nil {
+				return err
+			}
+
+			if err := makeDirsWritable(v.FS, fetched); err != nil {
+				return err
+			}
+
+			src = getter.FileURL(fetched).String() + "//" + subDir
+		}
+	}
 
 	if _, err := getter.GetAny(ctx, l, v, dst, src, getter.WithFileCopy(fileCopy)); err != nil {
 		return err
 	}
 
 	return removeSourceManifests(v.FS, dst)
+}
+
+// makeDirsWritable gives the owner full access to dir and each directory under it.
+func makeDirsWritable(fsys vfs.FS, dir string) error {
+	const ownerPerms = 0o700
+
+	return vfs.WalkDir(fsys, dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if !d.IsDir() {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		return fsys.Chmod(path, info.Mode().Perm()|ownerPerms)
+	})
 }
 
 // removeSourceManifests deletes every source manifest under dir. Copying a

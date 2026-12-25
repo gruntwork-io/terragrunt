@@ -14,6 +14,7 @@ import (
 
 	bpconfig "github.com/gruntwork-io/boilerplate/config"
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/scaffold"
+	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/view/tui"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -186,6 +187,7 @@ func scaffoldInto(
 	opts.NoDependencyPrompt = true
 	opts.NoShell = true
 	opts.NoHooks = true
+	opts.ScaffoldRefuseEscapingSymlinks = true
 	opts.ScaffoldVarFiles = varFiles
 
 	for _, name := range slices.Sorted(maps.Keys(input.Vars)) {
@@ -200,6 +202,14 @@ func scaffoldInto(
 	opts.ScaffoldRootFileName = scaffold.GetDefaultRootFileName(ctx, cv.FS, opts)
 
 	plan, err := scaffold.Prepare(ctx, l, cv, s, opts, input.Source, input.Template)
+	if linkErr, ok := errors.AsType[getter.SymlinkEscapesSourceError](err); ok {
+		return scaffoldOutput{}, fmt.Errorf(
+			"%w: %s links outside the source",
+			ErrScaffoldUnsafeTemplate,
+			tui.SanitizeLabel(linkErr.Path),
+		)
+	}
+
 	if err != nil {
 		return scaffoldOutput{}, scaffoldExplainDenials(err, d.rec)
 	}

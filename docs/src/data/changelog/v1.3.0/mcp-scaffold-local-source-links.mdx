@@ -1,0 +1,18 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### The `mcp` `scaffold` tool refuses symlinks that lead out of a source
+
+The [`mcp`](/reference/cli/commands/mcp) `scaffold` tool could copy a file from outside its source into `output_folder`. This happened when a local source or template, a remote source with a `//` subdirectory, or a source that a server redirected to a `//` subdirectory held a symlink to a path outside it. Terragrunt followed the symlink during the copy, before the tool checked for it.
+
+The tool now checks for these symlinks before it follows them, and writes nothing when it finds one:
+
+```text
+the scaffold tool does not render this source: leak.txt links outside the source
+```
+
+The tool leaves `.terraform` and `.terragrunt-stack` directories out of these copies, as it already did with `.terragrunt-cache`. A module or unit that has been run can have symlinks there to a provider cache outside it, and still works as a source. The tool refuses a source in which this check visits more than 50,000 files and directories.
+
+The [`scaffold`](/reference/cli/commands/scaffold) command is unchanged.
