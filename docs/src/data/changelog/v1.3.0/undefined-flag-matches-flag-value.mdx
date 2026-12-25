@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### A flag value with the name of a flag is no longer taken for that flag
+
+When Terragrunt met a flag it does not define, e.g. an OpenTofu flag like `-out`, it looked for that flag in the arguments by name. A value of another flag with the same name matched first, so the arguments were cut at the wrong place. This happened when the value belonged to a global flag, e.g. `--working-dir queue-include-dir --queue-include-dir foo -- plan`, and when it belonged to a flag of the command, e.g. `terragrunt plan --queue-include-dir out -out x`, which passed `out` to OpenTofu as an extra argument.
+
+Terragrunt now takes the undefined flag at the position where flag parsing stopped, so flag values are no longer mistaken for flags.
