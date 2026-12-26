@@ -671,9 +671,9 @@ func getPathFromRepoRoot(ctx context.Context, _ log.Logger, v *venv.Venv, pctx *
 		return "", fmt.Errorf("getting git top level dir: %w", err)
 	}
 
-	repoAbsPath = logicalRepoRoot(v.FS, repoAbsPath, pctx.WorkingDir)
+	repoAbsPath, workingDir := alignWithRepoRoot(v.FS, repoAbsPath, pctx.WorkingDir)
 
-	repoRelPath, err := filepath.Rel(repoAbsPath, pctx.WorkingDir)
+	repoRelPath, err := filepath.Rel(repoAbsPath, workingDir)
 	if err != nil {
 		return "", fmt.Errorf("computing path relative to repo root: %w", err)
 	}
@@ -688,9 +688,9 @@ func getPathToRepoRoot(ctx context.Context, _ log.Logger, v *venv.Venv, pctx *Pa
 		return "", fmt.Errorf("getting git top level dir: %w", err)
 	}
 
-	repoAbsPath = logicalRepoRoot(v.FS, repoAbsPath, pctx.WorkingDir)
+	repoAbsPath, workingDir := alignWithRepoRoot(v.FS, repoAbsPath, pctx.WorkingDir)
 
-	repoRootPathAbs, err := filepath.Rel(pctx.WorkingDir, repoAbsPath)
+	repoRootPathAbs, err := filepath.Rel(workingDir, repoAbsPath)
 	if err != nil {
 		return "", fmt.Errorf("computing path to repo root: %w", err)
 	}
@@ -698,19 +698,34 @@ func getPathToRepoRoot(ctx context.Context, _ log.Logger, v *venv.Venv, pctx *Pa
 	return strings.TrimSpace(repoRootPathAbs), nil
 }
 
-// logicalRepoRoot returns the ancestor of workingDir that resolves to repoRoot, so the repository root is spelled
-// the way workingDir spells it. [git.GoRepoRoot] resolves symlinks, so for a working directory reached through a
-// symlink its answer shares no prefix with workingDir. Returns repoRoot when no ancestor of workingDir resolves to it.
-func logicalRepoRoot(fsys vfs.FS, repoRoot, workingDir string) string {
+// alignWithRepoRoot returns repoRoot and workingDir spelled so that one contains the other. [git.GoRepoRoot] resolves
+// symlinks, so for a working directory reached through a symlink its answer shares no prefix with workingDir.
+//
+// The root becomes the topmost ancestor of workingDir that resolves to repoRoot, so a symlink inside the repository
+// that points back at its root stays part of the path. When workingDir is reached through a symlink to a directory
+// below the root, no ancestor resolves to the root, and workingDir is resolved instead.
+func alignWithRepoRoot(fsys vfs.FS, repoRoot, workingDir string) (string, string) {
+	if rel, err := filepath.Rel(repoRoot, workingDir); err == nil && filepath.IsLocal(rel) {
+		return repoRoot, workingDir
+	}
+
+	logicalRoot := ""
+
 	for dir := filepath.Clean(workingDir); ; dir = filepath.Dir(dir) {
-		if dir == repoRoot || vfs.ResolveForCompare(fsys, dir) == repoRoot {
-			return dir
+		if vfs.ResolveForCompare(fsys, dir) == repoRoot {
+			logicalRoot = dir
 		}
 
 		if filepath.Dir(dir) == dir {
-			return repoRoot
+			break
 		}
 	}
+
+	if logicalRoot != "" {
+		return logicalRoot, workingDir
+	}
+
+	return repoRoot, vfs.ResolveForCompare(fsys, workingDir)
 }
 
 // GetTerragruntDir returns the directory where the Terragrunt configuration file lives.

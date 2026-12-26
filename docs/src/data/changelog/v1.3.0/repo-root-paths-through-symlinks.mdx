@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `get_path_from_repo_root()` and `get_path_to_repo_root()` stay inside the repository when run through a symlink
+
+When the working directory was reached through a symlink to the repository, or to a directory in it, both functions returned a path that left the repository. For a repository at `/src/repo` with a symlink at `/ws/link`, `get_path_from_repo_root()` in `/ws/link/live/app` returned `../../ws/link/live/app`.
+
+It now returns `live/app`, the same value as in `/src/repo/live/app`. Remote state keys built from the old value change, because they no longer contain the path of the symlink. Paths that go through a symlink inside the repository are unchanged.

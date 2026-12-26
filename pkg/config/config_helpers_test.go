@@ -2874,9 +2874,8 @@ func TestTerraformOutputJSONToCtyValueMapRejectsKeysThatNormalizeToTheSameString
 
 // TestHCLRepoRootPathsThroughSymlink pins that get_path_from_repo_root() and
 // get_path_to_repo_root() return paths inside the repository when the working
-// directory is reached through a symlink to the repository. The repository
-// root lookup resolves symlinks, so the working directory has to be compared
-// in the same form.
+// directory is reached through a symlink. The repository root lookup resolves
+// symlinks, so the working directory has to be compared in the same form.
 func TestHCLRepoRootPathsThroughSymlink(t *testing.T) {
 	t.Parallel()
 
@@ -2884,32 +2883,81 @@ func TestHCLRepoRootPathsThroughSymlink(t *testing.T) {
 		t.Skip("os.Symlink on Windows requires special permissions")
 	}
 
-	tmpDir, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
+	testCases := []struct {
+		name string
+		// link and target are the symlink to create, and workingDir is the
+		// directory to evaluate in. All are relative to the test's directory,
+		// which holds the repository in repo.
+		link       string
+		target     string
+		workingDir string
+		from       string
+		to         string
+	}{
+		{
+			name:       "symlink to the repository",
+			link:       "workspace/link",
+			target:     "repo",
+			workingDir: "workspace/link/live/app",
+			from:       "live/app",
+			to:         "../..",
+		},
+		{
+			name:       "symlink to a directory in the repository",
+			link:       "workspace/link",
+			target:     "repo/live",
+			workingDir: "workspace/link/app",
+			from:       "live/app",
+			to:         "../..",
+		},
+		{
+			name:       "symlink in the repository to its root",
+			link:       "repo/alias",
+			target:     "repo",
+			workingDir: "repo/alias/live/app",
+			from:       "alias/live/app",
+			to:         "../../..",
+		},
+		{
+			name:       "symlink in the repository to another directory in it",
+			link:       "repo/current",
+			target:     "repo/live",
+			workingDir: "repo/current/app",
+			from:       "current/app",
+			to:         "../..",
+		},
+	}
 
-	repoDir := filepath.Join(tmpDir, "repo")
-	unitDir := filepath.Join(repoDir, "live", "app")
-	require.NoError(t, os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755))
-	require.NoError(t, os.MkdirAll(unitDir, 0o755))
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	linkDir := filepath.Join(tmpDir, "workspace", "link")
-	require.NoError(t, os.MkdirAll(filepath.Dir(linkDir), 0o755))
-	require.NoError(t, os.Symlink(repoDir, linkDir))
+			tmpDir, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
 
-	workingDir := filepath.Join(linkDir, "live", "app")
+			require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "repo", ".git"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(tmpDir, "repo", "live", "app"), 0o755))
 
-	l := logger.CreateLogger()
-	v := venvtest.NewWithOSFS()
-	ctx, pctx := newTestParsingContext(t, filepath.Join(workingDir, "terragrunt.hcl"))
-	pctx.WorkingDir = workingDir
+			link := filepath.Join(tmpDir, filepath.FromSlash(tc.link))
+			require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+			require.NoError(t, os.Symlink(filepath.Join(tmpDir, filepath.FromSlash(tc.target)), link))
 
-	const hcl = `locals {
+			workingDir := filepath.Join(tmpDir, filepath.FromSlash(tc.workingDir))
+
+			configPath := filepath.Join(workingDir, config.DefaultTerragruntConfigPath)
+			require.NoError(t, os.WriteFile(configPath, []byte(`inputs = {
   from = get_path_from_repo_root()
   to   = get_path_to_repo_root()
-}`
+}`), 0o644))
 
-	out, err := config.ParseConfigString(ctx, l, v, pctx, "test.hcl", hcl, nil)
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join("live", "app"), out.Locals["from"])
-	assert.Equal(t, filepath.Join("..", ".."), out.Locals["to"])
+			v := venvtest.NewWithOSFS()
+			ctx, pctx := newTestParsingContext(t, configPath)
+			pctx.WorkingDir = workingDir
+
+			out, err := new(config.Store).ResolveRunConfig(ctx, logger.CreateLogger(), v, pctx, configPath)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.FromSlash(tc.from), out.Inputs["from"])
+			assert.Equal(t, filepath.FromSlash(tc.to), out.Inputs["to"])
+		})
+	}
 }
