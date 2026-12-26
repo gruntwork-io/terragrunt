@@ -3,6 +3,7 @@ package run_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -41,9 +42,10 @@ func TestProcessHooks_DispatchesCommandsForMatchingTerraformCommand(t *testing.T
 	}
 
 	err := run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  newHookOpts(),
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     newHookOpts(),
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	})
 	require.NoError(t, err)
 
@@ -70,9 +72,10 @@ func TestProcessHooks_SkipsHookWhenIfFalse(t *testing.T) {
 	}
 
 	require.NoError(t, run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  newHookOpts(),
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     newHookOpts(),
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	}))
 	assert.Empty(t, rec.snapshot(), "If=false should suppress dispatch")
 }
@@ -96,9 +99,10 @@ func TestProcessHooks_SkipsHooksWhenNoHooksSet(t *testing.T) {
 	}
 
 	require.NoError(t, run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  opts,
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     opts,
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	}))
 	assert.Empty(t, rec.snapshot(), "--no-hooks should suppress hook dispatch")
 }
@@ -143,6 +147,7 @@ func TestProcessHooks_RunOnErrorGate(t *testing.T) {
 				Hooks:              []runcfg.Hook{tc.hook},
 				Opts:               newHookOpts(),
 				Cfg:                &runcfg.RunConfig{},
+				HookType:           run.HookTypeBefore,
 				PreviousExecErrors: priorErr,
 			}))
 
@@ -173,9 +178,10 @@ func TestProcessHooks_InjectsHookContextEnv(t *testing.T) {
 	}
 
 	require.NoError(t, run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  opts,
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     opts,
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	}))
 
 	calls := rec.snapshot()
@@ -190,6 +196,108 @@ func TestProcessHooks_InjectsHookContextEnv(t *testing.T) {
 	// the hook context vars only flow into the per-hook env clone.
 	_, mutated := v.Env[run.HookCtxTFPathEnvName]
 	assert.False(t, mutated, "ProcessHooks must not mutate the caller's v.Env")
+}
+
+func TestProcessHooks_InjectsHookTypeSourceAndTerragruntDir(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name         string
+		wantHookType string
+		hookType     run.HookType
+	}{
+		{
+			name:         "before_hook",
+			hookType:     run.HookTypeBefore,
+			wantHookType: "before_hook",
+		},
+		{
+			name:         "after_hook",
+			hookType:     run.HookTypeAfter,
+			wantHookType: "after_hook",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := &recorder{}
+			v := venv.MemVenv().WithHandler(rec.handler(vexec.Result{}))
+			l := logger.CreateLogger()
+
+			opts := newHookOpts()
+			opts.TerragruntConfigPath = "/work/unit/terragrunt.hcl"
+
+			cfg := &runcfg.RunConfig{
+				Terraform: runcfg.TerraformConfig{Source: "git::https://example.com/modules.git//vpc"},
+			}
+
+			require.NoError(t, run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
+				Hooks: []runcfg.Hook{
+					{Name: "ctx-hook", Commands: []string{"plan"}, Execute: []string{"echo", "hi"}, If: true},
+				},
+				Opts:     opts,
+				Cfg:      cfg,
+				HookType: tc.hookType,
+			}))
+
+			calls := rec.snapshot()
+			require.Len(t, calls, 1)
+
+			env := envToMap(calls[0].Env)
+			assert.Equal(t, tc.wantHookType, env[run.HookCtxHookTypeEnvName])
+			assert.Equal(t, "git::https://example.com/modules.git//vpc", env[run.HookCtxSourceEnvName])
+			assert.Equal(t, filepath.FromSlash("/work/unit"), env[run.HookCtxTerragruntDirEnvName])
+		})
+	}
+}
+
+func TestProcessErrorHooks_InjectsHookTypeSourceAndTerragruntDir(t *testing.T) {
+	t.Parallel()
+
+	rec := &recorder{}
+	exec := vexec.NewMemExec(rec.handler(vexec.Result{}))
+	l := logger.CreateLogger()
+
+	opts := newHookOpts()
+	opts.TerragruntConfigPath = "/work/unit/terragrunt.hcl"
+	opts.Source = "/local/modules//vpc"
+
+	cfg := &runcfg.RunConfig{
+		Terraform: runcfg.TerraformConfig{Source: "git::https://example.com/modules.git//vpc"},
+	}
+
+	hooks := []runcfg.ErrorHook{
+		{
+			Name:     "on-anything",
+			Commands: []string{"plan"},
+			OnErrors: []string{".*"},
+			Execute:  []string{"echo", "x"},
+		},
+	}
+
+	require.NoError(
+		t,
+		run.ProcessErrorHooks(
+			t.Context(),
+			l,
+			venv.MemVenv().WithExec(exec),
+			hooks,
+			cfg,
+			opts,
+			[]error{errors.New("boom")},
+		),
+	)
+
+	calls := rec.snapshot()
+	require.Len(t, calls, 1)
+
+	env := envToMap(calls[0].Env)
+	assert.Equal(t, "on-anything", env[run.HookCtxHookNameEnvName])
+	assert.Equal(t, "error_hook", env[run.HookCtxHookTypeEnvName])
+	assert.Equal(t, "/local/modules//vpc", env[run.HookCtxSourceEnvName])
+	assert.Equal(t, filepath.FromSlash("/work/unit"), env[run.HookCtxTerragruntDirEnvName])
 }
 
 func TestProcessHooks_PropagatesFailures(t *testing.T) {
@@ -209,9 +317,10 @@ func TestProcessHooks_PropagatesFailures(t *testing.T) {
 	}
 
 	err := run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  newHookOpts(),
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     newHookOpts(),
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	})
 	require.Error(t, err)
 	assert.NotEmpty(t, rec.snapshot())
@@ -255,9 +364,10 @@ func TestProcessHooks_TflintActionRoutesThroughTflint(t *testing.T) {
 	}
 
 	require.NoError(t, run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  newHookOpts(),
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     newHookOpts(),
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	}))
 
 	assert.Equal(t, int32(1), tflintInitCalls.Load())

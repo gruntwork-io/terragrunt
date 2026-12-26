@@ -3,6 +3,7 @@ package gcs
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -64,8 +66,8 @@ func (client *Client) CreateGCSBucketIfNecessary(
 	bucketName string,
 	opts *backend.Options,
 ) error {
-	if client.DoesGCSBucketExist(ctx, bucketName) {
-		return nil
+	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil || exists {
+		return err
 	}
 
 	// A project must be specified in order for terragrunt to automatically create a storage bucket.
@@ -85,7 +87,7 @@ func (client *Client) CreateGCSBucketIfNecessary(
 	}
 
 	prompt := fmt.Sprintf(
-		"Remote state GCS bucket %s does not exist or you don't have permissions to access it. Would you like Terragrunt to create it?",
+		"Remote state GCS bucket %s does not exist. Would you like Terragrunt to create it?",
 		bucketName,
 	)
 
@@ -122,8 +124,13 @@ func (client *Client) CheckIfGCSVersioningEnabled(
 ) (bool, error) {
 	bucket := client.Bucket(bucketName)
 
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return false, backend.NewBucketDoesNotExistError(bucketName)
+	exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+	if err != nil {
+		return false, err
+	}
+
+	if !exists {
+		return false, backend.NewBucketDoesNotExistError("GCS", bucketName)
 	}
 
 	attrs, err := bucket.Attrs(ctx)
@@ -253,7 +260,12 @@ func (client *Client) WaitUntilGCSBucketExists(
 	l.Debugf("Waiting for bucket %s to be created", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if client.DoesGCSBucketExist(ctx, bucketName) {
+		exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+		if err != nil {
+			return util.FatalError{Underlying: err}
+		}
+
+		if exists {
 			l.Debugf("GCS bucket %s created.", bucketName)
 			return nil
 		}
@@ -271,9 +283,8 @@ func (client *Client) WaitUntilGCSBucketExists(
 	return MaxRetriesWaitingForGCSBucketExceeded(bucketName)
 }
 
-// DoesGCSBucketExist returns true if the GCS bucket specified in the given config exists and the current user has the
-// ability to access it.
-func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string) bool {
+// DoesGCSBucketExist returns false with a nil error only when GCS reports the bucket as missing.
+func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string) (bool, error) {
 	bucketHandle := client.Bucket(bucketName)
 
 	// TODO - the code below attempts to determine whether the storage bucket exists by making a making a number of API
@@ -281,16 +292,29 @@ func (client *Client) DoesGCSBucketExist(ctx context.Context, bucketName string)
 	// should be improved once the appropriate API call is added. For more info see:
 	// https://github.com/GoogleCloudPlatform/google-cloud-go/blob/de879f7be552d57556875b8aaa383bce9396cc8c/storage/integration_test.go#L1231
 	if _, err := bucketHandle.Attrs(ctx); err != nil {
-		// ErrBucketNotExist
-		return false
+		if errors.Is(err, storage.ErrBucketNotExist) {
+			return false, nil
+		}
+
+		return false, fmt.Errorf("error checking if GCS bucket %s exists: %w", bucketName, err)
 	}
 
 	it := bucketHandle.Objects(ctx, nil)
-	if _, err := it.Next(); errors.Is(err, storage.ErrBucketNotExist) {
-		return false
+
+	_, err := it.Next()
+	if err == nil || errors.Is(err, iterator.Done) {
+		return true, nil
 	}
 
-	return true
+	if errors.Is(err, storage.ErrBucketNotExist) {
+		return false, nil
+	}
+
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code == http.StatusForbidden {
+		return true, nil
+	}
+
+	return false, fmt.Errorf("error checking if GCS bucket %s exists: %w", bucketName, err)
 }
 
 // DeleteGCSBucketIfNecessary deletes the given GCS bucket with all its objects if it exists.
@@ -299,8 +323,8 @@ func (client *Client) DeleteGCSBucketIfNecessary(
 	l log.Logger,
 	bucketName string,
 ) error {
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return nil
+	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil || !exists {
+		return err
 	}
 
 	description := fmt.Sprintf("Delete GCS bucket %s with retry", bucketName)
@@ -346,10 +370,17 @@ func (client *Client) WaitUntilGCSBucketDeleted(
 	l.Debugf("Waiting for bucket %s to be deleted", bucketName)
 
 	for retries := range maxRetriesWaitingForGcsBucket {
-		if !client.DoesGCSBucketExist(ctx, bucketName) {
+		exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+		if err != nil {
+			return util.FatalError{Underlying: err}
+		}
+
+		if !exists {
 			l.Debugf("GCS bucket %s deleted.", bucketName)
 			return nil
-		} else if retries < maxRetriesWaitingForGcsBucket-1 {
+		}
+
+		if retries < maxRetriesWaitingForGcsBucket-1 {
 			l.Debugf(
 				"GCS bucket %s has not been deleted yet. Sleeping for %s and will check again.",
 				bucketName,
@@ -368,8 +399,8 @@ func (client *Client) DeleteGCSObjectIfNecessary(
 	l log.Logger,
 	bucketName, prefix string,
 ) error {
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return nil
+	if exists, err := client.DoesGCSBucketExist(ctx, bucketName); err != nil || !exists {
+		return err
 	}
 
 	description := fmt.Sprintf(

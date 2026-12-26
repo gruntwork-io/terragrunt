@@ -16,11 +16,13 @@ const forcedGetterSeparator = "::"
 
 // revisionKeys are the query keys that name which revision of a source an
 // address points at: the ref of a git source, the version of a registry
-// source. They select code rather than authorize a fetch, so rendering them
-// as written reveals no credential.
+// source, the tag or digest of an OCI artifact. They select code rather than
+// authorize a fetch, so rendering them as written reveals no credential.
 var revisionKeys = map[string]struct{}{
 	"ref":     {},
 	"version": {},
+	"tag":     {},
+	"digest":  {},
 }
 
 // URL is an address that may carry credentials in its userinfo or its query.
@@ -45,8 +47,8 @@ func NewURL(raw string) URL {
 // way. An address [url.Parse] rejects, such as the SCP form git@host:path,
 // keeps everything ahead of its query as written.
 //
-// The ref and version query values render as written, so a rendered address
-// still names the revision it points at.
+// The ref, version, tag and digest query values render as written, so a
+// rendered address still names the revision it points at.
 func (u URL) String() string {
 	forced, rest, ok := strings.Cut(u.raw, forcedGetterSeparator)
 	if ok && isGetterName(forced) {

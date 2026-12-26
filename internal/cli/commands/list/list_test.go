@@ -11,10 +11,9 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/list"
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
+	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/spinner"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/view/dag"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
@@ -61,7 +60,7 @@ func TestBasicDiscovery(t *testing.T) {
 
 	expectedPaths := []string{"unit1", "unit2", filepath.Join("nested", "unit4"), "stack1"}
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = tmpDir
 
 	// Create options
@@ -85,7 +84,7 @@ func TestBasicDiscovery(t *testing.T) {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv().WithWriter(writer),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -110,6 +109,34 @@ func TestBasicDiscovery(t *testing.T) {
 
 	// Verify all expected paths are present
 	assert.ElementsMatch(t, expectedPaths, fields)
+}
+
+// TestRunPropagatesCoexistenceError pins that Run returns the error for a directory holding
+// both terragrunt.hcl and terragrunt.stack.hcl.
+func TestRunPropagatesCoexistenceError(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+	fsys := venvtest.NewFS(t, root, map[string]string{
+		"dual/terragrunt.hcl":       "",
+		"dual/terragrunt.stack.hcl": "",
+	})
+
+	tgOpts := options.NewTerragruntOptions()
+	tgOpts.WorkingDir = root
+	tgOpts.RootWorkingDir = root
+
+	err := list.Run(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		venv.MemVenv().WithFS(fsys),
+		new(config.Store),
+		list.NewOptions(tgOpts),
+	)
+
+	var coexistenceErr discovery.CoexistenceError
+	require.ErrorAs(t, err, &coexistenceErr)
+	assert.Equal(t, filepath.Join(root, "dual"), coexistenceErr.ComponentPath)
 }
 
 func TestHiddenDiscovery(t *testing.T) {
@@ -150,7 +177,7 @@ func TestHiddenDiscovery(t *testing.T) {
 		"stack1", filepath.Join(".hidden", "unit3"),
 	}
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = tmpDir
 
 	l := logger.CreateLogger()
@@ -164,7 +191,7 @@ func TestHiddenDiscovery(t *testing.T) {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	// Close the write end of the pipe
@@ -223,7 +250,7 @@ dependency "unit2" {
 
 	expectedPaths := []string{"unit1", "unit2", "unit3"}
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = tmpDir
 
 	l := logger.CreateLogger()
@@ -239,7 +266,7 @@ dependency "unit2" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	// Close the write end of the pipe
@@ -297,7 +324,7 @@ dependency "unit3" {
 
 	expectedPaths := []string{"unit3", "unit2", "unit1"}
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = tmpDir
 
 	l := logger.CreateLogger()
@@ -313,7 +340,7 @@ dependency "unit3" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	// Close the write end of the pipe
@@ -410,7 +437,7 @@ dependency "C" {
 
 	expectedPaths := []string{"A", "B", "C", "D", "E", "F"}
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = tmpDir
 
 	l := logger.CreateLogger()
@@ -427,7 +454,7 @@ dependency "C" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	// Close the write end of the pipe
@@ -567,7 +594,7 @@ dependency "unit1" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	w.Close()
@@ -627,7 +654,7 @@ func TestDotFormatWithoutDependencies(t *testing.T) {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	w.Close()
@@ -700,7 +727,7 @@ dependency "unit2" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	w.Close()
@@ -778,7 +805,7 @@ dependency "unit2" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	w.Close()
@@ -849,7 +876,7 @@ dependency "unit1" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	w.Close()
@@ -916,7 +943,7 @@ exclude {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	w.Close()
@@ -998,7 +1025,7 @@ dependency "unit3" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = list.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	w.Close()
@@ -1058,7 +1085,7 @@ dependency "zulu" {
 				"zulu/terragrunt.hcl": "",
 			})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -1070,7 +1097,7 @@ dependency "zulu" {
 
 			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
 
-			require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+			require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 			assert.Equal(t, tc.wantOutput, buf.String())
 		})
 	}
@@ -1117,7 +1144,7 @@ dependency "zulu" {
 				"nested/zulu/terragrunt.hcl": "",
 			})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -1130,8 +1157,137 @@ dependency "zulu" {
 
 			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
 
-			require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+			require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 			assert.Equal(t, tc.wantLabels, treeLabels(buf.String()))
+		})
+	}
+}
+
+// TestTreeFormatNestsEveryUnitInQueueConstructAsOrder pins that a DAG tree built
+// as if a command was run lists every unit, nesting each below its dependencies
+// for an apply and below its dependents for a destroy.
+func TestTreeFormatNestsEveryUnitInQueueConstructAsOrder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		dependsOnVPC = `
+dependency "vpc" {
+  config_path = "../vpc"
+}
+`
+		dependsOnDB = `
+dependency "db" {
+  config_path = "../db"
+}
+`
+	)
+
+	chain := map[string]string{
+		"vpc/terragrunt.hcl":        "",
+		"standalone/terragrunt.hcl": "",
+		"db/terragrunt.hcl":         dependsOnVPC,
+		"app/terragrunt.hcl":        dependsOnDB,
+	}
+
+	chainDestroyTree := `.
+├── standalone
+╰── app
+    ╰── db
+        ╰── vpc
+`
+
+	testCases := []struct {
+		files            map[string]string
+		name             string
+		queueConstructAs string
+		wantTree         string
+	}{
+		{
+			name:             "apply nests dependents below dependencies",
+			files:            chain,
+			queueConstructAs: "apply",
+			wantTree: `.
+├── standalone
+╰── vpc
+    ╰── db
+        ╰── app
+`,
+		},
+		{
+			name:             "destroy nests dependencies below dependents",
+			files:            chain,
+			queueConstructAs: "destroy",
+			wantTree:         chainDestroyTree,
+		},
+		{
+			name:             "plan with the destroy flag nests dependencies below dependents",
+			files:            chain,
+			queueConstructAs: "plan -destroy",
+			wantTree:         chainDestroyTree,
+		},
+		{
+			name: "destroy repeats a shared dependency below each dependent",
+			files: map[string]string{
+				"vpc/terragrunt.hcl":   "",
+				"db/terragrunt.hcl":    dependsOnVPC,
+				"cache/terragrunt.hcl": dependsOnVPC,
+				"app/terragrunt.hcl": dependsOnDB + `
+dependency "cache" {
+  config_path = "../cache"
+}
+`,
+			},
+			queueConstructAs: "destroy",
+			wantTree: `.
+╰── app
+    ├── cache
+    │   ╰── vpc
+    ╰── db
+        ╰── vpc
+`,
+		},
+		{
+			name: "destroy keeps the units on both sides of an excluded unit",
+			files: map[string]string{
+				"vpc/terragrunt.hcl": "",
+				"db/terragrunt.hcl": dependsOnVPC + `
+exclude {
+  if      = true
+  actions = ["destroy"]
+}
+`,
+				"app/terragrunt.hcl": dependsOnDB,
+			},
+			queueConstructAs: "destroy",
+			wantTree: `.
+├── app
+╰── vpc
+`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := "/list-tree-as"
+			fsys := venvtest.NewFS(t, root, tc.files)
+
+			tgOpts := options.NewTerragruntOptions()
+			tgOpts.WorkingDir = root
+			tgOpts.RootWorkingDir = root
+
+			opts := list.NewOptions(tgOpts)
+			opts.Format = list.FormatTree
+			opts.Mode = list.ModeDAG
+			opts.QueueConstructAs = tc.queueConstructAs
+
+			var buf strings.Builder
+
+			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
+
+			require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
+			assert.Equal(t, tc.wantTree, buf.String())
 		})
 	}
 }
@@ -1146,7 +1302,7 @@ func TestTextFormatGivesAWidePathItsOwnLine(t *testing.T) {
 		filepath.Join(widePathPrefix, "two", "terragrunt.hcl"): "",
 	})
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = root
 	tgOpts.RootWorkingDir = root
 
@@ -1157,7 +1313,7 @@ func TestTextFormatGivesAWidePathItsOwnLine(t *testing.T) {
 
 	v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
 
-	require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+	require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 
 	wantPaths := []string{
 		filepath.Join(widePathPrefix, "one"),
@@ -1195,7 +1351,7 @@ func TestRunRejectsUnsupportedOptions(t *testing.T) {
 			root := "/list-invalid"
 			fsys := venvtest.NewFS(t, root, map[string]string{"unit1/terragrunt.hcl": ""})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -1208,7 +1364,7 @@ func TestRunRejectsUnsupportedOptions(t *testing.T) {
 
 			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
 
-			require.Error(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+			require.Error(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 			assert.Empty(t, buf.String())
 		})
 	}
@@ -1235,7 +1391,7 @@ func TestRunFailsWhenTheWriterFails(t *testing.T) {
 			root := "/list-writer"
 			fsys := venvtest.NewFS(t, root, map[string]string{"unit1/terragrunt.hcl": ""})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -1245,7 +1401,7 @@ func TestRunFailsWhenTheWriterFails(t *testing.T) {
 			v := venv.MemVenv().WithFS(fsys).WithWriter(failingWriter{})
 			require.ErrorIs(
 				t,
-				list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts),
+				list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts),
 				errWriteFailed,
 			)
 		})
@@ -1274,7 +1430,7 @@ func TestRunDiscoveryProgress(t *testing.T) {
 				"zulu/terragrunt.hcl":  "",
 			})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -1292,7 +1448,7 @@ func TestRunDiscoveryProgress(t *testing.T) {
 			var buf strings.Builder
 
 			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
-			require.NoError(t, list.Run(ctx, l, v, new(rewrite.Store), opts))
+			require.NoError(t, list.Run(ctx, l, v, new(config.Store), opts))
 
 			assert.Equal(
 				t,
@@ -1372,7 +1528,7 @@ exclude {
 		"plain/terragrunt.hcl": "",
 	})
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = root
 	tgOpts.RootWorkingDir = root
 
@@ -1383,7 +1539,7 @@ exclude {
 	var buf strings.Builder
 
 	v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
-	require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+	require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 
 	assert.Equal(t, []string{"kept", "plain"}, strings.Fields(buf.String()))
 }
@@ -1418,7 +1574,7 @@ exclude {
 `,
 	})
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = root
 	tgOpts.RootWorkingDir = root
 
@@ -1431,7 +1587,7 @@ exclude {
 	var buf strings.Builder
 
 	v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
-	require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+	require.NoError(t, list.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 
 	assert.Equal(
 		t,

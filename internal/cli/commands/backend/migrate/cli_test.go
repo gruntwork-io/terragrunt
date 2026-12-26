@@ -5,15 +5,18 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net/http"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/backend/migrate"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
+	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
+	"github.com/gruntwork-io/terragrunt/internal/vhttp"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -43,6 +46,26 @@ remote_state {
 }
 `
 
+// httpBackendHCL configures a backend Terragrunt migrates to with the OpenTofu/Terraform CLI.
+const httpBackendHCL = `
+remote_state {
+  backend = "http"
+  config = {
+    address = "https://state.example.test/unit"
+  }
+}
+`
+
+const gcsBackendHCL = `
+remote_state {
+  backend = "gcs"
+  config = {
+    bucket = "example-state-bucket"
+    prefix = "unit"
+  }
+}
+`
+
 var memRoot = venvtest.Root("/migrate")
 
 // TestNewCommandExposesTheMigrateFlags pins the flags users pass to `backend migrate`.
@@ -50,7 +73,7 @@ func TestNewCommandExposesTheMigrateFlags(t *testing.T) {
 	t.Parallel()
 
 	v := venv.MemVenv()
-	cmd := migrate.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(rewrite.Store))
+	cmd := migrate.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store))
 
 	assert.Equal(t, migrate.CommandName, cmd.Name)
 
@@ -58,9 +81,119 @@ func TestNewCommandExposesTheMigrateFlags(t *testing.T) {
 		migrate.ForceBackendMigrateFlagName,
 		shared.ConfigFlagName,
 		shared.DownloadDirFlagName,
+		shared.TFPathFlagName,
 	} {
 		assert.NotNil(t, cmd.Flags.Get(name), name)
 	}
+}
+
+func TestNewCommandRunsTheConfiguredTFBinary(t *testing.T) {
+	t.Parallel()
+
+	const tfPath = "tofu-custom"
+
+	testCases := []struct {
+		env                    map[string]string
+		name                   string
+		unitHCL                string
+		args                   []string
+		noAutoProviderCacheDir bool
+	}{
+		{name: "tf-path flag", env: map[string]string{}, args: []string{"--force", "--tf-path", tfPath, "src", "dst"}},
+		{name: "TG_TF_PATH", env: map[string]string{"TG_TF_PATH": tfPath}, args: []string{"--force", "src", "dst"}},
+		{
+			name:                   "unit terraform_binary",
+			env:                    map[string]string{},
+			unitHCL:                `terraform_binary = "` + tfPath + `"`,
+			args:                   []string{"--force", "src", "dst"},
+			noAutoProviderCacheDir: true,
+		},
+		{
+			name:    "tf-path flag over unit terraform_binary",
+			env:     map[string]string{},
+			unitHCL: `terraform_binary = "tofu-unit"`,
+			args:    []string{"--force", "--tf-path", tfPath, "src", "dst"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu    sync.Mutex
+				calls []vexec.Invocation
+			)
+
+			v := venv.MemVenv().
+				WithHandler(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+					mu.Lock()
+					defer mu.Unlock()
+
+					calls = append(calls, inv)
+
+					return vexec.Result{Stdout: []byte("OpenTofu v1.9.0\n")}
+				}).
+				WithFS(venvtest.NewFS(t, memRoot, map[string]string{
+					"src/terragrunt.hcl": tc.unitHCL + localBackendHCL,
+					"dst/terragrunt.hcl": tc.unitHCL + httpBackendHCL,
+				}))
+
+			opts := newOpts(t, v)
+			opts.NoAutoProviderCacheDir = tc.noAutoProviderCacheDir
+
+			cmd := migrate.NewCommand(logger.CreateLogger(), opts, v, new(config.Store))
+
+			require.NoError(t, runCommand(t, tc.env, cmd, tc.args...))
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			var (
+				versionProbes int
+				stateCommands []string
+			)
+
+			for _, call := range calls {
+				assert.Equal(t, tfPath, call.Name)
+
+				if len(call.Args) == 1 && call.Args[0] == "-version" {
+					versionProbes++
+				}
+
+				if len(call.Args) > 1 && call.Args[0] == "state" {
+					stateCommands = append(stateCommands, call.Args[1])
+				}
+			}
+
+			assert.Positive(t, versionProbes)
+			assert.Equal(t, []string{"pull", "push"}, stateCommands)
+		})
+	}
+}
+
+func TestNewCommandRefusesAMissingSourceBucket(t *testing.T) {
+	t.Parallel()
+
+	v := newVenv().
+		WithEnv(map[string]string{"GOOGLE_OAUTH_ACCESS_TOKEN": "fake-access-token"}).
+		WithHTTP(vhttp.NewMemClient(func(context.Context, *http.Request) (*http.Response, error) {
+			return vhttp.Respond(
+				http.StatusNotFound,
+				[]byte(`{"error":{"code":404,"message":"Not Found"}}`),
+				http.Header{"Content-Type": []string{"application/json"}},
+			), nil
+		})).
+		WithFS(venvtest.NewFS(t, memRoot, map[string]string{
+			"src/terragrunt.hcl": gcsBackendHCL,
+			"dst/terragrunt.hcl": gcsBackendHCL,
+		}))
+
+	cmd := migrate.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store))
+
+	var missing *backend.BucketDoesNotExistError
+
+	require.ErrorAs(t, runCommand(t, map[string]string{}, cmd, "src", "dst"), &missing)
 }
 
 // TestNewCommandMigratesBetweenUnits pins when a migration between two units is refused and when it proceeds.
@@ -142,7 +275,9 @@ func TestNewCommandMigratesBetweenUnits(t *testing.T) {
 
 			v := newVenv().WithFS(venvtest.NewFS(t, memRoot, tc.files))
 
-			err := runCommand(t, migrate.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(rewrite.Store)), tc.args...)
+			cmd := migrate.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store))
+
+			err := runCommand(t, map[string]string{}, cmd, tc.args...)
 			if tc.wantErr {
 				require.Error(t, err)
 
@@ -166,7 +301,7 @@ func TestRunFailsOnAMissingWorkingDir(t *testing.T) {
 	opts := newOpts(t, v)
 	opts.WorkingDir = filepath.Join(memRoot, "missing")
 
-	err := migrate.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(rewrite.Store), "src", "dst", opts)
+	err := migrate.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), "src", "dst", opts)
 
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
@@ -182,7 +317,7 @@ func newVenv() *venv.Venv {
 func newOpts(t *testing.T, v *venv.Venv) *options.TerragruntOptions {
 	t.Helper()
 
-	opts, err := options.NewTerragruntOptionsWithConfigPath(v.Exec, filepath.Join(memRoot, "terragrunt.hcl"))
+	opts, err := options.NewTerragruntOptionsWithConfigPath(filepath.Join(memRoot, "terragrunt.hcl"))
 	require.NoError(t, err)
 
 	opts.NonInteractive = true
@@ -190,11 +325,11 @@ func newOpts(t *testing.T, v *venv.Venv) *options.TerragruntOptions {
 	return opts
 }
 
-// runCommand runs cmd with args the way the app does and returns its error.
-func runCommand(t *testing.T, cmd *clihelper.Command, args ...string) error {
+// runCommand runs cmd with args and env the way the app does and returns its error.
+func runCommand(t *testing.T, env map[string]string, cmd *clihelper.Command, args ...string) error {
 	t.Helper()
 
-	app := clihelper.NewApp(map[string]string{})
+	app := clihelper.NewApp(env)
 	app.Writer = new(bytes.Buffer)
 	app.ExitErrHandler = func(_ *clihelper.Context, err error) error { return err }
 

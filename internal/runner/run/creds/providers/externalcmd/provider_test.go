@@ -24,8 +24,9 @@ func TestGetCredentialsHandlesJSONNullResponse(t *testing.T) {
 	opts := shell.NewShellOptions(map[string]string{})
 
 	provider := externalcmd.NewProvider(l, "printf null", opts)
+	ctx := externalcmd.ContextWithResponseCache(t.Context())
 
-	creds, err := provider.GetCredentials(t.Context(), l, venvtest.NewOSWithEmptyEnv())
+	creds, err := provider.GetCredentials(ctx, l, venvtest.NewOSWithEmptyEnv())
 
 	require.NoError(t, err)
 	require.NotNil(t, creds)

@@ -1,6 +1,6 @@
 import type { CollectionEntry } from 'astro:content';
 
-export const HCL_KINDS = ['blocks', 'attributes', 'functions'] as const;
+export const HCL_KINDS = ['blocks', 'attributes', 'functions', 'variables'] as const;
 
 export type HclKind = (typeof HCL_KINDS)[number];
 
@@ -8,12 +8,16 @@ export const HCL_COLLECTIONS = {
 	blocks: 'hclBlocks',
 	attributes: 'hclAttributes',
 	functions: 'hclFunctions',
+	variables: 'hclVariables',
 } as const satisfies Record<HclKind, string>;
 
 export type HclEntry =
 	| CollectionEntry<'hclBlocks'>
 	| CollectionEntry<'hclAttributes'>
-	| CollectionEntry<'hclFunctions'>;
+	| CollectionEntry<'hclFunctions'>
+	| CollectionEntry<'hclVariables'>;
+
+export type VariableField = CollectionEntry<'hclVariableFields'>;
 
 export type BlockAttribute = NonNullable<CollectionEntry<'hclBlocks'>['data']['attributes']>[number];
 
@@ -39,14 +43,22 @@ export function hclItemPath(kind: HclKind, name: string): string {
 	return `/${hclItemSlug(kind, name)}/`;
 }
 
+/** Orders items by name, with experimental items after the rest. */
+export function compareHclItems(
+	a: { name: string; experimental: boolean },
+	b: { name: string; experimental: boolean },
+): number {
+	return Number(a.experimental) - Number(b.experimental) || a.name.localeCompare(b.name);
+}
+
 /**
  * Returns how a call to a function reads, with each parameter's type after its
- * name, optional parameters in brackets, and the return type after an arrow,
- * e.g. `get_env(name: string, [default: string]) --> string`.
+ * name, variadic parameters after `...`, optional parameters in brackets, and
+ * the return type after an arrow, e.g. `get_env(name: string, [default: string]) --> string`.
  */
 export function functionSignature(data: CollectionEntry<'hclFunctions'>['data']): string {
 	const params = data.params.map((param) => {
-		const typed = `${param.name}: ${param.type}`;
+		const typed = `${param.variadic ? '...' : ''}${param.name}: ${param.type}`;
 		return param.optional ? `[${typed}]` : typed;
 	});
 	return `${data.name}(${params.join(', ')}) --> ${data.returns}`;
@@ -56,11 +68,13 @@ export function functionSignature(data: CollectionEntry<'hclFunctions'>['data'])
 export function itemHeadings(entry: HclEntry, bodyHeadings: Heading[]): Heading[] {
 	const usage = [
 		{ depth: 2, slug: 'usage', text: 'Usage' },
-		...bodyHeadings.filter((heading) => heading.depth <= 3),
+		...bodyHeadings.filter((heading) => heading.depth <= 4),
 	];
 	const examples = entry.data.examples ? [{ depth: 2, slug: 'examples', text: 'Examples' }] : [];
 
-	if (entry.collection === 'hclFunctions') return [...usage, ...referenceHeadings(entry), ...examples];
+	if (entry.collection === 'hclFunctions' || entry.collection === 'hclVariables') {
+		return [...usage, ...referenceHeadings(entry), ...examples];
+	}
 	return [...usage, ...examples, ...referenceHeadings(entry)];
 }
 
@@ -108,8 +122,9 @@ export function anchorRedirects(kind: HclKind, items: { name: string; anchors: s
 /**
  * Returns the Markdown an entry's structured fields render to, split into the
  * part that goes before the entry's body and the part that goes after it.
+ * `fields` is the fields of a variable, which link to their own pages.
  */
-export function referenceMarkdown(entry: HclEntry): { before: string; after: string } {
+export function referenceMarkdown(entry: HclEntry, fields: VariableField[] = []): { before: string; after: string } {
 	switch (entry.collection) {
 		case 'hclBlocks': {
 			const labels = entry.data.labels ?? [];
@@ -159,6 +174,16 @@ export function referenceMarkdown(entry: HclEntry): { before: string; after: str
 				after: [...sections, examplesMarkdown(entry.data.examples)].join('\n\n'),
 			};
 		}
+		case 'hclVariables': {
+			const links = fields.map(
+				(field) => `- [${code(variableFieldName(field.data))}](${variableFieldPath(field.data)}): ${field.data.description}`,
+			);
+			const examples = entry.data.examples ? [examplesMarkdown(entry.data.examples)] : [];
+			return {
+				before: '## Usage',
+				after: [...(links.length ? ['## Fields', links.join('\n')] : []), ...examples].join('\n\n'),
+			};
+		}
 	}
 }
 
@@ -182,7 +207,45 @@ function referenceHeadings(entry: HclEntry): Heading[] {
 			return [];
 		case 'hclFunctions':
 			return entry.data.params.length ? [{ depth: 2, slug: 'parameters', text: 'Parameters' }] : [];
+		case 'hclVariables':
+			return [{ depth: 2, slug: 'fields', text: 'Fields' }];
 	}
+}
+
+/** Returns how a read of a variable's field is written, e.g. `path.unit`. */
+export function variableFieldName(data: Pick<VariableField['data'], 'variable' | 'name'>): string {
+	return `${data.variable}.${data.name}`;
+}
+
+/** Returns the URL path of a field's page, e.g. `/reference/hcl/variables/path/unit/`. */
+export function variableFieldPath(data: Pick<VariableField['data'], 'variable' | 'name'>): string {
+	return `${hclItemPath('variables', data.variable)}${data.name}/`;
+}
+
+/** Returns a field page's headings in page order, given the headings of the entry's body. */
+export function fieldHeadings(bodyHeadings: Heading[]): Heading[] {
+	return [
+		{ depth: 2, slug: 'usage', text: 'Usage' },
+		...bodyHeadings.filter((heading) => heading.depth <= 4),
+		{ depth: 2, slug: 'examples', text: 'Examples' },
+	];
+}
+
+/**
+ * Returns the Markdown a field's structured data renders to, split into the
+ * part that goes before the entry's body and the part that goes after it.
+ */
+export function fieldMarkdown(entry: VariableField): { before: string; after: string } {
+	const { variable, type, configs, examples } = entry.data;
+	const meta = [`**Type:** ${code(type)}`, `**Defined in:** ${configs.map(code).join(', ')}`];
+	return {
+		before: [
+			meta.join('\\\n'),
+			`A field of the [${code(variable)}](${hclItemPath('variables', variable)}) variable.`,
+			'## Usage',
+		].join('\n\n'),
+		after: examplesMarkdown(examples),
+	};
 }
 
 function examplesMarkdown(examples: NonNullable<HclEntry['data']['examples']>): string {
@@ -219,7 +282,7 @@ function mapKeyMarkdown(key: MapKey, indent: string): string {
 	if (key.default !== undefined) meta.push(`default ${code(key.default)}`);
 	if (key.provisioning) meta.push('used by Terragrunt for backend provisioning');
 	if (key.deprecated) meta.push('deprecated');
-	const line = `${indent}- ${code(key.name)} (${meta.join(', ')}): ${key.description}`;
+	const line = listItem(indent, `${code(key.name)} (${meta.join(', ')})`, key.description);
 	const children = (key.keys ?? []).map((child) => mapKeyMarkdown(child, `${indent}  `));
 	return [line, ...children].join('\n');
 }
@@ -229,7 +292,7 @@ function nestedBlockMarkdown(block: NestedBlock): string {
 	const attributes = block.attributes.map((attr) => {
 		const meta = [code(attr.type), attr.required ? 'required' : 'optional'];
 		if (attr.default !== undefined) meta.push(`default ${code(attr.default)}`);
-		return `- ${code(attr.name)} (${meta.join(', ')}): ${attr.description}`;
+		return listItem('', `${code(attr.name)} (${meta.join(', ')})`, attr.description);
 	});
 	const lists = [
 		...(labels.length ? ['Labels:', labels.join('\n')] : []),
@@ -239,7 +302,13 @@ function nestedBlockMarkdown(block: NestedBlock): string {
 }
 
 function blockLabelMarkdown(label: BlockLabel): string {
-	return `- ${code(label.name)}: ${label.description}`;
+	return listItem('', code(label.name), label.description);
+}
+
+function listItem(indent: string, head: string, description: string): string {
+	const [first, ...rest] = description.trim().split('\n');
+	const continued = rest.map((line) => (line ? `${indent}  ${line}` : line));
+	return [`${indent}- ${head}: ${first}`, ...continued].join('\n');
 }
 
 function blockAttributeMarkdown(attr: BlockAttribute): string {

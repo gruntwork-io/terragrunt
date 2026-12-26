@@ -145,6 +145,16 @@ func TestURLStringKeepsRevision(t *testing.T) {
 			want: "tfr:///org/vpc/aws?version=5.0.0",
 		},
 		{
+			name: "oci tag kept",
+			in:   "oci://registry.example.com/modules/vpc?tag=v1.2.3",
+			want: "oci://registry.example.com/modules/vpc?tag=v1.2.3",
+		},
+		{
+			name: "oci digest kept",
+			in:   "oci://registry.example.com/modules/vpc?digest=sha256:0123abcd",
+			want: "oci://registry.example.com/modules/vpc?digest=sha256%3A0123abcd",
+		},
+		{
 			name: "s3 credentials redacted",
 			in:   "s3::https://s3.amazonaws.com/bucket/key.tgz?aws_access_key_secret=fake-secret",
 			want: "s3::https://s3.amazonaws.com/bucket/key.tgz?aws_access_key_secret=REDACTED",

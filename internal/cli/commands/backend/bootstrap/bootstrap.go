@@ -4,12 +4,10 @@ package bootstrap
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 
 	"errors"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/discoverysetup"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -21,18 +19,19 @@ import (
 // Run creates the backend resources declared in the remote_state block of the
 // unit at opts.TerragruntConfigPath, or of every discovered unit when
 // opts.RunAll is set. A unit without a remote_state block is skipped.
-func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *rewrite.Store, opts *options.TerragruntOptions) error {
+func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *config.Store, opts *options.TerragruntOptions) error {
 	if opts.RunAll {
 		return runAll(ctx, l, v, s, opts)
 	}
 
-	return runBootstrap(ctx, l, v, opts)
+	return runBootstrap(ctx, l, v, s, opts)
 }
 
 func runBootstrap(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 ) error {
 	return telemetry.TelemeterFromContext(ctx).Collect(ctx, l, "backend_bootstrap", map[string]any{
@@ -41,12 +40,12 @@ func runBootstrap(
 	}, func(ctx context.Context, l log.Logger) error {
 		pctx := configbridge.NewParsingContext(opts)
 
-		remoteState, err := config.ParseRemoteState(ctx, l, v, pctx)
+		remoteState, err := config.ParseRemoteState(ctx, l, v, s, pctx)
 		if err != nil || remoteState == nil {
 			return err
 		}
 
-		return remoteState.Bootstrap(ctx, l, v, configbridge.RemoteStateOptsFromOpts(v.Env, opts))
+		return remoteState.Bootstrap(ctx, l, v, configbridge.RemoteStateOptsFromOpts(v.Exec, v.Env, opts))
 	})
 }
 
@@ -54,7 +53,7 @@ func runAll(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 ) error {
 	units, cleanupWorktrees, err := discoverysetup.Units(ctx, l, v, s, opts)
@@ -75,20 +74,12 @@ func runAll(
 
 			for _, unit := range units {
 				unitOpts := opts.Clone()
-				unitOpts.WorkingDir = unit.Path()
-
-				configFilename := config.DefaultTerragruntConfigPath
-				if len(opts.TerragruntConfigPath) > 0 {
-					configFilename = filepath.Base(opts.TerragruntConfigPath)
-				}
-
-				unitOpts.TerragruntConfigPath = filepath.Join(unit.Path(), configFilename)
-				unitOpts.OriginalTerragruntConfigPath = unitOpts.TerragruntConfigPath
+				discoverysetup.ScopeToUnit(unitOpts, unit)
 
 				// Parsing can write obtained credentials into the env, so each
 				// unit gets its own clone to keep them from leaking to siblings.
 				unitV := v.WithEnvCloned()
-				if err := runBootstrap(ctx, l, unitV, unitOpts); err != nil {
+				if err := runBootstrap(ctx, l, unitV, s, unitOpts); err != nil {
 					if opts.FailFast {
 						return err
 					}

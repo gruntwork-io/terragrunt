@@ -45,7 +45,7 @@ func TestNewCommandShowsHelpWithoutATargetCommand(t *testing.T) {
 	rec := &recorder{}
 	v := rec.venv(t, map[string]string{"unit/terragrunt.hcl": "", "unit/main.tf": ""})
 
-	cmd := exec.NewCommand(logger.CreateLogger(), newOpts(t, v), v)
+	cmd := exec.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store))
 	cmd.CustomHelpTemplate = "exec help"
 
 	out, err := runCommand(t, cmd)
@@ -79,7 +79,7 @@ func TestNewCommandRunsTheTargetCommand(t *testing.T) {
 			rec := &recorder{}
 			v := rec.venv(t, map[string]string{"unit/terragrunt.hcl": inputsHCL, "unit/main.tf": ""})
 
-			_, err := runCommand(t, exec.NewCommand(logger.CreateLogger(), newOpts(t, v), v), tc.args...)
+			_, err := runCommand(t, exec.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store)), tc.args...)
 			require.NoError(t, err)
 
 			inv := rec.find(targetCommand)
@@ -184,7 +184,7 @@ func TestNewCommandReportsPreparationFailures(t *testing.T) {
 
 			args := append(slices.Clone(tc.args), "--", targetCommand)
 
-			_, err := runCommand(t, exec.NewCommand(logger.CreateLogger(), newOpts(t, v), v), args...)
+			_, err := runCommand(t, exec.NewCommand(logger.CreateLogger(), newOpts(t, v), v, new(config.Store)), args...)
 			tc.check(t, err)
 			assert.Nil(t, rec.find(targetCommand), "the target command never ran")
 		})
@@ -202,6 +202,7 @@ func TestRunReportsATargetCommandFailure(t *testing.T) {
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
 		v,
+		new(config.Store),
 		newOpts(t, v),
 		exec.NewOptions(),
 		clihelper.Args{targetCommand},
@@ -267,7 +268,7 @@ func (rec *recorder) find(name string) *vexec.Invocation {
 func newOpts(t *testing.T, v *venv.Venv) *options.TerragruntOptions {
 	t.Helper()
 
-	opts, err := options.NewTerragruntOptionsWithConfigPath(v.Exec, filepath.Join(memRoot, "unit", "terragrunt.hcl"))
+	opts, err := options.NewTerragruntOptionsWithConfigPath(filepath.Join(memRoot, "unit", "terragrunt.hcl"))
 	require.NoError(t, err)
 
 	opts.NonInteractive = true

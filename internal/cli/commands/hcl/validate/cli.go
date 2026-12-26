@@ -6,8 +6,8 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 )
@@ -22,6 +22,10 @@ const (
 	// InputsFlagName is the name of the flag that checks each unit's inputs
 	// against the variables its module declares.
 	InputsFlagName = "inputs"
+	// OutputsFlagName is the name of the flag that checks the outputs contracts of each unit.
+	OutputsFlagName = "outputs"
+	// OutputsMockedFlagName is the name of the flag that reports dependency output references without a mock value.
+	OutputsMockedFlagName = "outputs-mocked"
 	// ShowConfigPathFlagName is the name of the flag that prints the paths of
 	// the files with invalid configuration.
 	ShowConfigPathFlagName = "show-config-path"
@@ -63,6 +67,26 @@ func NewFlags(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) clihe
 
 		flags.NewFlag(
 			&clihelper.BoolFlag{
+				Name:        OutputsFlagName,
+				EnvVars:     tgPrefix.EnvVars(OutputsFlagName),
+				Destination: &opts.HCLValidateOutputs,
+				Usage: "Checks that each output a unit declares exists in its OpenTofu/Terraform module " +
+					"and that its dependents read and mock only declared outputs.",
+			},
+		),
+
+		flags.NewFlag(
+			&clihelper.BoolFlag{
+				Name:        OutputsMockedFlagName,
+				EnvVars:     tgPrefix.EnvVars(OutputsMockedFlagName),
+				Destination: &opts.HCLValidateOutputsMocked,
+				Usage: "Checks that each dependency output a unit reads has a mock value, " +
+					"in mock_outputs or in the outputs block of the dependency.",
+			},
+		),
+
+		flags.NewFlag(
+			&clihelper.BoolFlag{
 				Name:        ShowConfigPathFlagName,
 				EnvVars:     tgPrefix.EnvVars(ShowConfigPathFlagName),
 				Usage:       "Emit a list of files with invalid configurations after validating all configurations.",
@@ -98,14 +122,15 @@ func NewFlags(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) clihe
 		shared.NewTFPathFlag(opts),
 	}
 
-	flagSet = flagSet.Add(shared.NewQueueFlags(opts, nil)...)
+	flagSet = flagSet.Add(shared.NewQueueRunFlags(opts, nil)...)
+	flagSet = flagSet.Add(shared.NewQueueSelectionFlags(opts, nil)...)
 	flagSet = flagSet.Add(shared.NewFilterFlags(l, opts, v)...)
 
 	return flagSet
 }
 
 // NewCommand returns the `terragrunt hcl validate` command.
-func NewCommand(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv, s *rewrite.Store) *clihelper.Command {
+func NewCommand(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv, s *config.Store) *clihelper.Command {
 	cmd := &clihelper.Command{
 		Name:                         CommandName,
 		Usage:                        "Recursively find HashiCorp Configuration Language (HCL) files and validate them.",

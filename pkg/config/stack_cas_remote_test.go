@@ -3,6 +3,7 @@ package config_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,10 +32,12 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/ociregistry"
@@ -297,11 +300,7 @@ func TestGenerateStackHTTPArchiveChecksumHonorsOffline(t *testing.T) {
 	sum := sha256.Sum256(archive)
 	source := server.URL + "/catalog.zip//stacks/svc?checksum=sha256:" + hex.EncodeToString(sum[:])
 
-	recording := func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
-	}
 	offline := func(pctx *config.ParsingContext) {
-		recording(pctx)
 		pctx.CASOffline = true
 	}
 
@@ -314,7 +313,7 @@ func TestGenerateStackHTTPArchiveChecksumHonorsOffline(t *testing.T) {
 	assert.Equal(t, int32(0), server.heads.Load(), "the offline miss must not send a HEAD request either")
 
 	stackPath = catalogLiveStack(t, v, "stack", source)
-	err = generateCatalogStack(t, v, stackPath, recording)
+	err = generateCatalogStack(t, v, stackPath)
 	require.NoError(t, err)
 
 	fetched, headed := server.downloads.Load(), server.heads.Load()
@@ -347,14 +346,17 @@ func TestGenerateStackHTTPArchiveChecksumOfflineWithoutRecordedProbe(t *testing.
 	v := casCatalogVenv(t)
 
 	stackPath := catalogLiveStack(t, v, "stack", source)
-	require.NoError(t, generateCatalogStack(t, v, stackPath), "the run without offline-cas records no probe")
+	require.NoError(t, generateCatalogStack(t, v, stackPath))
 
 	fetched := server.downloads.Load()
 	require.Positive(t, fetched, "the online run must download the archive")
 
+	store, err := cas.New(v)
+	require.NoError(t, err)
+	require.NoError(t, v.FS.RemoveAll(filepath.Join(store.StorePath(), "probes")))
+
 	stackPath = catalogLiveStack(t, v, "stack", source)
-	err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
+	err = generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
 		pctx.CASOffline = true
 	})
 	require.NoError(t, err, "the checksum must key the stored archive offline")
@@ -382,7 +384,6 @@ func TestGenerateStackBucketShorthandStagesThroughCAS(t *testing.T) {
 			stackPath := catalogLiveStack(t, v, "stack", tc.source)
 
 			err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
-				require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
 				pctx.CASOffline = true
 			})
 			require.ErrorIs(t, err, cas.ErrCASOffline)
@@ -406,18 +407,14 @@ func TestGenerateStackHTTPArchiveOfflineNeverFallsBack(t *testing.T) {
 	sum := sha256.Sum256(archive)
 	source := server.URL + "/catalog.zip//stacks/svc?checksum=sha256:" + hex.EncodeToString(sum[:])
 
-	recording := func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
-	}
 	offline := func(pctx *config.ParsingContext) {
-		recording(pctx)
 		pctx.CASOffline = true
 	}
 
 	v := casCatalogVenv(t)
 
 	stackPath := catalogLiveStack(t, v, "stack", source)
-	err := generateCatalogStack(t, v, stackPath, recording)
+	err := generateCatalogStack(t, v, stackPath)
 	require.NoError(t, err, "the online run falls back to the standard getter after the walk fails to parse")
 
 	fetched := server.downloads.Load()
@@ -503,7 +500,6 @@ func TestGenerateStackHTTPArchiveChecksumFileNeverAnsweredOffline(t *testing.T) 
 	stackPath := catalogLiveStack(t, v, "stack", source)
 
 	err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
 		pctx.CASOffline = true
 	})
 
@@ -516,7 +512,7 @@ func TestGenerateStackHTTPArchiveChecksumFileNeverAnsweredOffline(t *testing.T) 
 func TestGenerateStackGitMutableControlsWriteBits(t *testing.T) {
 	t.Parallel()
 
-	repoURL := catalogGitURL(t)
+	repoURL := catalogGitURL(t, casCatalogFiles)
 
 	testCases := []struct {
 		name         string
@@ -607,7 +603,7 @@ func TestGenerateStackOCIMutableControlsWriteBits(t *testing.T) {
 func TestGenerateStackBareGitURLClonesWithGit(t *testing.T) {
 	t.Parallel()
 
-	repoURL := catalogGitURL(t)
+	repoURL := catalogGitURL(t, casCatalogFiles)
 
 	testCases := []struct {
 		name string
@@ -635,6 +631,63 @@ func TestGenerateStackBareGitURLClonesWithGit(t *testing.T) {
 			assert.Regexp(t, `"cas::sha1:[a-f0-9]{40}"`, string(content))
 		})
 	}
+}
+
+// TestGenerateStackGitProbeFailure: when the CAS cannot probe a git source, a component that sets
+// update_source_with_cas fails, and one that does not falls back to the standard getter.
+func TestGenerateStackGitProbeFailure(t *testing.T) {
+	t.Parallel()
+
+	catalog := maps.Clone(casCatalogFiles)
+	catalog["units/plain/terragrunt.hcl"] = "terraform {\n  source = \"../..//modules/vpc\"\n}\n"
+
+	repoURL := catalogGitURL(t, catalog)
+
+	testCases := []struct {
+		name    string
+		kind    string
+		subdir  string
+		wantErr bool
+	}{
+		{name: "stack with update_source_with_cas", kind: "stack", subdir: "stacks/svc", wantErr: true},
+		{name: "unit without update_source_with_cas", kind: "unit", subdir: "units/plain"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			v := casCatalogVenv(t).WithExec(lsRemoteFailingExec{Exec: vexec.NewOSExec()})
+			stackPath := catalogLiveStack(t, v, tc.kind, "git::"+repoURL+"//"+tc.subdir+"?ref=main")
+
+			err := generateCatalogStack(t, v, stackPath)
+			if !tc.wantErr {
+				require.NoError(t, err)
+
+				return
+			}
+
+			var rewriteErr config.CASRewriteRequiredError
+			require.ErrorAs(t, err, &rewriteErr)
+		})
+	}
+}
+
+// lsRemoteFailingExec runs every command through Exec except `git ls-remote`, which fails.
+type lsRemoteFailingExec struct {
+	vexec.Exec
+}
+
+func (e lsRemoteFailingExec) Command(ctx context.Context, name string, args ...string) vexec.Cmd {
+	if len(args) == 0 || args[0] != "ls-remote" {
+		return e.Exec.Command(ctx, name, args...)
+	}
+
+	failing := vexec.NewMemExec(func(context.Context, vexec.Invocation) vexec.Result {
+		return vexec.Result{ExitCode: 128}
+	})
+
+	return failing.Command(ctx, name, args...)
 }
 
 // TestGenerateStackOCICatalogNestedUnitGenerates: the second wave materializes the unit the first wave rewrote.
@@ -697,7 +750,6 @@ func TestGenerateStackOCICASOfflineMissFails(t *testing.T) {
 
 	err := generateCatalogStack(t, v, stackPath, func(pctx *config.ParsingContext) {
 		pctx.CASOffline = true
-		require.NoError(t, pctx.Experiments.EnableExperiment(experiment.OfflineCAS))
 	})
 	require.ErrorIs(t, err, cas.ErrCASOffline)
 
@@ -840,12 +892,21 @@ func generateCatalogStack(
 		c(pctx)
 	}
 
-	pool := worker.NewWorkerPool(1)
+	pool := worker.NewWorkerPool(options.DefaultParallelism)
 	pool.Start()
 
 	defer pool.Stop()
 
-	genErr := config.GenerateStackFile(t.Context(), l, v, pctx, pool, stackPath)
+	genErr := config.GenerateStackFile(
+		t.Context(),
+		l,
+		v,
+		new(config.Store),
+		pctx,
+		pool,
+		stackPath,
+		func(config.TryDefault) {},
+	)
 	waitErr := pool.Wait()
 
 	return errors.Join(genErr, waitErr)
@@ -935,8 +996,8 @@ func ociCatalogLayer(t *testing.T, registry *ociregistry.Registry) ociv1.Descrip
 	return manifest.Layers[0]
 }
 
-// catalogGitURL serves casCatalogFiles from a git repository and returns its clone URL.
-func catalogGitURL(t *testing.T) string {
+// catalogGitURL serves catalog from a git repository and returns its clone URL.
+func catalogGitURL(t *testing.T, catalog map[string]string) string {
 	t.Helper()
 
 	srv, err := git.NewServer()
@@ -944,8 +1005,8 @@ func catalogGitURL(t *testing.T) string {
 
 	t.Cleanup(func() { require.NoError(t, srv.Close()) })
 
-	files := make(map[string][]byte, len(casCatalogFiles))
-	for name, content := range casCatalogFiles {
+	files := make(map[string][]byte, len(catalog))
+	for name, content := range catalog {
 		files[name] = []byte(content)
 	}
 

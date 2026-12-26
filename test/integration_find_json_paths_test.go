@@ -30,7 +30,8 @@ func TestFindJSONRelativizesEveryPathField(t *testing.T) {
 
 	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt find --no-color --json --dependencies --include --reading --external --working-dir "+workingDir,
+		"terragrunt find --no-color --log-level warn --json --dependencies --include --reading --external"+
+			" --working-dir "+workingDir,
 	)
 	require.NoError(t, err)
 	assert.Empty(t, stderr)

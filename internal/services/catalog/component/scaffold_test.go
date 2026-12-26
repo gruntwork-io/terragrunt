@@ -73,7 +73,7 @@ inputs = {
 	require.NoError(t, err)
 	assert.True(t, result.ValuesWritten)
 	assert.False(t, result.ValuesSkipped)
-	assert.Equal(t, []string{"app", "env", "region"}, result.References.Required)
+	assert.Equal(t, []string{"app", "env", "region"}, requiredNames(result.References))
 
 	valuesPath := filepath.Join(testDstDir, "terragrunt.values.hcl")
 	assertFileExistsFS(t, fsys, valuesPath)
@@ -248,7 +248,12 @@ func TestScaffoldRejectsNonCopyableKind(t *testing.T) {
 			fsys := vfs.NewMemMapFS()
 			writeFileFS(t, fsys, filepath.Join(testSrcDir, "main.tf"), "# module\n")
 
-			_, err := component.Scaffold(fsys, kind, component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir}, nil)
+			_, err := component.Scaffold(
+				fsys,
+				kind,
+				component.Paths{Root: testRootDir, Src: testSrcDir, Dst: testDstDir},
+				nil,
+			)
 			require.ErrorIs(t, err, component.ErrNotCopyable)
 
 			assertNotExistsFS(t, fsys, filepath.Join(testDstDir, "main.tf"))
@@ -309,7 +314,12 @@ func TestScaffoldReproducesSymlinksWithinComponent(t *testing.T) {
 
 	dstDir := t.TempDir()
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
+		nil,
+	)
 	require.NoError(t, err)
 
 	assert.FileExists(t, filepath.Join(dstDir, "real.txt"))
@@ -353,7 +363,12 @@ func TestScaffoldReproducesSymlinkedRootConfig(t *testing.T) {
 
 	dstDir := t.TempDir()
 
-	result, err := component.Scaffold(fsys, kind, component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir}, nil)
+	result, err := component.Scaffold(
+		fsys,
+		kind,
+		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
+		nil,
+	)
 	require.NoError(t, err)
 
 	contents, err := os.ReadFile(filepath.Join(dstDir, "terragrunt.hcl"))
@@ -361,7 +376,7 @@ func TestScaffoldReproducesSymlinkedRootConfig(t *testing.T) {
 	assert.Equal(t, "locals { region = values.region }", string(contents))
 
 	// The references behind the link are still collected.
-	assert.Equal(t, []string{"region"}, result.References.Required)
+	assert.Equal(t, []string{"region"}, requiredNames(result.References))
 	assert.True(t, result.ValuesWritten)
 }
 
@@ -381,7 +396,12 @@ func TestScaffoldReproducesDirectorySymlinks(t *testing.T) {
 
 	dstDir := t.TempDir()
 
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: srcRoot, Src: srcDir, Dst: dstDir},
+		nil,
+	)
 	require.NoError(t, err)
 
 	target, err := os.Readlink(filepath.Join(dstDir, "bin"))

@@ -11,7 +11,6 @@ import (
 
 	hclvalidate "github.com/gruntwork-io/terragrunt/internal/cli/commands/hcl/validate"
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
@@ -54,8 +53,8 @@ func registerValidate(srv *mcp.Server, l log.Logger, d *serverDeps, rootVenv *ve
 			"files, before running plan. Returns structured diagnostics (file/line/severity/summary) plus " +
 			"parse_errors for failures that have no source location, and error_count/warning_count totals. " +
 			"A configuration with findings is still a successful call: read valid and the arrays, valid=true " +
-			"means no findings. Failures caused by the server running without --allow=exec are reported in " +
-			"the degraded list, not as configuration errors.",
+			"means no findings. Failures caused by a capability the server was started without are reported " +
+			"in the degraded list, not as configuration errors.",
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:   true,
 			IdempotentHint: true,
@@ -91,7 +90,7 @@ func runValidate(
 	// diagnostics are being collected.
 	opts.SkipOutput = true
 
-	if d.granted.Has(venv.CapabilityExec) {
+	if d.runsIaC() {
 		// The full parse's dependency-output fetches drive real runs into
 		// the shared per-unit cache dirs.
 		release, err := d.acquireRunSlot(ctx)
@@ -247,7 +246,9 @@ func validateDiscoveredTree(
 		disc = disc.WithWorktrees(w)
 	}
 
-	components, discErr := disc.Discover(ctx, l, v, new(rewrite.Store), opts)
+	s := new(config.Store)
+
+	components, discErr := disc.Discover(ctx, l, v, s, opts)
 	if discErr != nil && len(components) == 0 {
 		return nil, nil, discErr
 	}
@@ -267,12 +268,14 @@ func validateDiscoveredTree(
 
 	for _, c := range components {
 		if _, ok := c.(*component.Stack); ok {
-			parseErrs = append(parseErrs, parser.Stack(ctx, l, v, opts, c.Path())...)
+			if err := parser.Stack(ctx, l, v, s, opts, c.Path()); err != nil {
+				parseErrs = append(parseErrs, err)
+			}
 
 			continue
 		}
 
-		if unitErr := parser.Unit(ctx, l, v, opts, c.Path()); unitErr != nil {
+		if unitErr := parser.Unit(ctx, l, v, s, opts, c.Path(), c.ConfigFile()); unitErr != nil {
 			parseErrs = append(parseErrs, unitErr)
 		}
 	}
@@ -331,16 +334,23 @@ func validateSingleTarget(
 		)
 	}
 
+	s := new(config.Store)
+
 	var parseErrs []error
 
 	if hasUnit {
-		if unitErr := parser.Unit(ctx, l, v, opts, targetDir); unitErr != nil {
+		unitErr := parser.Unit(
+			ctx, l, v, s, opts, targetDir, config.DefaultTerragruntConfigPath,
+		)
+		if unitErr != nil {
 			parseErrs = append(parseErrs, unitErr)
 		}
 	}
 
 	if hasStack {
-		parseErrs = append(parseErrs, parser.Stack(ctx, l, v, opts, targetDir)...)
+		if err := parser.Stack(ctx, l, v, s, opts, targetDir); err != nil {
+			parseErrs = append(parseErrs, err)
+		}
 	}
 
 	return parseErrs, nil

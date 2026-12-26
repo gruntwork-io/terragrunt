@@ -74,7 +74,6 @@ type Repo struct {
 	allowCAS         bool
 	casOffline       bool
 	casRefresh       bool
-	casProbeCache    bool
 	isLocal          bool
 }
 
@@ -89,7 +88,6 @@ type RepoOpts struct {
 	AllowCAS         bool
 	CASOffline       bool
 	CASRefresh       bool
-	CASProbeCache    bool
 }
 
 // NewRepo constructs a Repo, cloning if needed.
@@ -116,7 +114,6 @@ func NewRepo(ctx context.Context, l log.Logger, v *venv.Venv, opts *RepoOpts) (*
 		casProbeTTL:      opts.CASProbeTTL,
 		casOffline:       opts.CASOffline,
 		casRefresh:       opts.CASRefresh,
-		casProbeCache:    opts.CASProbeCache,
 		rootWorkingDir:   opts.RootWorkingDir,
 	}
 
@@ -662,10 +659,6 @@ func (repo *Repo) newCAS(v *venv.Venv) (*cas.CAS, error) {
 	}
 
 	casOpts := []cas.Option{cas.WithCloneDepth(cloneDepth), cas.WithProbeTTL(repo.casProbeTTL)}
-
-	if repo.casProbeCache {
-		casOpts = append(casOpts, cas.WithProbeCache())
-	}
 
 	if repo.casOffline {
 		casOpts = append(casOpts, cas.WithOffline())

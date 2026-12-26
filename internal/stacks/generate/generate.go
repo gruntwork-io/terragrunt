@@ -13,10 +13,10 @@ import (
 	"errors"
 
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -97,7 +97,7 @@ func WorktreeStacks(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	wts *worktrees.Worktrees,
 ) error {
@@ -119,7 +119,7 @@ func (g *Generator) GenerateStacks(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	wts *worktrees.Worktrees,
 ) error {
@@ -133,7 +133,7 @@ func (g *Generator) generateStacks(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	wts *worktrees.Worktrees,
 	scope stackScope,
@@ -241,7 +241,7 @@ func generateLevel(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	level int,
 	levelNodes []*StackNode,
@@ -251,6 +251,10 @@ func generateLevel(
 
 	wp := worker.NewWorkerPool(opts.Parallelism)
 	defer wp.Stop()
+
+	reportTryDefault := func(read config.TryDefault) {
+		tips.GiveValuesBlockTip(l, read, opts.Tips)
+	}
 
 	for _, node := range levelNodes {
 		if generatedFiles[node.FilePath] {
@@ -274,7 +278,7 @@ func generateLevel(
 
 			defer s.InvalidateUnder(filepath.Dir(node.FilePath))
 
-			return config.GenerateStackFile(ctx, scopedLogger, v, scopedPctx, wp, node.FilePath)
+			return config.GenerateStackFile(ctx, scopedLogger, v, s, scopedPctx, wp, node.FilePath, reportTryDefault)
 		})
 	}
 
@@ -293,7 +297,7 @@ func discoverAndAddNewNodes(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	wts *worktrees.Worktrees,
 	workingDir string,
@@ -486,7 +490,7 @@ func ListStackFiles(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	worktrees *worktrees.Worktrees,
 	scope stackScope,
@@ -540,7 +544,7 @@ func ListStackFilesWithExcludes(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	worktrees *worktrees.Worktrees,
 ) ([]string, map[string]struct{}, error) {
@@ -661,7 +665,7 @@ func worktreeStacksToGenerate(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	w *worktrees.Worktrees,
 	stackOpts discovery.StackGenerateOptions,
@@ -840,7 +844,7 @@ func discoverStacksUnder(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	wts *worktrees.Worktrees,
 	workingDir string,
@@ -901,7 +905,7 @@ func discoverWorktreeStacksUnder(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	wt worktrees.Worktree,
 	readFiles bool,
@@ -1036,7 +1040,7 @@ func discoverStacks(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	wt worktrees.Worktree,
 	readFiles bool,

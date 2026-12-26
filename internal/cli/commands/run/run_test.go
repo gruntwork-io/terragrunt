@@ -13,12 +13,13 @@ import (
 
 	runcommand "github.com/gruntwork-io/terragrunt/internal/cli/commands/run"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
+	"github.com/gruntwork-io/terragrunt/internal/runner/run/creds/providers/externalcmd"
 	"github.com/gruntwork-io/terragrunt/internal/semver"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
+	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -71,7 +72,7 @@ func TestRunRunsTheCommandInTheUnit(t *testing.T) {
 
 			require.NoError(
 				t,
-				runcommand.Run(newCtx(t), logger.CreateLogger(), newOpts(t, v, "unit", tf.CommandNamePlan), v, new(rewrite.Store)),
+				runcommand.Run(newCtx(t), logger.CreateLogger(), newOpts(t, v, "unit", tf.CommandNamePlan), v, new(config.Store)),
 			)
 
 			assert.Equal(t, [][]string{{tf.CommandNameInit, "-no-color"}, {tf.CommandNamePlan}}, rec.commands())
@@ -117,7 +118,7 @@ func TestRunWritesTheRequestedReports(t *testing.T) {
 			opts.ReportFormat = report.FormatJSON
 			opts.ReportSchemaFile = schemaPath
 
-			err := runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store))
+			err := runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store))
 			if tc.wantErr {
 				require.Error(t, err)
 			} else {
@@ -153,7 +154,7 @@ func TestRunSkipsUnwritableReports(t *testing.T) {
 	opts.ReportFormat = "yaml"
 	opts.ReportSchemaFile = filepath.Join(memRoot, "unit")
 
-	require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store)))
+	require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 	assert.NotNil(t, rec.find(tf.CommandNamePlan), "the run went ahead")
 
 	exists, err := vfs.FileExists(v.FS, reportPath)
@@ -168,7 +169,7 @@ func TestRunFailsWithoutACommand(t *testing.T) {
 	rec := &recorder{}
 	v := rec.venv(t, map[string]string{"unit/terragrunt.hcl": "", "unit/main.tf": ""})
 
-	err := runcommand.Run(newCtx(t), logger.CreateLogger(), newOpts(t, v, "unit", ""), v, new(rewrite.Store))
+	err := runcommand.Run(newCtx(t), logger.CreateLogger(), newOpts(t, v, "unit", ""), v, new(config.Store))
 
 	var missing run.MissingCommand
 
@@ -225,7 +226,7 @@ func TestRunVersionUsesTheConfiguredBinary(t *testing.T) {
 				opts.TFPath = tc.tfPath
 			}
 
-			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store)))
+			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 
 			version := rec.find(tf.CommandNameVersion)
 			require.NotNil(t, version, "the version command ran")
@@ -247,7 +248,7 @@ func TestRunVersionFailsOnAnInvalidConfig(t *testing.T) {
 		logger.CreateLogger(),
 		newOpts(t, v, "unit", tf.CommandNameVersion),
 		v,
-		new(rewrite.Store),
+		new(config.Store),
 	)
 
 	var diags hcl.Diagnostics
@@ -310,7 +311,7 @@ func TestRunRefusesUnmetVersionConstraints(t *testing.T) {
 			opts := newOpts(t, v, "unit", tf.CommandNamePlan)
 			opts.TerragruntVersion = semver.MustParse("1.0.0")
 
-			tc.check(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store)))
+			tc.check(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 			assert.Nil(t, rec.find(tf.CommandNamePlan), "plan never ran")
 		})
 	}
@@ -381,7 +382,7 @@ func TestRunStopsBeforeTheCommand(t *testing.T) {
 			opts := newOpts(t, v, "unit", tf.CommandNamePlan)
 			opts.AuthProviderCmd = tc.authCmd
 
-			tc.check(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store)))
+			tc.check(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 			assert.Nil(t, rec.find(tf.CommandNamePlan), "plan never ran")
 		})
 	}
@@ -420,7 +421,7 @@ func TestRunDestroyConfirmsDependentUnits(t *testing.T) {
 			opts.DestroyDependenciesCheck = true
 			opts.NonInteractive = tc.nonInteractive
 
-			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store)))
+			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 			assert.Equal(t, tc.wantDestroy, rec.find(tf.CommandNameDestroy) != nil, "destroy ran")
 
 			if tc.writesAllowed < 0 {
@@ -443,7 +444,7 @@ func TestRunDestroyWithoutDependentsGoesAhead(t *testing.T) {
 	opts.DestroyDependenciesCheck = true
 	opts.NonInteractive = false
 
-	require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store)))
+	require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 	assert.NotNil(t, rec.find(tf.CommandNameDestroy), "destroy ran")
 	assert.Empty(t, errOut.String(), "no dependents, no prompt")
 }
@@ -474,12 +475,87 @@ func TestRunAllAndGraphRunEveryUnit(t *testing.T) {
 			opts.Graph = tc.graph
 			opts.GraphRoot = memRoot
 
-			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(rewrite.Store)))
+			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
 			assert.Equal(
 				t,
 				[]string{filepath.Join(memRoot, "app"), filepath.Join(memRoot, "vpc")},
 				rec.unitsRun(tf.CommandNamePlan),
 			)
+		})
+	}
+}
+
+// TestRunGivesTheOutputsBlockTip expects a run to tip once a dependency reads a unit that declares no outputs block.
+func TestRunGivesTheOutputsBlockTip(t *testing.T) {
+	t.Parallel()
+
+	const dependent = `
+dependency "vpc" {
+  config_path = "../vpc"
+
+  mock_outputs = {
+    vpc_id = "vpc-mock"
+  }
+}
+`
+
+	const declaring = `
+outputs {
+  output "vpc_id" {
+    mock_value = "vpc-mock"
+  }
+}
+`
+
+	testCases := []struct {
+		name      string
+		vpcConfig string
+		workDir   string
+		all       bool
+		tipped    bool
+	}{
+		{
+			name:    "a unit run",
+			workDir: "app",
+			tipped:  true,
+		},
+		{
+			name:   "a run of every unit",
+			all:    true,
+			tipped: true,
+		},
+		{
+			name:      "a dependency that declares its outputs",
+			vpcConfig: declaring,
+			workDir:   "app",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := &recorder{}
+			v := rec.venv(t, map[string]string{
+				"vpc/terragrunt.hcl": tc.vpcConfig,
+				"vpc/main.tf":        "",
+				"app/terragrunt.hcl": dependent,
+				"app/main.tf":        "",
+			})
+
+			opts := newOpts(t, v, tc.workDir, tf.CommandNamePlan)
+			opts.RunAll = tc.all
+
+			require.NoError(t, runcommand.Run(newCtx(t), logger.CreateLogger(), opts, v, new(config.Store)))
+
+			tip := opts.Tips.Find(tips.OutputsBlock)
+			require.NotNil(t, tip)
+
+			pending := false
+
+			tip.OnceShow.Do(func() { pending = true })
+
+			assert.Equal(t, tc.tipped, !pending)
 		})
 	}
 }
@@ -630,14 +706,14 @@ func (w *limitedWriter) String() string {
 func newCtx(t *testing.T) context.Context {
 	t.Helper()
 
-	return config.WithCaches(t.Context())
+	return externalcmd.ContextWithResponseCache(config.WithCaches(t.Context()))
 }
 
 // newOpts returns options for running command in the unit dir under memRoot, or in memRoot itself.
 func newOpts(t *testing.T, v *venv.Venv, unit, command string) *options.TerragruntOptions {
 	t.Helper()
 
-	opts, err := options.NewTerragruntOptionsWithConfigPath(v.Exec, filepath.Join(memRoot, unit, "terragrunt.hcl"))
+	opts, err := options.NewTerragruntOptionsWithConfigPath(filepath.Join(memRoot, unit, "terragrunt.hcl"))
 	require.NoError(t, err)
 
 	opts.TFPath = "tofu"

@@ -45,7 +45,12 @@ func TestScaffoldRejectsAbsoluteEscapingSymlink(t *testing.T) {
 	require.NoError(t, os.Symlink(secret, filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -62,7 +67,12 @@ func TestScaffoldRejectsRelativeEscapingSymlink(t *testing.T) {
 		filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -79,7 +89,12 @@ func TestScaffoldRejectsChainedEscapeInsideComponent(t *testing.T) {
 	require.NoError(t, os.Symlink(secret, filepath.Join(src, "mid.txt")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -99,7 +114,12 @@ func TestScaffoldRejectsChainedEscapeOutsideComponent(t *testing.T) {
 		filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -121,7 +141,12 @@ func TestScaffoldRejectsDanglingEscapingSymlink(t *testing.T) {
 	require.NoError(t, os.Symlink(linkTarget, filepath.Join(src, "notes.md")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 
 	var escErr *component.SymlinkEscapesRootError
 
@@ -137,7 +162,12 @@ func TestScaffoldMaterializesLinkElsewhereUnderRoot(t *testing.T) {
 		filepath.Join(src, "common.hcl")))
 
 	dst := t.TempDir()
-	_, err := component.Scaffold(fsys, component.KindUnit, component.Paths{Root: clone, Src: src, Dst: dst}, nil)
+	_, err := component.Scaffold(
+		fsys,
+		component.KindUnit,
+		component.Paths{Root: clone, Src: src, Dst: dst},
+		nil,
+	)
 	require.NoError(t, err)
 
 	copied := filepath.Join(dst, "common.hcl")

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 
@@ -27,7 +26,7 @@ import (
 )
 
 // Run runs the find command.
-func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *rewrite.Store, opts *Options) error {
+func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *config.Store, opts *Options) error {
 	d, err := discovery.NewForDiscoveryCommand(l, v.FS, &discovery.DiscoveryCommandOptions{
 		WorkingDir:        opts.WorkingDir,
 		QueueConstructAs:  opts.QueueConstructAs,
@@ -79,6 +78,12 @@ func Run(ctx context.Context, l log.Logger, v *venv.Venv, s *rewrite.Store, opts
 			return discoverErr
 		})
 	if telemetryErr != nil {
+		// Discover returns no components with this error, so logging it
+		// and carrying on would print an empty result.
+		if coexistenceErr, ok := errors.AsType[discovery.CoexistenceError](telemetryErr); ok {
+			return coexistenceErr
+		}
+
 		l.Debugf("Errors encountered while discovering components:\n%s", telemetryErr)
 	}
 

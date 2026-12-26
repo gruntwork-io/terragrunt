@@ -1,6 +1,7 @@
 package options
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -110,12 +111,12 @@ func NewTimeFormatValue(list map[string]string) *TimeFormatValue {
 	}
 }
 
-// SortedKeys returns the tokens in the order of the layout fragments they map to.
+// SortedKeys returns the tokens longest first, then in lexical order.
 func (val TimeFormatValue) SortedKeys() []string {
 	keys := maps.Keys(val.list)
 
 	return slices.SortedFunc(keys, func(a, b string) int {
-		return strings.Compare(val.list[a], val.list[b])
+		return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b))
 	})
 }
 
@@ -127,14 +128,22 @@ func (val TimeFormatValue) Set(v string) *TimeFormatValue {
 	return &val
 }
 
-// Value translates the format string str to a Go layout, replacing each token
-// in the order of [TimeFormatValue.SortedKeys].
+// Value translates the format string str to a Go layout in one left-to-right
+// pass. At each position it replaces the longest token that matches, so a
+// layout name such as [DateTime] wins over the single-letter tokens in it. Text
+// that is not a token passes through unchanged, and a layout fragment that
+// replaced a token is not translated again.
 func (val TimeFormatValue) Value(str string) string {
-	for _, key := range val.SortedKeys() {
-		str = strings.ReplaceAll(str, key, val.list[key])
+	const entriesPerKey = 2
+
+	keys := val.SortedKeys()
+	oldnew := make([]string, 0, entriesPerKey*len(keys))
+
+	for _, key := range keys {
+		oldnew = append(oldnew, key, val.list[key])
 	}
 
-	return str
+	return strings.NewReplacer(oldnew...).Replace(str)
 }
 
 // Parse sets the layout to the format string str translated with the tokens

@@ -42,7 +42,6 @@ func TestExecResolveLatestTagOfflineServesRecordedTags(t *testing.T) {
 		Path:          filepath.Join(tmpDir, "online"),
 		AllowCAS:      true,
 		CASCloneDepth: 1,
-		CASProbeCache: true,
 	})
 	require.NoError(t, err)
 
@@ -58,7 +57,6 @@ func TestExecResolveLatestTagOfflineServesRecordedTags(t *testing.T) {
 		AllowCAS:      true,
 		CASCloneDepth: 1,
 		CASOffline:    true,
-		CASProbeCache: true,
 	})
 	require.NoError(t, err)
 

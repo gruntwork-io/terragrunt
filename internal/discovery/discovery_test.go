@@ -3,14 +3,16 @@ package discovery_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
+	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/tips"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -271,7 +273,7 @@ func TestDiscovery_SimpleFilesystem(t *testing.T) {
 		WorkingDir: tmpDir,
 	})
 
-	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts)
+	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 	assert.Len(t, components, 3, "should discover 3 components")
 }
@@ -311,7 +313,7 @@ func TestDiscovery_WithPathFilter(t *testing.T) {
 		}).
 		WithFilters(filters)
 
-	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts)
+	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 	assert.Len(t, components, 2, "should discover 2 components in apps/")
 }
@@ -351,7 +353,7 @@ func TestDiscovery_WithNegatedFilter(t *testing.T) {
 		}).
 		WithFilters(filters)
 
-	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts)
+	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 	assert.Len(t, components, 2, "should discover 2 components (excluding bar)")
 
@@ -396,37 +398,13 @@ func TestDiscovery_CombinedFilters(t *testing.T) {
 		}).
 		WithFilters(filters)
 
-	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts)
+	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 	assert.Len(t, components, 2, "should discover 2 components (apps/* minus baz)")
 
 	// Verify baz is not in results
 	for _, c := range components {
 		assert.NotContains(t, c.Path(), "baz", "baz should be excluded")
-	}
-}
-
-func TestPhaseKind_String(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		expected string
-		kind     discovery.PhaseKind
-	}{
-		{expected: "filesystem", kind: discovery.PhaseFilesystem},
-		{expected: "worktree", kind: discovery.PhaseWorktree},
-		{expected: "parse", kind: discovery.PhaseParse},
-		{expected: "graph", kind: discovery.PhaseGraph},
-		{expected: "relationship", kind: discovery.PhaseRelationship},
-		{expected: "final", kind: discovery.PhaseFinal},
-		{expected: "unknown", kind: discovery.PhaseKind(999)},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.expected, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.expected, tt.kind.String())
-		})
 	}
 }
 
@@ -517,7 +495,7 @@ func TestDiscovery_PopulatesReadingField(t *testing.T) {
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir}).
 		WithReadFiles()
 
-	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts)
+	components, err := d.Discover(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 
 	// Find the app component
@@ -568,12 +546,200 @@ func TestDiscovery_BothHclAndStackFileInSameDir(t *testing.T) {
 	d := discovery.NewDiscovery(tmpDir).
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir})
 
-	_, err := d.Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts)
+	_, err := d.Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.Error(t, err)
 
 	var coexistErr discovery.CoexistenceError
 	require.ErrorAs(t, err, &coexistErr)
 	assert.Equal(t, subDir, coexistErr.ComponentPath)
+}
+
+// TestDiscovery_BothHclAndJSONInSameDir pins that a directory holding both terragrunt.hcl and
+// terragrunt.hcl.json is discovered once, from terragrunt.hcl.
+func TestDiscovery_BothHclAndJSONInSameDir(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+
+	tests := []struct {
+		name          string
+		relationships bool
+	}{
+		{name: "walk"},
+		{name: "walk with relationships", relationships: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := venvtest.NewFS(t, root, map[string]string{
+				"app/terragrunt.hcl":      "",
+				"app/terragrunt.hcl.json": "{",
+				"web/terragrunt.hcl":      "dependency \"app\" {\n  config_path = \"../app\"\n}\n",
+			})
+
+			opts := &options.TerragruntOptions{WorkingDir: root}
+
+			d := discovery.NewDiscovery(root).
+				WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: root})
+
+			if tt.relationships {
+				d = d.WithRelationships()
+			}
+
+			components, err := d.Discover(
+				config.WithCaches(t.Context()),
+				logger.CreateLogger(),
+				venv.MemVenv().WithFS(fsys),
+				new(config.Store),
+				opts,
+			)
+			require.NoError(t, err)
+			require.Len(t, components, 2)
+
+			app := components.FilterByPath(filepath.Join(root, "app"))
+			require.Len(t, app, 1)
+			assert.Equal(t, config.DefaultTerragruntConfigPath, app[0].ConfigFile())
+
+			if !tt.relationships {
+				return
+			}
+
+			web := components.FilterByPath(filepath.Join(root, "web"))
+			require.Len(t, web, 1)
+			assert.Equal(t, component.Components{app[0]}, web[0].Dependencies())
+		})
+	}
+}
+
+// TestDiscovery_ReachesTerragruntHCLBesideTheJSONConfig pins that discovery reads terragrunt.hcl from a dependency
+// or dependent directory that also holds terragrunt.hcl.json. Each terragrunt.hcl.json fails to parse.
+func TestDiscovery_ReachesTerragruntHCLBesideTheJSONConfig(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+
+	tests := []struct {
+		files         map[string]string
+		name          string
+		walkDir       string
+		wantPath      string
+		filterQueries []string
+		relationships bool
+	}{
+		{
+			name: "dependency found while building relationships",
+			files: map[string]string{
+				"live/app/terragrunt.hcl": "dependency \"dep\" {\n  config_path = \"../../dep\"\n}\n",
+				"dep/terragrunt.hcl":      "",
+				"dep/terragrunt.hcl.json": "{",
+			},
+			walkDir:       "live",
+			relationships: true,
+			wantPath:      filepath.Join(root, "dep"),
+		},
+		{
+			name: "dependency found through a dependency filter",
+			files: map[string]string{
+				"live/app/terragrunt.hcl": "dependency \"dep\" {\n  config_path = \"../../dep\"\n}\n",
+				"dep/terragrunt.hcl":      "",
+				"dep/terragrunt.hcl.json": "{",
+			},
+			walkDir:       "live",
+			filterQueries: []string{"app..."},
+			wantPath:      filepath.Join(root, "dep"),
+		},
+		{
+			name: "dependent found above the walk",
+			files: map[string]string{
+				".git":                     "gitdir: /elsewhere/.git\n",
+				"svc/vpc/terragrunt.hcl":   "",
+				"dual/terragrunt.hcl":      "dependency \"vpc\" {\n  config_path = \"../svc/vpc\"\n}\n",
+				"dual/terragrunt.hcl.json": "{",
+			},
+			walkDir:       "svc",
+			filterQueries: []string{"...vpc"},
+			wantPath:      filepath.Join(root, "dual"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			l := logger.CreateLogger()
+			walkDir := filepath.Join(root, tt.walkDir)
+			opts := &options.TerragruntOptions{WorkingDir: walkDir}
+
+			d := discovery.NewDiscovery(walkDir).
+				WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: walkDir})
+
+			if tt.relationships {
+				d = d.WithRelationships()
+			}
+
+			if len(tt.filterQueries) > 0 {
+				filters, err := filter.ParseFilterQueries(l, tt.filterQueries)
+				require.NoError(t, err)
+
+				d = d.WithFilters(filters)
+			}
+
+			components, err := d.Discover(
+				config.WithCaches(t.Context()),
+				l,
+				venv.MemVenv().WithFS(venvtest.NewFS(t, root, tt.files)),
+				new(config.Store),
+				opts,
+			)
+			require.NoError(t, err)
+
+			reached := slices.Clone(components)
+			for _, c := range components {
+				reached = append(reached, c.Dependencies()...)
+			}
+
+			found := reached.FilterByPath(tt.wantPath)
+			require.NotEmpty(t, found)
+			assert.Equal(t, config.DefaultTerragruntConfigPath, found[0].ConfigFile())
+		})
+	}
+}
+
+// TestDiscovery_RelationshipsAcceptDependencyNamingConfigFile pins that discovering relationships accepts a
+// dependency whose config_path names a terragrunt.hcl file.
+func TestDiscovery_RelationshipsAcceptDependencyNamingConfigFile(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := helpers.TmpDirWOSymlinks(t)
+	appDir := filepath.Join(tmpDir, "app")
+	dbDir := filepath.Join(tmpDir, "db")
+
+	for path, content := range map[string]string{
+		filepath.Join(appDir, "terragrunt.hcl"): "dependency \"db\" {\n  config_path = \"../db/terragrunt.hcl\"\n}\n",
+		filepath.Join(dbDir, "terragrunt.hcl"):  "",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+	}
+
+	d := discovery.NewDiscovery(tmpDir).
+		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir}).
+		WithRelationships()
+
+	components, err := d.Discover(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		&options.TerragruntOptions{WorkingDir: tmpDir, StrictControls: controls.New()},
+	)
+	require.NoError(t, err)
+
+	app := components.FilterByPath(appDir)
+	require.Len(t, app, 1)
+	assert.Len(t, app[0].Dependencies(), 1)
 }
 
 // TestDiscovery_SingleUnitNoDuplicateError verifies that a directory with only
@@ -603,7 +769,7 @@ func TestDiscovery_SingleUnitNoDuplicateError(t *testing.T) {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -654,7 +820,7 @@ unit "app" {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -748,7 +914,7 @@ func TestDiscovery_TracksReadsOnlyWhenRequested(t *testing.T) {
 			components, err := d.Discover(
 				config.WithCaches(t.Context()),
 				logger.CreateLogger(),
-				venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts,
+				venvtest.NewOSWithEmptyEnv(), new(config.Store), opts,
 			)
 			require.NoError(t, err)
 
@@ -1011,7 +1177,7 @@ unit "echo" {
 				Discover(
 					config.WithCaches(t.Context()),
 					logger.CreateLogger(),
-					venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts,
+					venvtest.NewOSWithEmptyEnv(), new(config.Store), opts,
 				)
 			require.NoError(t, err)
 
@@ -1034,10 +1200,10 @@ unit "echo" {
 	}
 }
 
-// TestDiscovery_ReportsInputsReads pins the reads in inputs attributes that discovery reports
-// for the inputs-read-not-tracked tip: those of a unit, of the files it includes, and of the
-// autoinclude blocks of a stack, each once, and none when reads are not tracked.
-func TestDiscovery_ReportsInputsReads(t *testing.T) {
+// TestDiscovery_ReportsRunReads pins the reads in the parts of a config only a run evaluates that
+// discovery reports for the read-not-tracked tip: those of a unit, of the files it includes, and of
+// the autoinclude blocks of a stack, each once, none in locals, and none when reads are not tracked.
+func TestDiscovery_ReportsRunReads(t *testing.T) {
 	t.Parallel()
 
 	const unitFile = `include "root" {
@@ -1048,14 +1214,31 @@ locals {
   tracked = yamldecode(file("../shared.yml"))
 }
 
+generate "provider" {
+  path      = "provider.tf"
+  if_exists = "overwrite"
+  contents  = file("../provider.tf")
+}
+
+terraform {
+  before_hook "check" {
+    commands = ["plan"]
+    execute  = ["bash", mark_as_read("../check.sh")]
+  }
+}
+
 inputs = {
   message = local.tracked.message
   region  = yamldecode(file("../shared.yml")).region
-  config  = read_terragrunt_config("../shared.hcl")
 }
 `
 
-	const rootFile = `inputs = {
+	const rootFile = `remote_state {
+  backend = "local"
+  config  = { path = mark_as_read("state.json") }
+}
+
+inputs = {
   account = yamldecode(file("account.yml")).name
 }
 `
@@ -1088,7 +1271,8 @@ unit "api" {
 		filepath.Join(tmpDir, "root.hcl"):                           rootFile,
 		filepath.Join(tmpDir, "account.yml"):                        "name: dev\n",
 		filepath.Join(tmpDir, "shared.yml"):                         "message: v2\nregion: us-east-1\n",
-		filepath.Join(tmpDir, "shared.hcl"):                         "",
+		filepath.Join(tmpDir, "provider.tf"):                        "",
+		filepath.Join(tmpDir, "check.sh"):                           "",
 		filepath.Join(tmpDir, "app", "terragrunt.hcl"):              unitFile,
 		filepath.Join(tmpDir, "other", "terragrunt.hcl"):            unitFile,
 		filepath.Join(tmpDir, "live", "terragrunt.stack.hcl"):       stackFile,
@@ -1103,9 +1287,20 @@ unit "api" {
 
 	type read struct {
 		file  string
+		part  string
 		expr  string
 		line  int
-		place tips.InputsReadPlace
+		place tips.ReadPlace
+	}
+
+	unitReads := func(dir string) []read {
+		file := filepath.Join(dir, "terragrunt.hcl")
+
+		return []read{
+			{file: file, part: "generate", expr: `file("../provider.tf")`, line: 12},
+			{file: file, part: "before_hook", expr: `mark_as_read("../check.sh")`, line: 18},
+			{file: file, part: "inputs", expr: `file("../shared.yml")`, line: 24},
+		}
 	}
 
 	testCases := []struct {
@@ -1118,25 +1313,30 @@ unit "api" {
 			configure: func(d *discovery.Discovery) *discovery.Discovery {
 				return d.WithReadFiles()
 			},
-			want: []read{
-				{file: filepath.Join("app", "terragrunt.hcl"), expr: `file("../shared.yml")`, line: 11},
-				{file: filepath.Join("app", "terragrunt.hcl"), expr: `read_terragrunt_config("../shared.hcl")`, line: 12},
-				{
-					file:  filepath.Join("live", "terragrunt.stack.hcl"),
-					expr:  `"policy.json.tftpl"`,
-					line:  16,
-					place: tips.InputsReadInAutoInclude,
+			want: slices.Concat(
+				unitReads("app"),
+				[]read{
+					{
+						file:  filepath.Join("live", "terragrunt.stack.hcl"),
+						part:  "inputs",
+						expr:  `"policy.json.tftpl"`,
+						line:  16,
+						place: tips.ReadInAutoInclude,
+					},
+					{
+						file:  filepath.Join("live", "terragrunt.stack.hcl"),
+						part:  "inputs",
+						expr:  `file("shared.yml")`,
+						line:  17,
+						place: tips.ReadInAutoInclude,
+					},
 				},
-				{
-					file:  filepath.Join("live", "terragrunt.stack.hcl"),
-					expr:  `file("shared.yml")`,
-					line:  17,
-					place: tips.InputsReadInAutoInclude,
+				unitReads("other"),
+				[]read{
+					{file: "root.hcl", part: "remote_state", expr: `mark_as_read("state.json")`, line: 3},
+					{file: "root.hcl", part: "inputs", expr: `file("account.yml")`, line: 7},
 				},
-				{file: filepath.Join("other", "terragrunt.hcl"), expr: `file("../shared.yml")`, line: 11},
-				{file: filepath.Join("other", "terragrunt.hcl"), expr: `read_terragrunt_config("../shared.hcl")`, line: 12},
-				{file: "root.hcl", expr: `file("account.yml")`, line: 2},
-			},
+			),
 		},
 		{
 			name: "reads not tracked",
@@ -1164,16 +1364,17 @@ unit "api" {
 			_, err := d.Discover(
 				config.WithCaches(t.Context()),
 				logger.CreateLogger(),
-				venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts,
+				venvtest.NewOSWithEmptyEnv(), new(config.Store), opts,
 			)
 			require.NoError(t, err)
 
-			got := make([]read, 0, len(d.InputsReads()))
-			for _, r := range d.InputsReads() {
+			got := make([]read, 0, len(d.RunReads()))
+			for _, r := range d.RunReads() {
 				assert.Equal(t, r.File, r.Range.Filename)
 
 				got = append(got, read{
 					file:  r.File,
+					part:  r.Part,
 					expr:  string(r.Range.SliceBytes(r.Source)),
 					line:  r.Range.Start.Line,
 					place: r.Place,

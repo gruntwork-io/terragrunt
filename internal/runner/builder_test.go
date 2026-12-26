@@ -10,7 +10,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	semver "github.com/gruntwork-io/terragrunt/internal/semver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,7 +45,7 @@ func TestNew(t *testing.T) {
 			config.WithCaches(t.Context()),
 			thlogger.CreateLogger(),
 			v,
-			new(rewrite.Store),
+			new(config.Store),
 			newStackOpts(t, memRoot, tf.CommandNamePlan),
 		)
 		require.NoError(t, err)
@@ -64,7 +63,7 @@ func TestNew(t *testing.T) {
 			config.WithCaches(t.Context()),
 			thlogger.CreateLogger(),
 			v,
-			new(rewrite.Store),
+			new(config.Store),
 			newStackOpts(t, memRoot, tf.CommandNamePlan),
 		)
 		require.NoError(t, err)
@@ -90,7 +89,7 @@ func TestNew(t *testing.T) {
 		opts := newStackOpts(t, memRoot, tf.CommandNamePlan)
 		opts.WorkingDir = filepath.Join(memRoot, "app")
 
-		rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(rewrite.Store), opts)
+		rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(config.Store), opts)
 		require.NoError(t, err)
 		assert.Len(
 			t,
@@ -111,7 +110,7 @@ func TestNew(t *testing.T) {
 		opts.RootWorkingDir = ""
 		opts.WorkingDir = filepath.Join(memRoot, "app")
 
-		rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(rewrite.Store), opts)
+		rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(config.Store), opts)
 		require.NoError(t, err)
 
 		units := rnr.GetStack().Units
@@ -132,12 +131,13 @@ func TestNew(t *testing.T) {
 
 		opts := newStackOpts(t, memRoot, tf.CommandNamePlan)
 		opts.TerragruntConfigPath = filepath.Join(memRoot, "custom.hcl")
+		opts.TerragruntConfigPathExplicitlySet = true
 
-		rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(rewrite.Store), opts)
+		rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(config.Store), opts)
 		require.NoError(t, err)
 
 		units := rnr.GetStack().Units
-		require.Len(t, units, 1, "the custom config filename is added to the discovered filenames")
+		require.Len(t, units, 1, "the custom config filename replaces the default unit filenames")
 		assert.Equal(t, unitDir, units[0].Path())
 	})
 
@@ -164,7 +164,7 @@ func TestNew(t *testing.T) {
 			config.WithCaches(t.Context()),
 			l,
 			v,
-			new(rewrite.Store),
+			new(config.Store),
 			opts,
 			runner.WithWorktrees(&worktrees.Worktrees{OriginalWorkingDir: memRoot}),
 		)
@@ -185,7 +185,7 @@ func TestNew(t *testing.T) {
 			config.WithCaches(t.Context()),
 			thlogger.CreateLogger(),
 			v,
-			new(rewrite.Store),
+			new(config.Store),
 			newStackOpts(t, memRoot, tf.CommandNamePlan),
 		)
 		require.Error(t, err)
@@ -201,7 +201,7 @@ func TestNew(t *testing.T) {
 		opts.WorkingDir = filepath.Join(memRoot, "does-not-exist")
 		opts.RootWorkingDir = opts.WorkingDir
 
-		_, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(rewrite.Store), opts)
+		_, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(config.Store), opts)
 		require.Error(t, err)
 	})
 }
@@ -236,7 +236,7 @@ func TestNew_DiscoveryProgress(t *testing.T) {
 				ctx,
 				thlogger.CreateLogger(),
 				v,
-				new(rewrite.Store),
+				new(config.Store),
 				newStackOpts(t, memRoot, tf.CommandNamePlan),
 			)
 			require.NoError(t, err)
@@ -310,7 +310,7 @@ func TestNew_VersionConstraints(t *testing.T) {
 			opts := newStackOpts(t, memRoot, tf.CommandNamePlan)
 			opts.TerragruntVersion = semver.MustParse("0.1.0")
 
-			rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(rewrite.Store), opts)
+			rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(config.Store), opts)
 
 			if tc.assertErr != nil {
 				tc.assertErr(t, err)
@@ -344,7 +344,15 @@ func TestCheckUnitVersionConstraints_UnitLeftUnparsed(t *testing.T) {
 	unitOpts, unitLogger, err := runner.BuildUnitOpts(l, opts, unit)
 	require.NoError(t, err)
 
-	err = runner.CheckUnitVersionConstraints(config.WithCaches(t.Context()), l, v, unitOpts, unitLogger, unit)
+	err = runner.CheckUnitVersionConstraints(
+		config.WithCaches(t.Context()),
+		l,
+		v,
+		new(config.Store),
+		unitOpts,
+		unitLogger,
+		unit,
+	)
 
 	var target run.InvalidTerragruntVersion
 
@@ -375,7 +383,7 @@ func TestNew_TerraformBinaryOverridesVersionProbe(t *testing.T) {
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
 		v,
-		new(rewrite.Store),
+		new(config.Store),
 		newStackOpts(t, memRoot, tf.CommandNamePlan),
 	)
 	require.NoError(t, err)
@@ -399,7 +407,7 @@ func TestNew_EngineSkipsVersionProbe(t *testing.T) {
 	opts := newStackOpts(t, memRoot, tf.CommandNamePlan)
 	require.NoError(t, opts.Experiments.EnableExperiment(experiment.IacEngine))
 
-	rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(rewrite.Store), opts)
+	rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(config.Store), opts)
 	require.NoError(t, err)
 	assert.Len(t, rnr.GetStack().Units, 2)
 }
@@ -415,7 +423,7 @@ func TestNew_DependencyCycle(t *testing.T) {
 		config.WithCaches(t.Context()),
 		thlogger.CreateLogger(),
 		v,
-		new(rewrite.Store),
+		new(config.Store),
 		newStackOpts(t, memRoot, tf.CommandNamePlan),
 	)
 	require.Error(t, err, "units that depend on each other cannot be ordered")
@@ -433,7 +441,7 @@ func TestNew_UnparsableUnitSource(t *testing.T) {
 	opts := newStackOpts(t, memRoot, tf.CommandNamePlan)
 	opts.Source = "/local/modules"
 
-	rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(rewrite.Store), opts)
+	rnr, err := runner.New(config.WithCaches(t.Context()), thlogger.CreateLogger(), v, new(config.Store), opts)
 
 	var target config.ParsingModulePathError
 
@@ -453,7 +461,15 @@ func TestCheckUnitVersionConstraints_UnparsableConfig(t *testing.T) {
 	unitOpts, unitLogger, err := runner.BuildUnitOpts(l, opts, unit)
 	require.NoError(t, err)
 
-	err = runner.CheckUnitVersionConstraints(config.WithCaches(t.Context()), l, v, unitOpts, unitLogger, unit)
+	err = runner.CheckUnitVersionConstraints(
+		config.WithCaches(t.Context()),
+		l,
+		v,
+		new(config.Store),
+		unitOpts,
+		unitLogger,
+		unit,
+	)
 
 	var diags hcl.Diagnostics
 
@@ -476,7 +492,15 @@ func TestCheckUnitVersionConstraints_InvalidEngineMeta(t *testing.T) {
 	unitOpts, unitLogger, err := runner.BuildUnitOpts(l, opts, unit)
 	require.NoError(t, err)
 
-	err = runner.CheckUnitVersionConstraints(config.WithCaches(t.Context()), l, v, unitOpts, unitLogger, unit)
+	err = runner.CheckUnitVersionConstraints(
+		config.WithCaches(t.Context()),
+		l,
+		v,
+		new(config.Store),
+		unitOpts,
+		unitLogger,
+		unit,
+	)
 
 	var target ctyhelper.NumberOutOfRangeError
 

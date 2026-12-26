@@ -5,12 +5,12 @@ import (
 	"testing"
 
 	runcommand "github.com/gruntwork-io/terragrunt/internal/cli/commands/run"
+	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/report"
 	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +20,7 @@ import (
 func TestNoHooksFlagSetsNoRunHooks(t *testing.T) {
 	t.Parallel()
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	flags := runcommand.NewFlags(logger.CreateLogger(), opts, venv.MemVenv(), nil)
 
 	require.NoError(t, flags.Parse(clihelper.Args{"--no-hooks"}, map[string]string{}))
@@ -31,7 +31,7 @@ func TestNoHooksFlagSetsNoRunHooks(t *testing.T) {
 func TestNoDependencyOutputsFlagSetsSkipOutput(t *testing.T) {
 	t.Parallel()
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	flags := runcommand.NewFlags(logger.CreateLogger(), opts, venv.MemVenv(), nil)
 
 	require.NoError(t, flags.Parse(clihelper.Args{"--no-dependency-outputs"}, map[string]string{}))
@@ -51,22 +51,22 @@ func TestNewFlagsDeprecatedFlagsRunTheirStrictControls(t *testing.T) {
 		{
 			name:    "dependency-fetch-output-from-state",
 			control: controls.DependencyFetchOutputFromState,
-			args:    clihelper.Args{"--" + runcommand.DependencyFetchOutputFromStateFlagName},
+			args:    clihelper.Args{"--" + shared.DependencyFetchOutputFromStateFlagName},
 		},
 		{
 			name:    "units-that-include",
 			control: controls.UnitsThatInclude,
-			args:    clihelper.Args{"--" + runcommand.UnitsThatIncludeFlagName, "root.hcl"},
+			args:    clihelper.Args{"--" + shared.UnitsThatIncludeFlagName, "root.hcl"},
 		},
 		{
 			name:    "disable-command-validation",
 			control: controls.DisableCommandValidation,
-			args:    clihelper.Args{"--" + runcommand.DisableCommandValidationFlagName},
+			args:    clihelper.Args{"--" + shared.DisableCommandValidationFlagName},
 		},
 		{
 			name:    "no-destroy-dependencies-check",
 			control: controls.NoDestroyDependenciesCheck,
-			args:    clihelper.Args{"--" + runcommand.NoDestroyDependenciesCheckFlagName},
+			args:    clihelper.Args{"--" + shared.NoDestroyDependenciesCheckFlagName},
 		},
 	}
 
@@ -75,7 +75,7 @@ func TestNewFlagsDeprecatedFlagsRunTheirStrictControls(t *testing.T) {
 			t.Parallel()
 
 			for _, strictMode := range []bool{false, true} {
-				opts := options.NewTerragruntOptions(vexec.NewOSExec())
+				opts := options.NewTerragruntOptions()
 				if strictMode {
 					require.NoError(t, opts.StrictControls.EnableControl(tc.control))
 				}
@@ -105,17 +105,17 @@ func TestNewFlagsBoolFlagsSetToFalseSkipTheirStrictControls(t *testing.T) {
 		{
 			name:    "dependency-fetch-output-from-state",
 			control: controls.DependencyFetchOutputFromState,
-			flag:    runcommand.DependencyFetchOutputFromStateFlagName,
+			flag:    shared.DependencyFetchOutputFromStateFlagName,
 		},
 		{
 			name:    "disable-command-validation",
 			control: controls.DisableCommandValidation,
-			flag:    runcommand.DisableCommandValidationFlagName,
+			flag:    shared.DisableCommandValidationFlagName,
 		},
 		{
 			name:    "no-destroy-dependencies-check",
 			control: controls.NoDestroyDependenciesCheck,
-			flag:    runcommand.NoDestroyDependenciesCheckFlagName,
+			flag:    shared.NoDestroyDependenciesCheckFlagName,
 		},
 	}
 
@@ -123,7 +123,7 @@ func TestNewFlagsBoolFlagsSetToFalseSkipTheirStrictControls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			require.NoError(t, opts.StrictControls.EnableControl(tc.control))
 
 			require.NoError(t, parseRunFlags(t, opts, clihelper.Args{"--" + tc.flag + "=false"}))
@@ -145,14 +145,14 @@ func TestNewFlagsUnitsThatIncludeAddsReadingFilters(t *testing.T) {
 		{
 			name: "every value becomes a reading filter",
 			args: clihelper.Args{
-				"--" + runcommand.UnitsThatIncludeFlagName, "root.hcl",
-				"--" + runcommand.UnitsThatIncludeFlagName, "common/*.hcl",
+				"--" + shared.UnitsThatIncludeFlagName, "root.hcl",
+				"--" + shared.UnitsThatIncludeFlagName, "common/*.hcl",
 			},
 			wantFilters: []string{"reading=root.hcl", "reading=common/*.hcl"},
 		},
 		{
 			name:    "an invalid glob is rejected",
-			args:    clihelper.Args{"--" + runcommand.UnitsThatIncludeFlagName, "[unclosed"},
+			args:    clihelper.Args{"--" + shared.UnitsThatIncludeFlagName, "[unclosed"},
 			wantErr: true,
 		},
 	}
@@ -161,7 +161,7 @@ func TestNewFlagsUnitsThatIncludeAddsReadingFilters(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 
 			err := parseRunFlags(t, opts, tc.args)
 			if tc.wantErr {
@@ -194,15 +194,15 @@ func TestNewFlagsExperimentalEngineEnablesTheExperiment(t *testing.T) {
 		want bool
 	}{
 		{name: "unset"},
-		{name: "set", args: clihelper.Args{"--" + runcommand.EngineEnableFlagName}, want: true},
-		{name: "set to false", args: clihelper.Args{"--" + runcommand.EngineEnableFlagName + "=false"}},
+		{name: "set", args: clihelper.Args{"--" + shared.EngineEnableFlagName}, want: true},
+		{name: "set to false", args: clihelper.Args{"--" + shared.EngineEnableFlagName + "=false"}},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 
 			require.NoError(t, parseRunFlags(t, opts, tc.args))
 			assert.Equal(t, tc.want, opts.Experiments.Evaluate(experiment.IacEngine))
@@ -236,9 +236,16 @@ func TestNewFlagsReportFlagsSetTheReportFormat(t *testing.T) {
 			wantFormat: report.FormatCSV,
 		},
 		{
-			name:     "unknown extension picks no format",
-			args:     clihelper.Args{"--report-file", "report.txt"},
-			wantFile: "report.txt",
+			name:       "unknown extension picks csv",
+			args:       clihelper.Args{"--report-file", "report.txt"},
+			wantFile:   "report.txt",
+			wantFormat: report.FormatCSV,
+		},
+		{
+			name:       "explicit format wins over an unknown extension",
+			args:       clihelper.Args{"--report-format=json", "--report-file=report.txt"},
+			wantFile:   "report.txt",
+			wantFormat: report.FormatJSON,
 		},
 		{
 			name:       "explicit format wins over the extension",
@@ -249,6 +256,24 @@ func TestNewFlagsReportFlagsSetTheReportFormat(t *testing.T) {
 		{
 			name:       "empty format defaults to csv",
 			args:       clihelper.Args{"--report-format="},
+			wantFormat: report.FormatCSV,
+		},
+		{
+			name:       "empty format keeps csv for an unknown extension",
+			args:       clihelper.Args{"--report-file=report.txt", "--report-format="},
+			wantFile:   "report.txt",
+			wantFormat: report.FormatCSV,
+		},
+		{
+			name:       "empty format keeps json for a json extension",
+			args:       clihelper.Args{"--report-file=report.json", "--report-format="},
+			wantFile:   "report.json",
+			wantFormat: report.FormatJSON,
+		},
+		{
+			name:       "empty format before the report file keeps csv for an unknown extension",
+			args:       clihelper.Args{"--report-format=", "--report-file=report.txt"},
+			wantFile:   "report.txt",
 			wantFormat: report.FormatCSV,
 		},
 		{
@@ -267,7 +292,7 @@ func TestNewFlagsReportFlagsSetTheReportFormat(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 
 			err := parseRunFlags(t, opts, tc.args)
 			if tc.wantErr {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/errfmt"
@@ -53,7 +52,7 @@ func Run(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 ) (err error) {
 	defer func() {
@@ -187,12 +186,11 @@ func Run(
 		}
 
 		// After generation, hint when a literal stack filter left nested stacks ungenerated.
-		funcsFor := configbridge.StackFuncFactory(ctx, l, v, opts)
 		tips.GiveStackNestedGenerateTip(
 			ctx,
 			l,
 			v.FS,
-			funcsFor,
+			configbridge.StackDirArgs(ctx, l, v, s, opts),
 			opts.WorkingDir,
 			opts.Filters,
 			opts.Tips,
@@ -219,7 +217,7 @@ func RunAllOnStack(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
-	s *rewrite.Store,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	rnr *runner.Runner,
 	r *report.Report,
@@ -310,7 +308,7 @@ func shouldSkipSummary(opts *options.TerragruntOptions) bool {
 	}
 
 	// Skip summary when JSON output is requested via -json flag
-	if opts.TerraformCliArgs.Normalize(iacargs.SingleDashFlag).Contains(tf.FlagNameJSON) {
+	if iacargs.HasBoolFlag(opts.TerraformCliArgs.Flags, tf.FlagNameJSON) {
 		return true
 	}
 

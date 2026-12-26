@@ -12,11 +12,10 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/find"
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
+	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/spinner"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -506,7 +505,7 @@ locals {
 			// Setup test directory
 			tmpDir := tt.setup(t)
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = tmpDir
 
 			l := logger.CreateLogger()
@@ -528,7 +527,7 @@ locals {
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv().WithWriter(w),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 			)
 			if tt.format == "invalid" || tt.mode == "invalid" {
@@ -549,6 +548,34 @@ locals {
 			tt.validate(t, string(output), tt.expectedPaths)
 		})
 	}
+}
+
+// TestRunPropagatesCoexistenceError pins that Run returns the error for a directory holding
+// both terragrunt.hcl and terragrunt.stack.hcl.
+func TestRunPropagatesCoexistenceError(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+	fsys := venvtest.NewFS(t, root, map[string]string{
+		"dual/terragrunt.hcl":       "",
+		"dual/terragrunt.stack.hcl": "",
+	})
+
+	tgOpts := options.NewTerragruntOptions()
+	tgOpts.WorkingDir = root
+	tgOpts.RootWorkingDir = root
+
+	err := find.Run(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		venv.MemVenv().WithFS(fsys),
+		new(config.Store),
+		find.NewOptions(tgOpts),
+	)
+
+	var coexistenceErr discovery.CoexistenceError
+	require.ErrorAs(t, err, &coexistenceErr)
+	assert.Equal(t, filepath.Join(root, "dual"), coexistenceErr.ComponentPath)
 }
 
 func TestRunWithGraphFilterAndDynamicDependencyConfigPath(t *testing.T) {
@@ -576,7 +603,7 @@ dependency "target" {
 		require.NoError(t, err)
 	}
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = tmpDir
 	tgOpts.RootWorkingDir = tmpDir
 
@@ -592,7 +619,7 @@ dependency "target" {
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 
-	err = find.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(rewrite.Store), opts)
+	err = find.Run(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv().WithWriter(w), new(config.Store), opts)
 	require.NoError(t, err)
 
 	require.NoError(t, w.Close())
@@ -695,7 +722,7 @@ exclude {
 `,
 	})
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = root
 	tgOpts.RootWorkingDir = root
 
@@ -707,7 +734,7 @@ exclude {
 	var buf strings.Builder
 
 	v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
-	require.NoError(t, find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+	require.NoError(t, find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 
 	var found find.FoundComponents
 
@@ -738,7 +765,7 @@ func TestRunFailsWhenTheWriterFails(t *testing.T) {
 			root := "/find-writer"
 			fsys := venvtest.NewFS(t, root, map[string]string{"unit1/terragrunt.hcl": ""})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -748,7 +775,7 @@ func TestRunFailsWhenTheWriterFails(t *testing.T) {
 			v := venv.MemVenv().WithFS(fsys).WithWriter(failingWriter{})
 			require.ErrorIs(
 				t,
-				find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts),
+				find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts),
 				errWriteFailed,
 			)
 		})
@@ -782,7 +809,7 @@ func TestRunRejectsUnsupportedOptions(t *testing.T) {
 			root := "/find-invalid"
 			fsys := venvtest.NewFS(t, root, map[string]string{"unit1/terragrunt.hcl": ""})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -795,7 +822,7 @@ func TestRunRejectsUnsupportedOptions(t *testing.T) {
 
 			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
 
-			require.Error(t, find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+			require.Error(t, find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 			assert.Empty(t, buf.String())
 		})
 	}
@@ -823,7 +850,7 @@ func TestRunDiscoveryProgress(t *testing.T) {
 				"unit2/terragrunt.hcl": "",
 			})
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -841,7 +868,7 @@ func TestRunDiscoveryProgress(t *testing.T) {
 			var buf strings.Builder
 
 			v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
-			require.NoError(t, find.Run(ctx, l, v, new(rewrite.Store), opts))
+			require.NoError(t, find.Run(ctx, l, v, new(config.Store), opts))
 
 			assert.Equal(t, "unit1\nunit2\n", buf.String(), "stdout is the same with and without a reporter")
 
@@ -894,7 +921,7 @@ exclude {
 		"plain/terragrunt.hcl": "",
 	})
 
-	tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+	tgOpts := options.NewTerragruntOptions()
 	tgOpts.WorkingDir = root
 	tgOpts.RootWorkingDir = root
 
@@ -905,7 +932,7 @@ exclude {
 	var buf strings.Builder
 
 	v := venv.MemVenv().WithFS(fsys).WithWriter(&buf)
-	require.NoError(t, find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(rewrite.Store), opts))
+	require.NoError(t, find.Run(config.WithCaches(t.Context()), newTestLogger(t), v, new(config.Store), opts))
 
 	assert.Equal(t, []string{"kept", "plain"}, strings.Fields(buf.String()))
 }
@@ -1010,7 +1037,7 @@ func TestRunFileDependency(t *testing.T) {
 			root := venvtest.Root("/repo")
 			l := newTestLogger(t)
 
-			tgOpts := options.NewTerragruntOptions(vexec.NewOSExec())
+			tgOpts := options.NewTerragruntOptions()
 			tgOpts.WorkingDir = root
 			tgOpts.RootWorkingDir = root
 
@@ -1026,7 +1053,7 @@ func TestRunFileDependency(t *testing.T) {
 			var buf strings.Builder
 
 			v := venv.MemVenv().WithFS(venvtest.NewFS(t, root, tc.files)).WithWriter(&buf)
-			require.NoError(t, find.Run(config.WithCaches(t.Context()), l, v, new(rewrite.Store), opts))
+			require.NoError(t, find.Run(config.WithCaches(t.Context()), l, v, new(config.Store), opts))
 
 			var found find.FoundComponents
 

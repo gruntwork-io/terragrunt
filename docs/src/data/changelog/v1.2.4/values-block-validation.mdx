@@ -1,0 +1,33 @@
+---
+version: "v1.2.4"
+category: "experiments-updated"
+---
+
+#### `values-block` — Validate declared values with `validation` blocks
+
+With the [`values-block`](/reference/experiments/active#values-block) experiment enabled, a `value` block in a `values` block now takes one or more `validation` blocks. Each has a `condition` that reads the value as `values.<name>`, and an `error_message` to report when the condition returns `false`:
+
+```hcl
+values {
+  value "name" {
+    type = string
+
+    validation {
+      condition     = can(regex("^[a-z-]+$", values.name))
+      error_message = "The name must be lowercase letters and dashes, not \"${values.name}\"."
+    }
+  }
+}
+```
+
+`stack generate` reports a value that fails, at the line of the `unit` or `stack` block that passes it:
+
+```text
+18:10:44.033 ERROR  Error: Invalid value "name" for unit "app"
+18:10:44.033 ERROR    on /path/to/live/terragrunt.stack.hcl line 6, in unit "app":
+18:10:44.033 ERROR     6:     name = "Payments"
+18:10:44.033 ERROR  The name must be lowercase letters and dashes, not "Payments".
+18:10:44.033 ERROR  This was checked by the validation rule at ./.terragrunt-stack/app/terragrunt.hcl:5,5-15.
+```
+
+Terragrunt runs the same checks on `terragrunt.values.hcl` when it reads the unit or stack, and checks each `default` too. See the [`validation` block reference](/reference/hcl/blocks/values/#validation).

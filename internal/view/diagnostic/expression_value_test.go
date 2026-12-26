@@ -1,10 +1,10 @@
 package diagnostic_test
 
 import (
-	"fmt"
 	"reflect"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/lang/marks"
 	"github.com/gruntwork-io/terragrunt/internal/view/diagnostic"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -12,17 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
 )
-
-func TestSensitiveGoString(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(
-		t,
-		"marks.Sensitive",
-		fmt.Sprintf("%#v", diagnostic.Sensitive),
-		"the sensitive mark should print as a Go expression",
-	)
-}
 
 // TestDescribeExpressionValues pins the statement made about each value an expression reads.
 func TestDescribeExpressionValues(t *testing.T) {
@@ -57,7 +46,7 @@ func TestDescribeExpressionValues(t *testing.T) {
 					"name": cty.StringVal("web"),
 				}),
 				"handle":  cty.CapsuleVal(handleType, &handle),
-				"secret":  cty.StringVal("hunter2").Mark(diagnostic.Sensitive),
+				"secret":  cty.StringVal("fake-secret").Mark(marks.Sensitive),
 				"pending": cty.UnknownVal(cty.String),
 				"later":   cty.DynamicVal,
 			}),

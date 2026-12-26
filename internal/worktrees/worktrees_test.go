@@ -371,7 +371,7 @@ func TestNewWorktreesWithInvalidReference(t *testing.T) {
 	runner := helpers.InitTestGitRunner(t, tmpDir)
 	require.NoError(t, runner.Commit(t.Context(), "Initial commit", "--allow-empty"))
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -426,6 +426,18 @@ func TestExpressionExpansion(t *testing.T) {
 			expectedFrom:       0,
 			expectedTo:         2,
 			expectedToPaths:    []string{"app1", "app2"},
+			expectedToReadings: []string{},
+		},
+		{
+			name: "added, changed, and removed terragrunt.hcl.json files select their units",
+			diffs: &git.Diffs{
+				Removed: []string{"app1/terragrunt.hcl.json"},
+				Added:   []string{"app2/terragrunt.hcl.json"},
+				Changed: []string{"app3/terragrunt.hcl.json"},
+			},
+			expectedFrom:       1,
+			expectedTo:         2,
+			expectedToPaths:    []string{"app2", "app3"},
 			expectedToReadings: []string{},
 		},
 		{
@@ -771,6 +783,17 @@ func TestExpandWithUnitDirectoryDetection(t *testing.T) {
 			expectedFrom:       0,
 		},
 		{
+			name:   "files beside a terragrunt.hcl.json unit create path filters",
+			toTree: []string{"unit1/terragrunt.hcl.json", "unit2/terragrunt.hcl.json"},
+			diffs: &git.Diffs{
+				Added:   []string{"unit1/variables.tf"},
+				Changed: []string{"unit2/main.tf"},
+			},
+			expectedToPaths:    []string{"unit1", "unit2"},
+			expectedToReadings: []string{},
+			expectedFrom:       0,
+		},
+		{
 			name:   "changed file in non-unit directory creates reading filter",
 			toTree: []string{"non-unit/some-file.tf"},
 			diffs: &git.Diffs{
@@ -885,7 +908,7 @@ func TestWorktreeCleanup(t *testing.T) {
 		require.NoError(t, runner.Commit(t.Context(), fmt.Sprintf("Commit %d", i), "--allow-empty"))
 	}
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -1191,10 +1214,9 @@ func TestNewWorktreesCreationFailures(t *testing.T) {
 	t.Parallel()
 
 	testCases := []struct {
-		fails        func(args []string) bool
-		name         string
-		diff         string
-		wantTempDirs int
+		fails func(args []string) bool
+		name  string
+		diff  string
 	}{
 		{
 			name: "registering fails",
@@ -1223,7 +1245,6 @@ func TestNewWorktreesCreationFailures(t *testing.T) {
 			fails: func(args []string) bool {
 				return slices.Contains(args, "remove") || (slices.Contains(args, "add") && args[len(args)-1] == "HEAD")
 			},
-			wantTempDirs: 1,
 		},
 	}
 
@@ -1248,7 +1269,7 @@ func TestNewWorktreesCreationFailures(t *testing.T) {
 
 			entries, err := vfs.ReadDir(v.FS, v.Platform.TempDir())
 			require.NoError(t, err)
-			assert.Len(t, entries, tc.wantTempDirs, "a failed reference should not leave its directory behind")
+			assert.Empty(t, entries, "a failed reference should not leave its directory behind")
 		})
 	}
 }
@@ -1297,7 +1318,7 @@ func TestNewWorktreesRecordsDiffTelemetry(t *testing.T) {
 
 	tlm, err := telemetry.NewTelemeter(t.Context(), l, "terragrunt", "v0.0.0-test", buf, &telemetry.Options{
 		MetricExporter: "console",
-	}, false)
+	}, map[string]string{})
 	require.NoError(t, err)
 
 	diff := "A\ta/terragrunt.hcl\nA\tb/terragrunt.hcl\n" +

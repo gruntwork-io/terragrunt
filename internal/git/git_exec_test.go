@@ -67,6 +67,40 @@ func TestExecGitRunner_LsRemote(t *testing.T) {
 	})
 }
 
+// TestExecGitRunner_OutsideRepoIgnoresEnclosingRepoConfig pins that a temp dir
+// inside a repository does not pick up that repository's config.
+func TestExecGitRunner_OutsideRepoIgnoresEnclosingRepoConfig(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	url := startCommittedServer(t)
+
+	repo := helpers.TmpDirWOSymlinks(t)
+
+	runner, err := git.NewGitRunner(venv.OSVenv())
+	require.NoError(t, err)
+
+	repoRunner := runner.WithWorkDir(repo)
+	require.NoError(t, repoRunner.Init(ctx))
+	require.NoError(t, repoRunner.ConfigSet(ctx, "url.file:///nonexistent/.insteadOf", url))
+
+	_, err = repoRunner.LsRemote(ctx, url, "HEAD")
+	require.ErrorIs(t, err, git.ErrGitCommand, "the enclosing repository's config must break ls-remote run inside it")
+
+	v := venv.OSVenv().WithTempDir(func() string { return repo })
+
+	isolated, cleanup, err := runner.OutsideRepo(v)
+	require.NoError(t, err)
+
+	results, err := isolated.LsRemote(ctx, url, "HEAD")
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
+
+	require.NoError(t, cleanup())
+	assert.NoDirExists(t, isolated.WorkDir)
+}
+
 func TestExecGitRunner_Clone(t *testing.T) {
 	t.Parallel()
 
@@ -424,6 +458,58 @@ func worktreeFiles(t *testing.T, dir string) []string {
 	require.NoError(t, err)
 
 	return files
+}
+
+// TestExecGitRunner_DiffRefNamedLikePath diffs from a branch that has the
+// same name as a directory in the work tree.
+func TestExecGitRunner_DiffRefNamedLikePath(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	dir := helpers.TmpDirWOSymlinks(t)
+
+	runner, err := git.NewGitRunner(venv.OSVenv())
+	require.NoError(t, err)
+
+	runner = runner.WithWorkDir(dir)
+	require.NoError(t, runner.Init(ctx))
+
+	require.NoError(t, runner.ConfigSet(ctx, "user.email", "test@example.com"))
+	require.NoError(t, runner.ConfigSet(ctx, "user.name", "Terragrunt Test"))
+
+	for _, env := range []string{"prod", "dev"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, env), 0o755))
+		require.NoError(
+			t,
+			os.WriteFile(filepath.Join(dir, env, "terragrunt.hcl"), []byte("inputs = {}\n"), 0o600),
+		)
+	}
+
+	require.NoError(t, runner.Add(ctx, "."))
+	require.NoError(t, runner.Commit(ctx, "initial commit"))
+
+	require.NoError(t, runner.Checkout(ctx, "prod", true))
+	require.NoError(t, runner.Checkout(ctx, "feature", true))
+
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(dir, "dev", "terragrunt.hcl"), []byte("inputs = { a = 1 }\n"), 0o600),
+	)
+	require.NoError(t, runner.Add(ctx, "."))
+	require.NoError(t, runner.Commit(ctx, "change dev"))
+
+	diffs, err := runner.Diff(ctx, "prod", "HEAD")
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		&git.Diffs{
+			Added:   []string{},
+			Removed: []string{},
+			Changed: []string{"dev/terragrunt.hcl"},
+		},
+		diffs,
+	)
 }
 
 // TestExecGitRunner_SubmoduleURLs exercises the `git config --blob` path

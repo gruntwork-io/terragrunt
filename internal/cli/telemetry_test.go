@@ -16,9 +16,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/run"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/global"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -39,15 +37,14 @@ func TestWrapWithTelemetryExportsLogsOfInterruptedRun(t *testing.T) {
 	l := logger.CreateLogger()
 	l.SetOptions(log.WithOutput(io.Discard))
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.NoAutoProviderCacheDir = true
 
 	testV := venv.MemVenv()
 	testV.Env["TG_TELEMETRY_TRACE_EXPORTER"] = "console"
 	testV.Env["TG_TELEMETRY_LOGS_EXPORTER"] = "console"
-	testV.Env["TG_EXPERIMENT"] = "otel-logs"
 
-	terragruntCommands := commands.New(l, opts, testV, new(rewrite.Store))
+	terragruntCommands := commands.New(l, opts, testV, new(config.Store))
 	setCommandAction(func(context.Context, *clihelper.Context) error {
 		l.Infof("record of interrupted run")
 		cancel()
@@ -122,14 +119,13 @@ func TestWrapWithTelemetryBoundsShutdownWhenExportStalls(t *testing.T) {
 		l := logger.CreateLogger()
 		l.SetOptions(log.WithOutput(io.Discard))
 
-		opts := options.NewTerragruntOptions(vexec.NewOSExec())
+		opts := options.NewTerragruntOptions()
 		opts.NoAutoProviderCacheDir = true
 
 		testV := venv.MemVenv()
 		testV.Env["TG_TELEMETRY_LOGS_EXPORTER"] = "console"
-		testV.Env["TG_EXPERIMENT"] = "otel-logs"
 
-		terragruntCommands := commands.New(l, opts, testV, new(rewrite.Store))
+		terragruntCommands := commands.New(l, opts, testV, new(config.Store))
 		setCommandAction(func(context.Context, *clihelper.Context) error {
 			l.Infof("record of interrupted run")
 			cancel()

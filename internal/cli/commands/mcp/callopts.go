@@ -2,14 +2,12 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/gruntwork-io/terragrunt/internal/cache"
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/iacargs"
@@ -25,7 +23,8 @@ import (
 // repo-root, and run_cmd caches. RunAction installs those once on the action
 // context every call shares. Without this reset, a run_cmd output a refusal
 // stubbed on one call would be reused by later calls, degrading them without
-// the note that says so.
+// the note that says so. The auth provider response cache is not reset, so
+// calls reuse a response until its ttl expires.
 func freshCallContext(ctx context.Context) context.Context {
 	return cache.ContextWithCache(config.WithCaches(ctx))
 }
@@ -95,7 +94,7 @@ func buildDirOptions(
 	workingDir string,
 	filterQueries []string,
 ) (*options.TerragruntOptions, map[string]string, error) {
-	opts := options.NewTerragruntOptions(rootVenv.Exec)
+	opts := options.NewTerragruntOptions()
 	pinBinaries(d, opts)
 
 	// A filter that follows the graph otherwise walks out to the git repository
@@ -156,7 +155,7 @@ func buildUnitOptions(
 		)
 	}
 
-	opts, err := options.NewTerragruntOptionsWithConfigPath(rootVenv.Exec, configPath)
+	opts, err := options.NewTerragruntOptionsWithConfigPath(configPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,12 +204,10 @@ func setupGitFilterWorktrees(
 		return nil, nil, nil
 	}
 
-	if !d.granted.Has(venv.CapabilityExec) {
-		// Without exec the git that creates the worktrees fails with
-		// [venv.ErrExecDenied], whose text names no flag. This error names it.
-		return nil, nil, errors.New(
-			"git-range filters require the MCP server to be started with --allow=exec",
-		)
+	// git writes each worktree to disk, which a call without fs-rw then
+	// could not remove.
+	if !d.granted.Has(venv.CapabilityExec) || !d.granted.Has(venv.CapabilityFSRW) {
+		return nil, nil, ErrGitFilterRequiresExecAndFSRW
 	}
 
 	w, err := worktrees.NewWorktrees(ctx, l, v, worktrees.WorktreeOpts{
@@ -243,7 +240,7 @@ func discoverDegraded(
 	disc *discovery.Discovery,
 	tool string,
 ) (component.Components, []string) {
-	components, err := disc.Discover(ctx, l, v, new(rewrite.Store), opts)
+	components, err := disc.Discover(ctx, l, v, new(config.Store), opts)
 
 	var degraded []string
 

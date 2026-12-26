@@ -12,10 +12,10 @@ import (
 	"errors"
 
 	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	pkghclparse "github.com/gruntwork-io/terragrunt/pkg/config/hclparse"
 	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
@@ -389,10 +389,16 @@ const DefaultMaxStackRecursionDepth = 1000
 // exercise only literal attributes return an empty map.
 type StackFuncFactory func(stackDir string) (map[string]function.Function, error)
 
+// StackVarFactory builds the HCL variables the stack file in a given stack directory evaluates with.
+type StackVarFactory func(stackDir string) (map[string]cty.Value, error)
+
 // StackDirArgs bundles the shared arguments for nested-stack expansion.
 type StackDirArgs struct {
-	FuncsFor StackFuncFactory
-	MaxDepth int
+	FuncsFor        StackFuncFactory
+	VarsFor         StackVarFactory
+	RootWorkingDir  string
+	MaxDepth        int
+	LogShowAbsPaths bool
 }
 
 // maxDepth returns the recursion bound to enforce, falling back to
@@ -434,19 +440,23 @@ func UnitPathsFromStackDir(
 		)
 	}
 
+	if args.VarsFor == nil {
+		panic(fmt.Sprintf("hclparse.UnitPathsFromStackDir: varsFor is nil (stackDir=%q)", stackDir))
+	}
+
 	return unitPathsFromStackDir(ctx, fsys, stackDir, args, make(map[string]struct{}), 0)
 }
 
 // DirectComponentPaths returns the generated on-disk paths of the direct enabled unit and
 // stack components declared in stackDir's terragrunt.stack.hcl, honoring
 // no_dot_terragrunt_stack. It does not recurse into nested stacks; an absent stack
-// file yields empty slices and a nil error without calling funcsFor. funcsFor must be
+// file yields empty slices and a nil error without calling args.FuncsFor. args.FuncsFor must be
 // non-nil and return a non-nil map.
 func DirectComponentPaths(
 	ctx context.Context,
 	fsys vfs.FS,
 	stackDir string,
-	funcsFor StackFuncFactory,
+	args *StackDirArgs,
 ) (unitPaths, stackPaths []string, err error) {
 	if fsys == nil {
 		panic(fmt.Sprintf("hclparse.DirectComponentPaths: fsys is nil (stackDir=%q)", stackDir))
@@ -456,8 +466,16 @@ func DirectComponentPaths(
 		panic("hclparse.DirectComponentPaths: stackDir is empty")
 	}
 
-	if funcsFor == nil {
+	if args == nil {
+		panic(fmt.Sprintf("hclparse.DirectComponentPaths: args is nil (stackDir=%q)", stackDir))
+	}
+
+	if args.FuncsFor == nil {
 		panic(fmt.Sprintf("hclparse.DirectComponentPaths: funcsFor is nil (stackDir=%q)", stackDir))
+	}
+
+	if args.VarsFor == nil {
+		panic(fmt.Sprintf("hclparse.DirectComponentPaths: varsFor is nil (stackDir=%q)", stackDir))
 	}
 
 	stackDir = vfs.ResolveForCompare(fsys, stackDir)
@@ -472,7 +490,7 @@ func DirectComponentPaths(
 		return nil, nil, nil
 	}
 
-	funcs, err := funcsFor(stackDir)
+	funcs, err := args.FuncsFor(stackDir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -486,7 +504,12 @@ func DirectComponentPaths(
 		)
 	}
 
-	units, stacks, err := decodeDiscovery(ctx, fsys, stackDir, stackFile, data, funcs)
+	vars, err := args.VarsFor(stackDir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	units, stacks, err := decodeDiscovery(ctx, fsys, args, stackDir, stackFile, data, funcs, vars)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -558,7 +581,12 @@ func unitPathsFromStackDir(
 		)
 	}
 
-	units, stacks, err := decodeDiscovery(ctx, fsys, stackDir, stackFile, data, funcs)
+	vars, err := args.VarsFor(stackDir)
+	if err != nil {
+		return nil, err
+	}
+
+	units, stacks, err := decodeDiscovery(ctx, fsys, args, stackDir, stackFile, data, funcs, vars)
 	if err != nil {
 		return nil, err
 	}
@@ -624,9 +652,11 @@ func readDiscoveryStackFile(fsys vfs.FS, stackFile string) (data []byte, found b
 func decodeDiscovery(
 	ctx context.Context,
 	fsys vfs.FS,
+	args *StackDirArgs,
 	stackDir, stackFile string,
 	data []byte,
 	funcs map[string]function.Function,
+	vars map[string]cty.Value,
 ) ([]*unitPathOnlyHCL, []*stackPathOnlyHCL, error) {
 	parsedFile, err := parseStackFileRoot(data, stackFile)
 	if err != nil {
@@ -638,11 +668,9 @@ func decodeDiscovery(
 		Variables: map[string]cty.Value{},
 	}
 
-	// Load the sibling terragrunt.values.hcl written by stack generation and publish it
-	// as the `values` variable, so locals (and unit/stack attributes) referencing
-	// values.* resolve during discovery exactly as they do in the full stack parse.
-	// An absent file leaves the variable unset, matching a stack that received no values.
-	values, err := readDiscoveryValues(fsys, stackDir, funcs)
+	maps.Copy(evalCtx.Variables, vars)
+
+	values, err := discoveryValues(fsys, args, stackDir, stackFile, parsedFile.Remain, funcs, vars)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -659,17 +687,12 @@ func decodeDiscovery(
 
 	srcByFilename := map[string][]byte{stackFile: data}
 
-	mergedRemain, err := mergeIncludes(fsys, parsedFile, stackDir, evalCtx, srcByFilename)
+	bodies, err := scopedBodies(fsys, parsedFile, stackDir, evalCtx, srcByFilename)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	content, _, diags := mergedRemain.PartialContent(componentBlocksSchema())
-	if diags.HasErrors() {
-		return nil, nil, FileDecodeError{Name: stackFile, Err: diags}
-	}
-
-	decoded, err := decodeComponentPaths(ctx, content.Blocks, evalCtx)
+	decoded, err := decodeScopedPaths(ctx, bodies)
 	if err != nil {
 		return nil, nil, FileDecodeError{Name: stackFile, Err: err}
 	}
@@ -704,11 +727,65 @@ func decodeDiscovery(
 	return enabledOnly(decoded.Units), enabledOnly(decoded.Stacks), nil
 }
 
-// readDiscoveryValues reads the generated terragrunt.values.hcl next to a stack file
-// and decodes its top-level attributes into a single HCL object, mirroring how
-// pkg/config's ReadValues interprets the file during a full stack parse. An absent
-// file returns (nil, nil) so the caller leaves the `values` variable unset; an
-// existing but empty file returns an empty object, matching the full parse.
+// discoveryValues returns the values the stack file at stackFile evaluates with: the attributes of the
+// terragrunt.values.hcl in stackDir, resolved against the values block of body when it has one. It returns nil when
+// body has no values block and stackDir has no values file.
+//
+// Returns a [FileDecodeError] when the values block does not decode or the values do not resolve against it.
+func discoveryValues(
+	fsys vfs.FS,
+	args *StackDirArgs,
+	stackDir, stackFile string,
+	body hcl.Body,
+	funcs map[string]function.Function,
+	vars map[string]cty.Value,
+) (*cty.Value, error) {
+	decls, diags := valuesblock.Decode(body)
+	if diags.HasErrors() {
+		return nil, FileDecodeError{Name: stackFile, Err: diags}
+	}
+
+	file, err := readDiscoveryValues(fsys, stackDir, funcs, vars)
+	if err != nil {
+		return nil, err
+	}
+
+	if decls == nil && file == nil {
+		return nil, nil
+	}
+
+	if decls == nil {
+		return &file.value, nil
+	}
+
+	supplied := valuesblock.NothingSupplied(decls.DefRange)
+	if file != nil {
+		supplied = valuesblock.SuppliedByAttributes(file.value, file.attrs, file.rng)
+	}
+
+	resolved, diags := decls.Resolve(supplied, valuesblock.Component{
+		Kind:         valuesblock.KindStack,
+		Location:     stackFile,
+		BaseDir:      args.RootWorkingDir,
+		ShowAbsPaths: args.LogShowAbsPaths,
+	})
+	if diags.HasErrors() {
+		return nil, FileDecodeError{Name: stackFile, Err: diags}
+	}
+
+	return &resolved, nil
+}
+
+// discoveryValuesFile is a parsed and evaluated terragrunt.values.hcl.
+type discoveryValuesFile struct {
+	attrs hcl.Attributes
+	value cty.Value
+	rng   hcl.Range
+}
+
+// readDiscoveryValues reads the generated terragrunt.values.hcl in stackDir and evaluates its top-level attributes
+// into a single object, as the full stack parse reads the file. It returns nil when the file is absent. A file with
+// no attributes gives an empty object.
 //
 // funcs is the same dir-scoped function map used for the rest of discovery, so any
 // function call in a (normally literal-only, generated) values file resolves
@@ -717,7 +794,8 @@ func readDiscoveryValues(
 	fsys vfs.FS,
 	stackDir string,
 	funcs map[string]function.Function,
-) (*cty.Value, error) {
+	vars map[string]cty.Value,
+) (*discoveryValuesFile, error) {
 	valuesPath := filepath.Join(stackDir, valuesFileName)
 
 	data, err := vfs.ReadFile(fsys, valuesPath)
@@ -739,16 +817,22 @@ func readDiscoveryValues(
 		Variables: map[string]cty.Value{},
 	}
 
-	// Decoding into a map evaluates every top-level attribute and rejects blocks,
-	// the same shape pkg/config's ReadValues decodes.
-	values := map[string]cty.Value{}
-	if diags := gohcl.DecodeBody(file.Body, evalCtx, &values); diags.HasErrors() {
+	maps.Copy(evalCtx.Variables, vars)
+
+	attrs, diags := file.Body.JustAttributes()
+
+	value, valDiags := valuesblock.EvaluateAttributes(attrs, evalCtx)
+	diags = append(diags, valDiags...)
+
+	if diags.HasErrors() {
 		return nil, FileDecodeError{Name: valuesPath, Err: diags}
 	}
 
-	result := cty.ObjectVal(values)
-
-	return &result, nil
+	return &discoveryValuesFile{
+		attrs: attrs,
+		value: value,
+		rng:   file.Body.MissingItemRange(),
+	}, nil
 }
 
 // mergeDiscoveryStackAutoInclude merges the units and stacks declared by a sibling

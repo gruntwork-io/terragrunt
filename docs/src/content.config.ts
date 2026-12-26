@@ -3,11 +3,10 @@ import { z } from 'astro/zod';
 import { docsLoader } from '@astrojs/starlight/loaders';
 import { docsSchema } from '@astrojs/starlight/schema';
 import { glob, file } from 'astro/loaders';
-import { CHANGELOG_CATEGORY_SLUGS } from './lib/changelog';
+import { changelogSchema } from './lib/changelog';
+import { expandLists, knownLists } from './lib/hcl/lists';
 import { publishedOnly } from './lib/release';
-import { RELEASE_VERSION } from './lib/versions';
-
-const releaseVersion = z.string().regex(RELEASE_VERSION, 'must have the form vX.Y.Z, e.g. v1.2.0');
+import { releaseVersionSchema } from './lib/versions';
 
 const compatibilityVersion = z.string().regex(/^\d+\.\d+\.\d+$/, 'must have the form X.Y.Z, e.g. 1.2.0');
 
@@ -41,7 +40,7 @@ const commands = defineCollection({
 			control: z.string(),
 			name: z.string(),
 		}).optional(),
-		since: releaseVersion.optional(),
+		since: releaseVersionSchema.optional(),
 	}),
 });
 
@@ -49,7 +48,7 @@ const docs = defineCollection({
 	loader: publishedOnly(docsLoader()),
 	schema: docsSchema({
 		extend: z.object({
-			since: releaseVersion.optional(),
+			since: releaseVersionSchema.optional(),
 		}),
 	}),
 });
@@ -63,11 +62,11 @@ const flags = defineCollection({
 		type: z.string(),
 		env: z.array(z.string()).optional(),
 		aliases: z.array(z.string()).optional(),
-		since: releaseVersion.optional(),
+		since: releaseVersionSchema.optional(),
 	}),
 });
 
-// The configuration files an HCL block, attribute, or function is valid in:
+// The configuration files an HCL block, attribute, function, or variable is valid in:
 // `unit` for `terragrunt.hcl` and the files it includes, `stack` for
 // `terragrunt.stack.hcl`.
 const hclConfigs = z.array(z.enum(["unit", "stack"])).nonempty();
@@ -88,20 +87,30 @@ const hclItem = {
 	name: z.string().regex(/^[a-z][a-z0-9_]*$/),
 	description: z.string(),
 	configs: hclConfigs,
-	since: releaseVersion.optional(),
+	since: releaseVersionSchema.optional(),
+	// The experiment that gates the item, e.g. `deep-merge`. While it's active,
+	// index tables and the sidebar list the item after the rest.
+	experiment: z.string().optional(),
 	examples: hclExamples,
 };
 
+// Markdown in which a line holding only `{{list:<name>}}` becomes a bullet per
+// item of that list, from `lib/hcl/lists.ts`.
+const markdownWithLists = z
+	.string()
+	.refine(knownLists, { message: 'A {{list:<name>}} line names a list that does not exist' })
+	.transform(expandLists);
+
 // An attribute set inside a block. `type` uses HCL type syntax, e.g.
-// `list(string)`. `description` is Markdown. An attribute with `since` is left
-// out of its block until that release.
+// `list(string)`. `description` is Markdown with lists. An attribute with
+// `since` is left out of its block until that release.
 const hclAttributeFields = {
 	name: z.string(),
 	type: z.string(),
 	required: z.boolean().default(false),
 	default: z.string().optional(),
-	description: z.string(),
-	since: releaseVersion.optional(),
+	description: markdownWithLists,
+	since: releaseVersionSchema.optional(),
 };
 
 const requiredHasNoDefault = [
@@ -168,10 +177,12 @@ const hclBlockLabels = z.array(z.object({ name: z.string(), description: z.strin
 
 // A block that only appears inside another block, e.g. `before_hook` inside
 // `terraform`. Its attributes share one `example`, HCL showing the block inside
-// its parent. `description` is Markdown.
+// its parent. `description` is Markdown. A block with `since` is left out of its
+// parent until that release.
 const hclNestedBlock = z.object({
 	name: z.string().regex(/^[a-z][a-z0-9_]*$/),
 	description: z.string(),
+	since: releaseVersionSchema.optional(),
 	labels: hclBlockLabels.optional(),
 	attributes: requiredFirst(z.object(hclAttributeFields).refine(...requiredHasNoDefault)),
 	example: z.string(),
@@ -214,14 +225,36 @@ const hclFunctions = defineCollection({
 			name: z.string(),
 			type: z.string(),
 			optional: z.boolean().default(false),
+			variadic: z.boolean().optional(),
 			description: z.string(),
 		})),
 		returns: z.string(),
 	}),
 });
 
+const hclVariables = defineCollection({
+	loader: glob({ pattern: "*.mdx", base: "src/data/hcl/variables" }),
+	schema: z.object({
+		...hclItem,
+		examples: hclExamples.optional(),
+	}),
+});
+
+// A field of a variable, in `src/data/hcl/variables/<variable>/<name>.mdx`,
+// e.g. `path/unit.mdx` for `path.unit`. Its page is at
+// `/reference/hcl/variables/<variable>/<name>/`. `configs` is where the field
+// is defined.
+const hclVariableFields = defineCollection({
+	loader: glob({ pattern: "*/*.mdx", base: "src/data/hcl/variables" }),
+	schema: z.object({
+		...hclItem,
+		variable: z.string().regex(/^[a-z][a-z0-9_]*$/),
+		type: z.string(),
+	}),
+});
+
 const faq = defineCollection({
-	loader: glob({ pattern: "**/*.{md,mdx}", base: "src/data/faq" }),
+	loader: glob({ pattern: ["**/*.{md,mdx}", "!README.md"], base: "src/data/faq" }),
 	schema: z.object({
 		// The question, shown as the row title on the index and as the page
 		// heading on the question's own page.
@@ -236,7 +269,7 @@ const faq = defineCollection({
 });
 
 const patterns = defineCollection({
-	loader: glob({ pattern: "**/*.{md,mdx}", base: "src/data/patterns" }),
+	loader: glob({ pattern: ["**/*.{md,mdx}", "!README.md"], base: "src/data/patterns" }),
 	schema: z.object({
 		// The pattern's title, shown on its card and as the page heading.
 		title: z.string(),
@@ -251,12 +284,8 @@ const patterns = defineCollection({
 });
 
 const changelog = defineCollection({
-	loader: glob({ pattern: "**/*.{md,mdx}", base: "src/data/changelog" }),
-	schema: z.object({
-		version: releaseVersion,
-		category: z.enum(CHANGELOG_CATEGORY_SLUGS),
-		order: z.number().optional(),
-	}),
+	loader: glob({ pattern: ["**/*.{md,mdx}", "!README.md"], base: "src/data/changelog" }),
+	schema: changelogSchema,
 });
 
 const compatibility = defineCollection({
@@ -281,8 +310,8 @@ const experiments = defineCollection({
 		// release ships, the experiment is treated as completed. An
 		// experiment's active/completed status is derived from these versions
 		// rather than a separate `status` field.
-		since: releaseVersion.optional(),
-		completedSince: releaseVersion.optional(),
+		since: releaseVersionSchema.optional(),
+		completedSince: releaseVersionSchema.optional(),
 	}),
 });
 
@@ -294,8 +323,8 @@ const strictControls = defineCollection({
 		// `completedSince` is the release in which the behavior it enforces
 		// became the default; once that release ships, the control is treated
 		// as completed.
-		since: releaseVersion.optional(),
-		completedSince: releaseVersion.optional(),
+		since: releaseVersionSchema.optional(),
+		completedSince: releaseVersionSchema.optional(),
 	}),
 });
 
@@ -310,6 +339,8 @@ export const collections = {
 	hclAttributes,
 	hclBlocks,
 	hclFunctions,
+	hclVariableFields,
+	hclVariables,
 	patterns,
 	strictControls,
 };

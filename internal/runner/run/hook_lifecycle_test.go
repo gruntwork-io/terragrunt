@@ -32,9 +32,10 @@ func TestProcessHooks_FiresHooksInDeclarationOrder(t *testing.T) {
 	}
 
 	require.NoError(t, run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  newHookOpts(),
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     newHookOpts(),
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	}))
 
 	calls := rec.snapshot()
@@ -81,9 +82,10 @@ func TestProcessHooks_AccumulatesErrorsAcrossHooks(t *testing.T) {
 	}
 
 	err := run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  newHookOpts(),
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     newHookOpts(),
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	})
 	require.Error(t, err, "hook failure must propagate")
 
@@ -127,9 +129,10 @@ func TestProcessHooks_PropagatesWorkingDir(t *testing.T) {
 	}
 
 	require.NoError(t, run.ProcessHooks(t.Context(), l, v, run.ProcessHooksParams{
-		Hooks: hooks,
-		Opts:  opts,
-		Cfg:   &runcfg.RunConfig{},
+		Hooks:    hooks,
+		Opts:     opts,
+		Cfg:      &runcfg.RunConfig{},
+		HookType: run.HookTypeBefore,
 	}))
 
 	calls := rec.snapshot()

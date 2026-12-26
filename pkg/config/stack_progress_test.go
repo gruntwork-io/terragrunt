@@ -18,6 +18,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
@@ -90,12 +91,15 @@ stack "team" {
 				l := logger.CreateLogger()
 				l.SetOptions(log.WithOutput(util.NewSyncWriter(logs)), log.WithLevel(log.InfoLevel))
 
-				pool := worker.NewWorkerPool(1)
+				pool := worker.NewWorkerPool(options.DefaultParallelism)
 				pool.Start()
 
 				defer pool.Stop()
 
-				require.NoError(t, config.GenerateStackFile(ctx, l, v, pctx, pool, stackPath))
+				require.NoError(
+					t,
+					config.GenerateStackFile(ctx, l, v, new(config.Store), pctx, pool, stackPath, func(config.TryDefault) {}),
+				)
 				require.NoError(t, pool.Wait())
 
 				for _, component := range components {

@@ -7,11 +7,9 @@ package cas
 
 import (
 	"context"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -114,17 +112,16 @@ func WithSSHKey(encoded string) CloneOption {
 
 // CAS clones a git repository using content-addressable storage.
 type CAS struct {
-	blobStore         *Store
-	treeStore         *Store
-	synthStore        *Store
-	gitFileStore      *Store
-	gitStore          *GitStore
-	probeCache        *ProbeCache
-	storePath         string
-	cloneDepth        int
-	probeTTL          time.Duration
-	probeMode         ProbeMode
-	probeCacheEnabled bool
+	blobStore    *Store
+	treeStore    *Store
+	synthStore   *Store
+	gitFileStore *Store
+	gitStore     *GitStore
+	probeCache   *ProbeCache
+	storePath    string
+	cloneDepth   int
+	probeTTL     time.Duration
+	probeMode    ProbeMode
 }
 
 // WithStorePath specifies a custom path for the content store.
@@ -146,33 +143,16 @@ func WithCloneDepth(depth int) Option {
 	}
 }
 
-// WithProbeCache records every probe answer in the store and serves one
-// back while it is fresh, so a later process can resolve a source without
-// asking its remote again. Without it nothing is written to or read from
-// `probes/` and every process probes every source, which is what a run
-// gets until the offline-cas experiment is enabled.
-//
-// [WithProbeTTL] sets how long an answer for a source that can change
-// upstream is served; a pinned source keeps [DefaultImmutableProbeTTL]
-// regardless. [WithOffline] and [WithProbeRefresh] act on this cache and
-// enable it themselves, having nothing to do without one.
-func WithProbeCache() Option {
-	return func(c *CAS) {
-		c.probeCacheEnabled = true
-	}
-}
-
 // WithOffline forbids every call to a remote. Probes answer from the local
 // git store and the persisted probe cache regardless of TTL, and content
 // the store lacks fails with [OfflineMissError] instead of being fetched.
 // A source with no cheap probe, such as an SMB share, has no answer to
-// serve and is still fetched.
+// serve and fails with [OfflineUnrecordableError].
 // Passing this together with [WithProbeRefresh] is a caller bug that the
 // CLI rejects at flag validation; here the later option wins.
 func WithOffline() Option {
 	return func(c *CAS) {
 		c.probeMode = ProbeModeOffline
-		c.probeCacheEnabled = true
 	}
 }
 
@@ -182,7 +162,6 @@ func WithOffline() Option {
 func WithProbeRefresh() Option {
 	return func(c *CAS) {
 		c.probeMode = ProbeModeRefresh
-		c.probeCacheEnabled = true
 	}
 }
 
@@ -190,7 +169,6 @@ func WithProbeRefresh() Option {
 // upstream is served without asking the remote again. Zero, the default,
 // re-probes in every process so a push followed by a run sees the new
 // revision. A pinned source keeps [DefaultImmutableProbeTTL] regardless.
-// Has no effect without [WithProbeCache].
 func WithProbeTTL(ttl time.Duration) Option {
 	return func(c *CAS) {
 		c.probeTTL = ttl
@@ -434,11 +412,20 @@ func (r *GitResolver) probeUncoalesced(ctx context.Context, u redact.URL) (probe
 		return probeResult{}, &OfflineMissError{Source: u, Ref: probeRefName(r.Branch)}
 	}
 
-	results, err := withSSHKey(ctx, r.Venv, r.SSHKey, func(v *venv.Venv) ([]git.LsRemoteResult, error) {
+	results, err := withSSHKey(ctx, r.Venv, r.SSHKey, func(v *venv.Venv) (_ []git.LsRemoteResult, err error) {
 		runner, err := git.NewGitRunner(v)
 		if err != nil {
 			return nil, err
 		}
+
+		runner, cleanup, err := runner.OutsideRepo(v)
+		if err != nil {
+			return nil, err
+		}
+
+		defer func() {
+			err = errors.Join(err, cleanup())
+		}()
 
 		return runner.LsRemote(ctx, u.Reveal(), r.Branch)
 	})
@@ -510,16 +497,11 @@ func (r *GitResolver) recordProbe(u redact.URL, res git.LsRemoteResult, rule git
 // newGitResolver builds the [GitResolver] for branch and sshKey with this
 // CAS's stores, probe cache, and mode.
 func (c *CAS) newGitResolver(l log.Logger, v *venv.Venv, branch, sshKey string) *GitResolver {
-	cache := c.probeCache
-	if !c.probeCacheEnabled {
-		cache = nil
-	}
-
 	return &GitResolver{
 		Venv:       v,
 		Logger:     l,
 		Store:      c.gitStore,
-		Cache:      cache,
+		Cache:      c.probeCache,
 		Branch:     branch,
 		SSHKey:     sshKey,
 		MutableTTL: c.probeTTL,
@@ -1082,7 +1064,7 @@ func (c *CAS) storeIncludedGitFiles(
 			return &WrappedError{Op: "store_git_file", Path: srcPath, Err: ErrIncludedGitFileIsDir}
 		}
 
-		blobHash, err := hashFile(v.FS, srcPath)
+		blobHash, err := hashFileAlg(v.FS, srcPath, HashSHA1)
 		if err != nil {
 			return err
 		}
@@ -1331,31 +1313,4 @@ func submoduleURLs(
 	}
 
 	return nil, nil
-}
-
-func hashFile(fsys vfs.FS, path string) (string, error) {
-	file, err := fsys.Open(path)
-	if err != nil {
-		return "", err
-	}
-
-	h := sha1.New()
-
-	if _, err := io.Copy(h, file); err != nil {
-		return "", errors.Join(err, file.Close())
-	}
-
-	hash := hex.EncodeToString(h.Sum(nil))
-
-	if err := file.Close(); err != nil {
-		return hash, fmt.Errorf(
-			"hash of %s successfully computed as "+
-				"%s, but closing the file failed: %w",
-			path,
-			hash,
-			err,
-		)
-	}
-
-	return hash, nil
 }

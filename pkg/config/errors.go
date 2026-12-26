@@ -134,21 +134,6 @@ func (err InvalidGenerateBlockError) Unwrap() error {
 	return err.Err
 }
 
-// InvalidExcludeBlockError reports an exclude block whose attributes do not
-// decode into [ExcludeConfig], such as a string where a list belongs.
-type InvalidExcludeBlockError struct {
-	Err        error
-	ConfigPath string
-}
-
-func (err InvalidExcludeBlockError) Error() string {
-	return fmt.Sprintf("exclude block in %s: %s", err.ConfigPath, err.Err)
-}
-
-func (err InvalidExcludeBlockError) Unwrap() error {
-	return err.Err
-}
-
 // TFVarFileNotFoundError reports a `read_tfvars_file` argument naming a file that does not exist.
 type TFVarFileNotFoundError struct {
 	File  string
@@ -620,15 +605,35 @@ type CASSourceInsideStackError struct {
 
 func (err CASSourceInsideStackError) Error() string {
 	return fmt.Sprintf(
-		"%s: %s %q in %s sets update_source_with_cas on source %q inside the stack directory, "+
-			"so the generated stack also contains a copy of it; move the source out of the stack directory "+
-			"and select the stack with a // subdirectory in its source",
+		"%[1]s: %[2]s %[3]q in %[4]s sets update_source_with_cas on source %[5]q inside the directory of that stack file, "+
+			"so the generated stack also contains a copy of it; move the %[2]s directory out of that directory "+
+			"and use // in the stack's source to separate the catalog from the stack directory",
 		err.Component,
 		err.Block.BlockType,
 		err.Block.Name,
 		err.Block.StackFile,
 		err.Block.Source,
 	)
+}
+
+// CASRewriteRequiredError is returned when the CAS fails to fetch a component that sets
+// update_source_with_cas. The standard getter would copy those sources unrewritten, and they
+// resolve only inside the component's own repository.
+type CASRewriteRequiredError struct {
+	Err       error
+	Component string
+}
+
+func (err CASRewriteRequiredError) Error() string {
+	return fmt.Sprintf(
+		"%s sets update_source_with_cas, which only the CAS can rewrite, and fetching it through the CAS failed: %v",
+		err.Component,
+		err.Err,
+	)
+}
+
+func (err CASRewriteRequiredError) Unwrap() error {
+	return err.Err
 }
 
 // TerragruntOutputListEncodingError reports outputs of a config's dependencies that could not be combined
@@ -646,8 +651,8 @@ func (err TerragruntOutputListEncodingError) Error() string {
 	)
 }
 
-// TerragruntOutputTargetNoOutputs reports a dependency that returned no outputs when no mock outputs may
-// stand in for them. Its message suggests `mock_outputs` and the `dependencies` block.
+// TerragruntOutputTargetNoOutputs reports a reference to an output of a dependency that returned no outputs
+// when no mock outputs may stand in for them. Its message suggests `mock_outputs`.
 type TerragruntOutputTargetNoOutputs struct {
 	targetName    string
 	targetPath    string
@@ -678,9 +683,6 @@ dependency "` + err.targetName + `" {
 
 For more info, see:
 https://docs.terragrunt.com/features/stacks/#unapplied-dependency-and-mock-outputs
-
-If you do not require outputs from your dependency, consider using the dependencies block instead:
-https://docs.terragrunt.com/reference/config-blocks-and-attributes/#dependencies
 `
 
 	return fmt.Sprintf(
@@ -734,6 +736,34 @@ type TerraformSourceReferencesDependencyError struct {
 func (err TerraformSourceReferencesDependencyError) Error() string {
 	return fmt.Sprintf(
 		"terraform.source in %s cannot reference dependency outputs; the module source must be resolvable before dependencies are evaluated",
+		err.ConfigPath,
+	)
+}
+
+// ModuleDirReferencesDependencyError reports a module directory attribute that references the `dependency` namespace.
+type ModuleDirReferencesDependencyError struct {
+	ConfigPath string
+	Attribute  string
+}
+
+func (err ModuleDirReferencesDependencyError) Error() string {
+	return fmt.Sprintf(
+		"%s in %s cannot reference dependency outputs when path.download is read; the directory must be resolvable before dependencies are evaluated",
+		err.Attribute,
+		err.ConfigPath,
+	)
+}
+
+// PathDownloadInLocalsError reports a local that reads `path.download`.
+type PathDownloadInLocalsError struct {
+	ConfigPath string
+	Local      string
+}
+
+func (err PathDownloadInLocalsError) Error() string {
+	return fmt.Sprintf(
+		"local %s in %s reads path.download, which is not available in locals; read path.download in inputs or in a hook of the terraform block",
+		err.Local,
 		err.ConfigPath,
 	)
 }
@@ -804,19 +834,6 @@ type DeepMergeRequiresExperimentError struct {
 func (err DeepMergeRequiresExperimentError) Error() string {
 	return fmt.Sprintf(
 		"deep_merge in %s requires the 'deep-merge' experiment to be enabled",
-		err.ConfigPath,
-	)
-}
-
-// VariablesBlockRequiresExperimentError is returned when a config sets a variables block without the
-// variables-block experiment enabled.
-type VariablesBlockRequiresExperimentError struct {
-	ConfigPath string
-}
-
-func (err VariablesBlockRequiresExperimentError) Error() string {
-	return fmt.Sprintf(
-		"the variables block in %s requires the 'variables-block' experiment; enable it with --experiment variables-block",
 		err.ConfigPath,
 	)
 }
@@ -982,4 +999,107 @@ type ComponentPathCollisionError struct {
 
 func (err ComponentPathCollisionError) Error() string {
 	return fmt.Sprintf("duplicate path found across unit and stack: '%s'", err.Path)
+}
+
+// BlockNestingExceededError reports a config whose blocks nest deeper than Limit levels.
+type BlockNestingExceededError struct {
+	ConfigPath string
+	Limit      int
+}
+
+func (err BlockNestingExceededError) Error() string {
+	return fmt.Sprintf(
+		"%s nests blocks more than %d levels deep. Flatten the nested blocks.",
+		err.ConfigPath,
+		err.Limit,
+	)
+}
+
+// ValuesBlockInIncludeError reports a values block in a file that another config includes, or in an autoinclude file.
+type ValuesBlockInIncludeError struct {
+	ConfigPath string
+}
+
+func (err ValuesBlockInIncludeError) Error() string {
+	return fmt.Sprintf(
+		"%s declares a values block, but it is included by another config or generated as an autoinclude. "+
+			"Move the block to the terragrunt.hcl or terragrunt.stack.hcl of the component.",
+		err.ConfigPath,
+	)
+}
+
+// DuplicateOutputDeclarationError reports an output declared more than once in an outputs block.
+type DuplicateOutputDeclarationError struct {
+	ConfigPath string
+	Name       string
+}
+
+func (err DuplicateOutputDeclarationError) Error() string {
+	return fmt.Sprintf(
+		"%s declares output %q more than once in its outputs block. Keep one output %q block.",
+		err.ConfigPath,
+		err.Name,
+		err.Name,
+	)
+}
+
+// InvalidOutputsMergeStrategyError reports a merge_with_state value that is not a known strategy.
+type InvalidOutputsMergeStrategyError struct {
+	ConfigPath string
+	Strategy   string
+	Output     string
+}
+
+func (err InvalidOutputsMergeStrategyError) Error() string {
+	valid := make([]string, 0, len(mockMergeStrategies))
+	for _, strategy := range mockMergeStrategies {
+		valid = append(valid, string(strategy))
+	}
+
+	block := "the outputs block"
+	if err.Output != "" {
+		block = fmt.Sprintf("output %q of the outputs block", err.Output)
+	}
+
+	return fmt.Sprintf(
+		"merge_with_state %q in %s of %s is unknown. Valid values are: %s.",
+		err.Strategy,
+		block,
+		err.ConfigPath,
+		strings.Join(valid, ", "),
+	)
+}
+
+// DeclaredOutputMissingError reports a declared output that the state of TargetConfig lacks.
+type DeclaredOutputMissingError struct {
+	TargetConfig string
+	Output       string
+}
+
+func (err DeclaredOutputMissingError) Error() string {
+	return fmt.Sprintf(
+		"%s declares output %q in its outputs block, but its state has no output %q. "+
+			"Apply %s after adding the output to its module, remove the declaration, "+
+			"or set merge_with_state = \"shallow\" in its mock_strategy block, with the command in allowed_commands, "+
+			"to fill it from mock_value.",
+		err.TargetConfig,
+		err.Output,
+		err.Output,
+		err.TargetConfig,
+	)
+}
+
+// UnknownMockValueError reports a mock_value that the units reading the output cannot evaluate.
+type UnknownMockValueError struct {
+	ConfigPath string
+	Output     string
+}
+
+func (err UnknownMockValueError) Error() string {
+	return fmt.Sprintf(
+		"mock_value of output %q in the outputs block of %s is not known to the units that read it. "+
+			"Set it to a literal, a local, or a function result that reads no dependency output.",
+		err.Output,
+		err.ConfigPath,
+	)
 }

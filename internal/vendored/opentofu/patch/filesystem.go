@@ -53,14 +53,39 @@ const (
 	pathParam = "path"
 )
 
+var (
+	returnsString    = function.StaticReturnType(cty.String)
+	returnsBool      = function.StaticReturnType(cty.Bool)
+	returnsStringSet = function.StaticReturnType(cty.Set(cty.String))
+
+	pathParams       = []function.Parameter{{Name: pathParam, Type: cty.String}}
+	markedPathParams = []function.Parameter{{Name: pathParam, Type: cty.String, AllowMarked: true}}
+
+	fileSetParams = []function.Parameter{
+		{Name: pathParam, Type: cty.String, AllowMarked: true},
+		{Name: "pattern", Type: cty.String, AllowMarked: true},
+	}
+
+	templateFileParams = []function.Parameter{
+		{Name: pathParam, Type: cty.String, AllowMarked: true},
+		{Name: "vars", Type: cty.DynamicPseudoType},
+	}
+
+	base64EncodeToString = base64.StdEncoding.EncodeToString
+)
+
 // ErrUserSpecificHomeDir is returned for a path that starts with ~ followed by
 // a user name, such as ~alice/main.tf, which upstream refuses to expand.
 var ErrUserSpecificHomeDir = errors.New("cannot expand user-specific home dir")
 
+// ErrStat is returned by fileexists when a stat fails and the file is not
+// missing.
+var ErrStat = errors.New("failed to stat")
+
 // FuncNameTemplateFile is the name templatefile is registered under in [Functions].
 const FuncNameTemplateFile = "templatefile"
 
-// Functions returns the replacements for the upstream functions commented out
+// Functions returns the replacements for the upstream functions vend leaves out
 // of the vendored function table, each going through the Terragrunt venv or
 // logger. funcsCb returns the table templatefile renders a template with,
 // which is the table these functions are registered in.
@@ -77,18 +102,17 @@ func Functions(
 	onRead func(path string),
 ) map[string]function.Function {
 	return map[string]function.Function{
-		"abspath":      AbsPathFunc(v),
-		"base64decode": Base64DecodeFunc(l),
-		"pathexpand":   PathExpandFunc(v),
-		"file":         FileFunc(v, baseDir, false, onRead),
-		"filebase64":   FileFunc(v, baseDir, true, onRead),
-		"fileexists":   FileExistsFunc(v, baseDir, onRead),
-		"fileset":      FileSetFunc(v, baseDir, onRead),
+		"abspath":    AbsPathFunc(v),
+		"pathexpand": PathExpandFunc(v),
+		"file":       FileFunc(v, baseDir, false, onRead),
+		"filebase64": FileFunc(v, baseDir, true, onRead),
+		"fileexists": FileExistsFunc(v, baseDir, onRead),
+		"fileset":    FileSetFunc(v, baseDir, onRead),
 		"filebase64sha256": FileHashFunc(
-			v, baseDir, sha256.New, base64.StdEncoding.EncodeToString, onRead,
+			v, baseDir, sha256.New, base64EncodeToString, onRead,
 		),
 		"filebase64sha512": FileHashFunc(
-			v, baseDir, sha512.New, base64.StdEncoding.EncodeToString, onRead,
+			v, baseDir, sha512.New, base64EncodeToString, onRead,
 		),
 		"filemd5":            FileHashFunc(v, baseDir, md5.New, hex.EncodeToString, onRead),
 		"filesha1":           FileHashFunc(v, baseDir, sha1.New, hex.EncodeToString, onRead),
@@ -124,14 +148,8 @@ func FileFunc(
 	onRead func(path string),
 ) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{
-			{
-				Name:        pathParam,
-				Type:        cty.String,
-				AllowMarked: true,
-			},
-		},
-		Type:         function.StaticReturnType(cty.String),
+		Params:       markedPathParams,
+		Type:         returnsString,
 		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			pathArg, pathMarks := args[0].Unmark()
@@ -167,14 +185,8 @@ func FileFunc(
 // at a path relative to baseDir.
 func FileExistsFunc(v *venv.Venv, baseDir string, onRead func(path string)) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{
-			{
-				Name:        pathParam,
-				Type:        cty.String,
-				AllowMarked: true,
-			},
-		},
-		Type:         function.StaticReturnType(cty.Bool),
+		Params:       markedPathParams,
+		Type:         returnsBool,
 		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			pathArg, pathMarks := args[0].Unmark()
@@ -190,9 +202,7 @@ func FileExistsFunc(v *venv.Venv, baseDir string, onRead func(path string)) func
 					return cty.False.WithMarks(pathMarks), nil
 				}
 
-				statErr := fmt.Errorf("failed to stat %s", redact(path, pathMarks))
-
-				return cty.UnknownVal(cty.Bool), statErr
+				return cty.UnknownVal(cty.Bool), fmt.Errorf("%w %s", ErrStat, redact(path, pathMarks))
 			}
 
 			if fi.Mode().IsRegular() {
@@ -209,19 +219,8 @@ func FileExistsFunc(v *venv.Venv, baseDir string, onRead func(path string)) func
 // FileSetFunc returns a function that lists the files a pattern matches, relative to a path resolved against baseDir.
 func FileSetFunc(v *venv.Venv, baseDir string, onRead func(path string)) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{
-			{
-				Name:        pathParam,
-				Type:        cty.String,
-				AllowMarked: true,
-			},
-			{
-				Name:        "pattern",
-				Type:        cty.String,
-				AllowMarked: true,
-			},
-		},
-		Type:         function.StaticReturnType(cty.Set(cty.String)),
+		Params:       fileSetParams,
+		Type:         returnsStringSet,
 		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			pathArg, pathMarks := args[0].Unmark()
@@ -260,13 +259,8 @@ func FileSetFunc(v *venv.Venv, baseDir string, onRead func(path string)) functio
 // resolving a relative path against the working directory the venv reports.
 func AbsPathFunc(v *venv.Venv) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{
-			{
-				Name: pathParam,
-				Type: cty.String,
-			},
-		},
-		Type:         function.StaticReturnType(cty.String),
+		Params:       pathParams,
+		Type:         returnsString,
 		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			path := args[0].AsString()
@@ -289,13 +283,8 @@ func AbsPathFunc(v *venv.Venv) function.Function {
 // directory of the user the venv reports.
 func PathExpandFunc(v *venv.Venv) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{
-			{
-				Name: pathParam,
-				Type: cty.String,
-			},
-		},
-		Type:         function.StaticReturnType(cty.String),
+		Params:       pathParams,
+		Type:         returnsString,
 		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			path, err := expandHome(v, args[0].AsString())
@@ -318,13 +307,8 @@ func FileHashFunc(
 	onRead func(path string),
 ) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{
-			{
-				Name: pathParam,
-				Type: cty.String,
-			},
-		},
-		Type:         function.StaticReturnType(cty.String),
+		Params:       pathParams,
+		Type:         returnsString,
 		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			sum, err := hashFile(v, baseDir, args[0].AsString(), hf, onRead)
@@ -413,17 +397,7 @@ func templateFileFunc(
 	}
 
 	return function.New(&function.Spec{
-		Params: []function.Parameter{
-			{
-				Name:        pathParam,
-				Type:        cty.String,
-				AllowMarked: true,
-			},
-			{
-				Name: "vars",
-				Type: cty.DynamicPseudoType,
-			},
-		},
+		Params: templateFileParams,
 		Type: func(args []cty.Value) (cty.Type, error) {
 			if !args[0].IsKnown() || !args[1].IsKnown() {
 				return cty.DynamicPseudoType, nil

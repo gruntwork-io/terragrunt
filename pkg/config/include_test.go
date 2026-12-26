@@ -608,6 +608,32 @@ func TestDeepMergeConfigIntoIncludedConfig(t *testing.T) {
 			expected: &config.TerragruntConfig{Inputs: mergedMap},
 		},
 		{
+			name: "inputs set to a list over a value that is not a list",
+			source: &config.TerragruntConfig{Inputs: map[string]any{
+				"string_to_list": []any{"a"},
+				"map_to_list":    []any{"a"},
+				"map_attr": map[string]any{
+					"string_to_list": []any{"a"},
+				},
+			}},
+			target: &config.TerragruntConfig{Inputs: map[string]any{
+				"string_to_list": "none",
+				"map_to_list":    map[string]any{"a": "b"},
+				"map_attr": map[string]any{
+					"string_to_list":  "none",
+					"original_string": "original val",
+				},
+			}},
+			expected: &config.TerragruntConfig{Inputs: map[string]any{
+				"string_to_list": []any{"a"},
+				"map_to_list":    []any{"a"},
+				"map_attr": map[string]any{
+					"string_to_list":  []any{"a"},
+					"original_string": "original val",
+				},
+			}},
+		},
+		{
 			name: "terraform copy_terraform_lock_file",
 			source: &config.TerragruntConfig{
 				Terraform: &config.TerraformConfig{CopyTerraformLockFile: &[]bool{false}[0]},

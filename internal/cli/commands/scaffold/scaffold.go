@@ -167,14 +167,14 @@ type Plan struct {
 	resolvedModuleURL string
 	outputDir         string
 	sourceDir         string
-	values            component.ValuesReferences
 	generatedFiles    []string
+	values            component.ValuesReferences
 	kind              component.Kind
 }
 
 // FormFields returns what a user is asked to fill in before this plan is
-// generated: the variables of a module or template, or the `values.*`
-// references a unit or stack makes. Empty when the source asks for nothing.
+// generated: the variables of a module or template, or the values a unit or
+// stack takes. Empty when the source asks for nothing.
 func (p *Plan) FormFields() []form.Field {
 	if p.kind.IsCopyable() {
 		return form.FieldsFromValuesReferences(p.values)
@@ -230,11 +230,12 @@ func Prepare(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	moduleURL, templateURL string,
 ) (*Plan, error) {
 	// Apply catalog configuration settings, with CLI flags taking precedence
-	applyCatalogConfigToScaffold(ctx, l, v, opts)
+	applyCatalogConfigToScaffold(ctx, l, v, s, opts)
 
 	outputDir := OutputDir(opts)
 
@@ -351,7 +352,7 @@ func Prepare(
 	)
 
 	// prepare boilerplate files to render Terragrunt files
-	boilerplateDir, err := prepareBoilerplateFiles(ctx, l, v, opts, templateURL, tempDir)
+	boilerplateDir, err := prepareBoilerplateFiles(ctx, l, v, s, opts, templateURL, tempDir)
 	if err != nil {
 		return nil, err
 	}
@@ -541,10 +542,14 @@ func (p *Plan) Generate(
 }
 
 // copyComponent scaffolds a unit or stack into the output directory, alongside
-// a terragrunt.values.hcl for the `values.*` references its configuration
-// makes. It is the same work the catalog user interface does, so a component
-// lands identically whichever one the user reaches for.
-func (p *Plan) copyComponent(l log.Logger, v *venv.Venv, values map[string]string) error {
+// a terragrunt.values.hcl for the values its configuration takes. It is the
+// same work the catalog user interface does, so a component lands identically
+// whichever one the user reaches for.
+func (p *Plan) copyComponent(
+	l log.Logger,
+	v *venv.Venv,
+	values map[string]string,
+) error {
 	paths := component.Paths{Root: p.sourceDir, Src: p.sourceDir, Dst: p.outputDir}
 
 	result, err := component.Scaffold(v.FS, p.kind, paths, values)
@@ -639,10 +644,11 @@ func Run(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	moduleURL, templateURL string,
 ) error {
-	plan, err := Prepare(ctx, l, v, opts, moduleURL, templateURL)
+	plan, err := Prepare(ctx, l, v, s, opts, moduleURL, templateURL)
 	if err != nil {
 		return err
 	}
@@ -711,11 +717,12 @@ func applyCatalogConfigToScaffold(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 ) {
 	pctx := configbridge.NewParsingContext(opts)
 
-	catalogCfg, err := config.ReadCatalogConfig(ctx, l, v, pctx)
+	catalogCfg, err := config.ReadCatalogConfig(ctx, l, v, s, pctx)
 	if err != nil {
 		// Don't fail if catalog config can't be read - it's optional
 		l.Debugf("Could not read catalog config for scaffold: %v", err)
@@ -885,6 +892,7 @@ func prepareBoilerplateFiles(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	s *config.Store,
 	opts *options.TerragruntOptions,
 	templateURL,
 	tempDir string,
@@ -906,7 +914,7 @@ func prepareBoilerplateFiles(
 	if !vfs.IsDir(v.FS, boilerplateDir) {
 		pctx := configbridge.NewParsingContext(opts)
 
-		config, err := config.ReadCatalogConfig(ctx, l, v, pctx)
+		config, err := config.ReadCatalogConfig(ctx, l, v, s, pctx)
 		if err != nil {
 			return "", err
 		}

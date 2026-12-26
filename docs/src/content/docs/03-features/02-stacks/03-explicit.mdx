@@ -82,7 +82,7 @@ Running `terragrunt stack generate` in the directory containing that `terragrunt
 <Aside type="note">
 Note that the contents are generated into a `.terragrunt-stack` directory. This is to make it convenient to add `.terragrunt-stack` to your `.gitignore` file, and always generate the stack on demand instead of checking it in.
 
-Also note the `terragrunt.values.hcl` files generated next to the `terragrunt.hcl` files of the units. These files contain the values specified in the `values` block for the unit.
+Also note the `terragrunt.values.hcl` files generated next to the `terragrunt.hcl` files of the units. These files contain the values specified in the `values` attribute of the `unit` block.
 </Aside>
 
 ### Example: Nested Stack with Reusable Patterns
@@ -560,4 +560,4 @@ To mitigate this, use `update_source_with_cas = true` in your catalog's stack an
 
 ### Includes in `terragrunt.stack.hcl` files only add components
 
-An `include` block in a `terragrunt.stack.hcl` file pulls in the `unit` and `stack` blocks of another file. It does not merge locals or values, and the included file cannot include anything itself. Nesting stacks remains the way to share a whole pattern. See [Includes in stack files](/reference/hcl/blocks#includes-in-stack-files).
+An `include` block in a `terragrunt.stack.hcl` file pulls in the `unit` and `stack` blocks of another file. It does not merge locals or values, and the included file cannot include anything itself. Nesting stacks remains the way to share a whole pattern. See [Includes in stack files](/reference/hcl/blocks/include#includes-in-stack-files).

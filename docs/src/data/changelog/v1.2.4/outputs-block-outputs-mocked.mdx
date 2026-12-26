@@ -1,0 +1,27 @@
+---
+version: "v1.2.4"
+category: "experiments-updated"
+---
+
+#### `outputs-block` - `hcl validate --outputs-mocked` checks that dependency outputs have mock values
+
+A `dependency.<name>.outputs.<output>` reference with no mock value makes `run --all plan` fail before the dependency is applied. With the [`outputs-block`](/reference/experiments/active#outputs-block) experiment enabled, the new `--outputs-mocked` flag of `terragrunt hcl validate` reports each such reference:
+
+```bash
+terragrunt hcl validate --outputs-mocked --experiment outputs-block
+```
+
+```text
+error: Unmocked dependency output
+ --> app/terragrunt.hcl:7:16
+  |
+7 |   subnet_ids = dependency.vpc.outputs.subnet_ids
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = dependency "vpc" sets no mock value for output "subnet_ids". Add
+    "subnet_ids" to the mock_outputs of the dependency block, or set
+    mock_value on output "subnet_ids" in the outputs block of the unit that
+    the dependency reads.
+```
+
+The check covers the unit, the files it includes and its `terragrunt.autoinclude.hcl` file, which `stack generate` writes from the `autoinclude` block of a stack unit. A reference without a mock value stays valid without the flag. See [`--outputs-mocked`](/reference/cli/commands/hcl/validate#outputs-mocked).

@@ -144,7 +144,7 @@ func DownloadTerraformSource(
 			),
 		)
 
-		copyOpts := moduleCopyOptions(opts, cfg)
+		copyOpts := ModuleCopyOptions(opts, cfg)
 
 		err = telemetry.TelemeterFromContext(ctx).
 			Collect(ctx, l, "copy_folder_contents", map[string]any{
@@ -183,14 +183,17 @@ func DownloadTerraformSource(
 }
 
 // requireOSFilesystemForSource rejects sources whose getter cannot honor a
-// virtual filesystem. The file, tfr, and oci getters read and write through
-// the filesystem they are handed; every other protocol either shells out
-// (git, hg, smb) or writes through os, so on a virtual filesystem it would
-// silently touch the real disk.
+// virtual filesystem. The file and oci getters read and write through the
+// filesystem they are handed; every other protocol either shells out (git,
+// hg, smb) or writes through os, so on a virtual filesystem it would silently
+// touch the real disk.
 //
-// A cas:: source belongs with the rejected ones rather than alongside tfr and
-// oci: the store it reads and writes is a real git repository on disk, which
-// is why [github.com/gruntwork-io/terragrunt/internal/cas] refuses a non-OS
+// A tfr source is rejected because the registry answers with an archive or
+// git address, which the http or git getter then fetches.
+//
+// A cas:: source is rejected because the store it reads and writes is a real
+// git repository on disk, which is why
+// [github.com/gruntwork-io/terragrunt/internal/cas] refuses a non-OS
 // filesystem itself.
 //
 // It panics with [ErrNilSource] on a nil source, so the contract fails where
@@ -208,20 +211,19 @@ func requireOSFilesystemForSource(fsys vfs.FS, src *tf.Source) error {
 		return nil
 	}
 
-	switch src.CanonicalSourceURL.Scheme {
-	case getter.SchemeTFR, getter.SchemeOCI:
+	if src.CanonicalSourceURL.Scheme == getter.SchemeOCI {
 		return nil
 	}
 
 	return ErrNonOSFilesystem
 }
 
-// moduleCopyOptions returns the copy options for the module copy into the
+// ModuleCopyOptions returns the copy options for the module copy into the
 // cache working directory. The source version hash uses the same options so it
 // covers exactly the files a copy would deliver: when the source directory is
 // the working directory, the module copy is skipped whenever the hash is
 // unchanged, so any file the hash ignored must be one no copy would refresh.
-func moduleCopyOptions(opts *Options, cfg *runcfg.RunConfig) []util.CopyOption {
+func ModuleCopyOptions(opts *Options, cfg *runcfg.RunConfig) []util.CopyOption {
 	// Always include the .tflint.hcl file, if it exists
 	includeInCopy := slices.Concat(cfg.Terraform.IncludeInCopy, []string{tfLintConfig})
 
@@ -327,7 +329,7 @@ func DownloadTerraformSourceIfNecessary(
 		return false, err
 	}
 
-	copyOpts := moduleCopyOptions(opts, cfg)
+	copyOpts := ModuleCopyOptions(opts, cfg)
 
 	if opts.SourceUpdate {
 		l.Debugf(
@@ -620,10 +622,6 @@ func tryCASDownload(
 	}
 
 	casOpts := []cas.Option{cas.WithCloneDepth(opts.CASCloneDepth), cas.WithProbeTTL(opts.CASProbeTTL)}
-
-	if opts.Experiments.Evaluate(experiment.OfflineCAS) {
-		casOpts = append(casOpts, cas.WithProbeCache())
-	}
 
 	if opts.CASOffline {
 		casOpts = append(casOpts, cas.WithOffline())

@@ -2,6 +2,7 @@ package cas
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -32,17 +33,18 @@ func RewriteTerraformSource(content []byte, newSource string) ([]byte, error) {
 	return nil, ErrNoTerraformBlock
 }
 
-// stackBlockInfo holds parsed information about a unit or stack block in a stack file.
-type stackBlockInfo struct {
+// StackBlockInfo holds parsed information about a unit or stack block in a stack file.
+type StackBlockInfo struct {
 	body                *hclwrite.Body
 	Name                string
 	Source              string
 	BlockType           string
+	stackPath           []string
 	UpdateSourceWithCAS bool
 }
 
 // SetSource sets the block's source attribute in the file it was read from.
-func (b *stackBlockInfo) SetSource(source string) {
+func (b *StackBlockInfo) SetSource(source string) {
 	b.body.SetAttributeValue("source", cty.StringVal(source))
 }
 
@@ -56,13 +58,13 @@ func (b *stackBlockInfo) SetSource(source string) {
 //
 // The unit and stack blocks declared in a stack block's autoinclude bodies
 // are read too, after that stack block.
-func ReadStackBlocks(content []byte) (*hclwrite.File, []stackBlockInfo, error) {
+func ReadStackBlocks(content []byte) (*hclwrite.File, []StackBlockInfo, error) {
 	f, diags := hclwrite.ParseConfig(content, "terragrunt.stack.hcl", hcl.InitialPos)
 	if diags.HasErrors() {
 		return nil, nil, fmt.Errorf("failed to parse stack HCL: %s", diags.Error())
 	}
 
-	blocks, err := readStackBlocks(f.Body(), constantLocals(f.Body()), nil)
+	blocks, err := readStackBlocks(f.Body(), constantLocals(f.Body()), nil, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -71,12 +73,15 @@ func ReadStackBlocks(content []byte) (*hclwrite.File, []stackBlockInfo, error) {
 }
 
 // readStackBlocks appends the unit and stack blocks of body to blocks, each
-// stack block followed by the blocks its autoinclude bodies declare.
+// stack block followed by the blocks its autoinclude bodies declare. stackPath
+// holds the labels of the stack blocks, outermost first, whose autoinclude
+// bodies enclose body, and is empty for the top level of the file.
 func readStackBlocks(
 	body *hclwrite.Body,
 	evalCtx *hcl.EvalContext,
-	blocks []stackBlockInfo,
-) ([]stackBlockInfo, error) {
+	stackPath []string,
+	blocks []StackBlockInfo,
+) ([]StackBlockInfo, error) {
 	for _, block := range body.Blocks() {
 		bt := block.Type()
 		if bt != "unit" && bt != "stack" {
@@ -88,8 +93,9 @@ func readStackBlocks(
 			continue
 		}
 
-		info := stackBlockInfo{
+		info := StackBlockInfo{
 			body:      block.Body(),
+			stackPath: stackPath,
 			Name:      labels[0],
 			BlockType: bt,
 		}
@@ -141,7 +147,7 @@ func readStackBlocks(
 
 			var err error
 
-			blocks, err = readStackBlocks(nested.Body(), evalCtx, blocks)
+			blocks, err = readStackBlocks(nested.Body(), evalCtx, slices.Concat(stackPath, []string{info.Name}), blocks)
 			if err != nil {
 				return nil, err
 			}
@@ -149,6 +155,66 @@ func readStackBlocks(
 	}
 
 	return blocks, nil
+}
+
+// sourceRange returns the range of the source value of b in content, the stack file b was read from,
+// with filename as the range's Filename.
+func (b *StackBlockInfo) sourceRange(content []byte, filename string) (hcl.Range, error) {
+	file, diags := hclsyntax.ParseConfig(content, filename, hcl.InitialPos)
+	if diags.HasErrors() {
+		return hcl.Range{}, fmt.Errorf("failed to parse stack HCL: %s", diags.Error())
+	}
+
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return hcl.Range{}, fmt.Errorf("unexpected body type %T in %s", file.Body, filename)
+	}
+
+	rng, ok := blockSourceRange(body, b.stackPath, b.BlockType, b.Name)
+	if !ok {
+		return hcl.Range{}, fmt.Errorf("source of %s %q not found in %s", b.BlockType, b.Name, filename)
+	}
+
+	return rng, nil
+}
+
+// blockSourceRange returns the range of the source value of the blockType block labeled name, inside
+// the autoinclude bodies of the stack blocks that stackPath labels, outermost first.
+func blockSourceRange(body *hclsyntax.Body, stackPath []string, blockType, name string) (hcl.Range, bool) {
+	for _, block := range body.Blocks {
+		if len(block.Labels) == 0 {
+			continue
+		}
+
+		if len(stackPath) == 0 {
+			if block.Type != blockType || block.Labels[0] != name {
+				continue
+			}
+
+			attr, ok := block.Body.Attributes["source"]
+			if !ok {
+				return hcl.Range{}, false
+			}
+
+			return attr.Expr.Range(), true
+		}
+
+		if block.Type != "stack" || block.Labels[0] != stackPath[0] {
+			continue
+		}
+
+		for _, nested := range block.Body.Blocks {
+			if nested.Type != "autoinclude" {
+				continue
+			}
+
+			if rng, ok := blockSourceRange(nested.Body, stackPath[1:], blockType, name); ok {
+				return rng, true
+			}
+		}
+	}
+
+	return hcl.Range{}, false
 }
 
 // ReadTerraformSourceInfo reads the source and update_source_with_cas from a

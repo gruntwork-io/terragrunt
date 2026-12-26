@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/render"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
@@ -38,7 +38,7 @@ func TestRenderJSON_Basic(t *testing.T) {
 	err := render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(config.Store), opts,
 	)
 	require.NoError(t, err)
 
@@ -65,7 +65,7 @@ func TestRenderJSON_WithMetadata(t *testing.T) {
 	err := render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(config.Store), opts,
 	)
 	require.NoError(t, err)
 
@@ -91,7 +91,7 @@ func TestRenderJSON_WriteToFile(t *testing.T) {
 	err := render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(config.Store), opts,
 	)
 	require.NoError(t, err)
 
@@ -153,7 +153,7 @@ func TestRenderWriteWithoutOutputPath(t *testing.T) {
 			err := render.Run(
 				config.WithCaches(t.Context()),
 				logger.CreateLogger(),
-				venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(rewrite.Store), opts,
+				venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(config.Store), opts,
 			)
 			require.NoError(t, err)
 
@@ -230,7 +230,7 @@ func renderToFilePerm(t *testing.T, format, outputPath string) os.FileMode {
 	err := render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(config.Store), opts,
 	)
 	require.NoError(t, err)
 
@@ -249,7 +249,7 @@ func TestRenderJSON_InvalidFormat(t *testing.T) {
 	err := render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(config.Store), opts,
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid format")
@@ -266,7 +266,7 @@ func TestRenderJSON_HCLFormat(t *testing.T) {
 	err := render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv().WithWriter(&renderedBuffer), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(&renderedBuffer), new(config.Store), opts,
 	)
 	require.NoError(t, err)
 
@@ -287,7 +287,7 @@ func TestRenderJSON_NumberOutOfRange(t *testing.T) {
 	err := render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(config.Store), opts,
 	)
 
 	var diags hcl.Diagnostics
@@ -331,11 +331,44 @@ func TestRenderAllFilter(t *testing.T) {
 	err = render.Run(
 		config.WithCaches(t.Context()),
 		l,
-		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(config.Store), opts,
 	)
 	require.NoError(t, err)
 
 	assert.Equal(t, "inputs = {\n  name = \"a\"\n}\n", outputBuffer.String())
+}
+
+// TestRenderAllReadsJSONUnits pins that render --all reads a unit from the config file it was
+// discovered with.
+func TestRenderAllReadsJSONUnits(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+	fsys := venvtest.NewFS(t, root, map[string]string{
+		"json-unit/terragrunt.hcl.json": `{"inputs": {"name": "json"}}`,
+	})
+
+	tgOptions, err := options.NewTerragruntOptionsForTest(filepath.Join(root, "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	tgOptions.WorkingDir = root
+	tgOptions.RunAll = true
+
+	opts := render.NewOptions(tgOptions)
+	opts.Format = render.FormatHCL
+
+	var outputBuffer bytes.Buffer
+
+	err = render.Run(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		venv.MemVenv().WithFS(fsys).WithWriter(&outputBuffer),
+		new(config.Store),
+		opts,
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, "inputs = {\n  name = \"json\"\n}\n", outputBuffer.String())
 }
 
 func TestRenderAllDiscoveryBoundaryMustExist(t *testing.T) {
@@ -353,7 +386,7 @@ func TestRenderAllDiscoveryBoundaryMustExist(t *testing.T) {
 	err = render.Run(
 		config.WithCaches(t.Context()),
 		logger.CreateLogger(),
-		venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), render.NewOptions(tgOptions),
+		venvtest.NewOSWithEmptyEnv(), new(config.Store), render.NewOptions(tgOptions),
 	)
 
 	var boundaryErr discovery.DiscoveryBoundaryDirError
@@ -406,7 +439,7 @@ inputs = { name = "` + name + `" }
 	require.NoError(t, render.Run(
 		config.WithCaches(t.Context()),
 		l,
-		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(rewrite.Store), opts,
+		venvtest.NewOSWithEmptyEnv().WithWriter(&outputBuffer), new(config.Store), opts,
 	))
 
 	var rendered struct {
@@ -527,3 +560,267 @@ const testExtremeExponentConfigFixture = `dependency "dep" {
   }
 }
 `
+
+const testSensitiveMockValueFixture = `outputs {
+  output "token" {
+    mock_value = sensitive("mock-token")
+  }
+}
+`
+
+// TestRenderSensitiveMockValue expects a sensitive() mock value to render as the value it holds in both formats.
+func TestRenderSensitiveMockValue(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		format   string
+		expected string
+	}{
+		{name: "hcl", format: render.FormatHCL, expected: `mock_value = "mock-token"`},
+		{name: "json", format: render.FormatJSON, expected: `"mock_value":"mock-token"`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts, _ := setupTest(t, testSensitiveMockValueFixture)
+
+			opts.Format = tc.format
+			opts.Write = false
+
+			var rendered bytes.Buffer
+
+			err := render.Run(
+				config.WithCaches(t.Context()),
+				logger.CreateLogger(),
+				venvtest.NewOSWithEmptyEnv().WithWriter(&rendered),
+				new(config.Store),
+				opts,
+			)
+			require.NoError(t, err)
+			assert.Contains(t, rendered.String(), tc.expected)
+		})
+	}
+}
+
+const testLargeIntegerConfigFixture = `locals {
+  local_number = 111111111111111111
+}
+inputs = {
+  some_number = 111111111111111111
+  other       = 9007199254740993
+  nested = {
+    map_number  = 9007199254740993
+    list_number = [111111111111111111, 9007199254740993]
+  }
+}
+`
+
+func TestRenderJSONKeepsIntegersAboveFloat64Precision(t *testing.T) {
+	t.Parallel()
+
+	const expected = `"inputs":{"nested":{"list_number":[111111111111111111,9007199254740993],` +
+		`"map_number":9007199254740993},"other":9007199254740993,"some_number":111111111111111111}`
+
+	testCases := []struct {
+		render func(t *testing.T, opts *render.Options) string
+		name   string
+	}{
+		{
+			name: "stdout",
+			render: func(t *testing.T, opts *render.Options) string {
+				t.Helper()
+
+				var rendered bytes.Buffer
+
+				err := render.Run(
+					config.WithCaches(t.Context()),
+					logger.CreateLogger(),
+					venvtest.NewOSWithEmptyEnv().WithWriter(&rendered), new(config.Store), opts,
+				)
+				require.NoError(t, err)
+
+				return rendered.String()
+			},
+		},
+		{
+			name: "write",
+			render: func(t *testing.T, opts *render.Options) string {
+				t.Helper()
+
+				opts.Write = true
+				opts.OutputPath = filepath.Join(helpers.TmpDirWOSymlinks(t), "output.json")
+
+				err := render.Run(
+					config.WithCaches(t.Context()),
+					logger.CreateLogger(),
+					venvtest.NewOSWithEmptyEnv().WithWriter(io.Discard), new(config.Store), opts,
+				)
+				require.NoError(t, err)
+
+				content, err := os.ReadFile(opts.OutputPath)
+				require.NoError(t, err)
+
+				return string(content)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts, _ := setupTest(t, testLargeIntegerConfigFixture)
+			opts.Format = render.FormatJSON
+
+			rendered := tc.render(t, opts)
+
+			assert.Contains(t, rendered, expected)
+			assert.Contains(t, rendered, `"locals":{"local_number":111111111111111111}`)
+		})
+	}
+}
+
+func TestRenderJSONNumbersMatchHCL(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		literal  string
+		expected string
+	}{
+		{name: "integer above 2^53", literal: "9007199254740993", expected: "9007199254740993"},
+		{name: "integer above 2^64", literal: "123456789012345678901234567890", expected: "123456789012345678901234567890"},
+		{name: "negative large integer", literal: "-111111111111111111", expected: "-111111111111111111"},
+		{name: "short fraction", literal: "1.5", expected: "1.5"},
+		{name: "tenth", literal: "0.1", expected: "0.1"},
+		{name: "large exponent", literal: "1e21", expected: "1000000000000000000000"},
+		{name: "small exponent", literal: "1e-7", expected: "0.0000001"},
+		{name: "long fraction", literal: "1.23456789012345678901", expected: "1.23456789012345678901"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := "inputs = {\n  value = " + tc.literal + "\n}\n"
+
+			assert.Contains(t, renderToString(t, fixture, render.FormatHCL), "value = "+tc.expected+"\n")
+			assert.Contains(t, renderToString(t, fixture, render.FormatJSON), `"inputs":{"value":`+tc.expected+"}")
+		})
+	}
+}
+
+func renderToString(t *testing.T, fixture, format string) string {
+	t.Helper()
+
+	opts, _ := setupTest(t, fixture)
+	opts.Format = format
+
+	var rendered bytes.Buffer
+
+	err := render.Run(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		venvtest.NewOSWithEmptyEnv().WithWriter(&rendered), new(config.Store), opts,
+	)
+	require.NoError(t, err)
+
+	return rendered.String()
+}
+
+const testKeywordKeysConfigFixture = `locals {
+  m = { "for" = "x", zone = "y" }
+}
+
+terraform {
+  extra_arguments "env" {
+    commands = ["plan"]
+    env_vars = { "for" = "x" }
+  }
+}
+
+remote_state {
+  backend = "local"
+  config  = { "for" = "x" }
+}
+
+dependency "dep" {
+  config_path  = "./dep"
+  skip_outputs = true
+  mock_outputs = { "for" = "x" }
+}
+
+feature "flag" {
+  default = { "for" = "x" }
+}
+
+engine {
+  source = "./engine"
+  meta   = { "for" = "x" }
+}
+
+errors {
+  ignore "known" {
+    ignorable_errors = [".*"]
+    signals          = { "for" = "x" }
+  }
+}
+
+outputs {
+  output "o" {
+    mock_value = { "for" = "x" }
+  }
+}
+
+variables {
+  kind   = "tfvar"
+  inputs = { v = { "for" = "x" } }
+}
+
+inputs = {
+  m    = local.m
+  list = [{ "for" = "x" }, [{ "for" = { "for" = "y" } }]]
+  keys = { "a b" = "space", "a-b" = "dash", "if" = "keyword" }
+}
+`
+
+func TestRenderHCLWithKeywordKeysRendersBack(t *testing.T) {
+	t.Parallel()
+
+	rendered := renderConfig(t, testKeywordKeysConfigFixture, render.FormatHCL)
+
+	assert.JSONEq(
+		t,
+		renderConfig(t, testKeywordKeysConfigFixture, render.FormatJSON),
+		renderConfig(t, rendered, render.FormatJSON),
+	)
+}
+
+// renderConfig returns cfg rendered in format, with a ./dep unit beside it.
+func renderConfig(t *testing.T, cfg, format string) string {
+	t.Helper()
+
+	opts, configPath := setupTest(t, cfg)
+
+	depDir := filepath.Join(filepath.Dir(configPath), "dep")
+	require.NoError(t, os.MkdirAll(depDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(depDir, "terragrunt.hcl"), []byte("inputs = {}\n"), 0644))
+
+	opts.Format = format
+	opts.Write = false
+
+	var rendered bytes.Buffer
+
+	require.NoError(t, render.Run(
+		config.WithCaches(t.Context()),
+		logger.CreateLogger(),
+		venvtest.NewOSWithEmptyEnv().WithWriter(&rendered),
+		new(config.Store),
+		opts,
+	))
+
+	return rendered.String()
+}

@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/info/print"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -523,7 +522,7 @@ func TestTFTerragruntHookPreservesAbsolutePaths(t *testing.T) {
 	assert.NotContains(t, stderr, "../")
 }
 
-func TestTFTerragruntHookContextEnvExperimentEnabled(t *testing.T) {
+func TestTFTerragruntHookContextEnv(t *testing.T) {
 	t.Parallel()
 
 	helpers.CleanupTerraformFolder(t, testFixtureHooksContextEnv)
@@ -537,7 +536,7 @@ func TestTFTerragruntHookContextEnvExperimentEnabled(t *testing.T) {
 
 	err := helpers.RunTerragruntCommand(
 		t,
-		"terragrunt apply -auto-approve --non-interactive --experiment hook-context-env --working-dir "+rootPath,
+		"terragrunt apply -auto-approve --non-interactive --working-dir "+rootPath,
 		&stdout,
 		&stderr,
 	)
@@ -566,46 +565,6 @@ func TestTFTerragruntHookContextEnvExperimentEnabled(t *testing.T) {
 	assert.Contains(t, string(errorOut), "TG_CTX_HOOK_NAME=error_hook_1")
 	assert.Contains(t, string(errorOut), "TG_CTX_TERRAGRUNT_DIR="+rootPath)
 	assert.Contains(t, string(errorOut), "TG_CTX_SOURCE="+wantSource)
-}
-
-func TestTFTerragruntHookContextEnvExperimentDisabled(t *testing.T) {
-	t.Parallel()
-
-	helpers.SkipInExperimentMode(t, experiment.HookContextEnv)
-
-	helpers.CleanupTerraformFolder(t, testFixtureHooksContextEnv)
-	tmpEnvPath := helpers.CopyEnvironment(t, testFixtureHooksContextEnv)
-	rootPath := filepath.Join(tmpEnvPath, testFixtureHooksContextEnv)
-
-	var (
-		stdout bytes.Buffer
-		stderr bytes.Buffer
-	)
-
-	err := helpers.RunTerragruntCommand(
-		t,
-		"terragrunt apply -auto-approve --non-interactive --working-dir "+rootPath,
-		&stdout,
-		&stderr,
-	)
-	require.Error(t, err)
-
-	beforeOut, readErr := os.ReadFile(filepath.Join(rootPath, "before.out"))
-	require.NoError(t, readErr)
-	afterOut, readErr := os.ReadFile(filepath.Join(rootPath, "after.out"))
-	require.NoError(t, readErr)
-	errorOut, readErr := os.ReadFile(filepath.Join(rootPath, "error.out"))
-	require.NoError(t, readErr)
-
-	// The existing context env vars are still set unconditionally.
-	assert.Contains(t, string(beforeOut), "TG_CTX_HOOK_NAME=shared_name_hook")
-
-	// The new env vars must NOT be set when the experiment is disabled.
-	for _, out := range [][]byte{beforeOut, afterOut, errorOut} {
-		assert.Contains(t, string(out), "TG_CTX_HOOK_TYPE=<unset>")
-		assert.Contains(t, string(out), "TG_CTX_SOURCE=<unset>")
-		assert.Contains(t, string(out), "TG_CTX_TERRAGRUNT_DIR=<unset>")
-	}
 }
 
 func TestTFTerragruntHookExitCodeError(t *testing.T) {

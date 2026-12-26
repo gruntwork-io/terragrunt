@@ -2,6 +2,7 @@ package s3
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -84,6 +85,13 @@ func (cfg *ExtendedRemoteStateConfigS3) FetchEncryptionAlgorithm() string {
 // GetAwsSessionConfig builds a session config for AWS related requests
 // from the RemoteStateConfigS3 configuration.
 func (cfg *ExtendedRemoteStateConfigS3) GetAwsSessionConfig() *awshelper.AwsSessionConfig {
+	var duration time.Duration
+
+	// An unparsable duration keeps the default session length.
+	if parsed, err := time.ParseDuration(cfg.RemoteStateConfigS3.AssumeRole.Duration); err == nil {
+		duration = parsed
+	}
+
 	s3Endpoint := cfg.RemoteStateConfigS3.Endpoint
 	if cfg.RemoteStateConfigS3.Endpoints.S3 != "" {
 		s3Endpoint = cfg.RemoteStateConfigS3.Endpoints.S3
@@ -103,6 +111,11 @@ func (cfg *ExtendedRemoteStateConfigS3) GetAwsSessionConfig() *awshelper.AwsSess
 		Tags:                    cfg.RemoteStateConfigS3.GetSessionTags(),
 		ExternalID:              cfg.RemoteStateConfigS3.GetExternalID(),
 		SessionName:             cfg.RemoteStateConfigS3.GetSessionName(),
+		Duration:                duration,
+		Policy:                  cfg.RemoteStateConfigS3.AssumeRole.Policy,
+		PolicyARNs:              cfg.RemoteStateConfigS3.AssumeRole.PolicyArns,
+		SourceIdentity:          cfg.RemoteStateConfigS3.AssumeRole.SourceIdentity,
+		TransitiveTagKeys:       cfg.RemoteStateConfigS3.AssumeRole.TransitiveTagKeys,
 		CredsFilename:           cfg.RemoteStateConfigS3.CredsFilename,
 		S3ForcePathStyle:        cfg.RemoteStateConfigS3.S3ForcePathStyle || cfg.RemoteStateConfigS3.UsePathStyle,
 		DisableComputeChecksums: cfg.DisableAWSClientChecksums,

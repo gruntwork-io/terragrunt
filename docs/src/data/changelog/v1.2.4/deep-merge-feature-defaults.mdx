@@ -1,0 +1,31 @@
+---
+version: "v1.2.4"
+category: "bug-fixes"
+---
+
+#### Deep merging a `feature` block with a scalar default
+
+When a unit and a file it included with `merge_strategy = "deep"` declared the same [`feature`](/reference/hcl/blocks/feature) flag, and the default was a bool, number, string, or list, commands such as `run`, `render`, and `hcl validate` failed:
+
+```hcl
+# root.hcl
+feature "enable_monitoring" {
+  default = false
+}
+
+# app/terragrunt.hcl
+include "root" {
+  path           = find_in_parent_folders("root.hcl")
+  merge_strategy = "deep"
+}
+
+feature "enable_monitoring" {
+  default = true
+}
+```
+
+```text
+json: cannot unmarshal bool into Go struct field CtyJSONOutput.value of type map[string]interface {}
+```
+
+The two defaults now merge the way one attribute of `inputs` does under the [`deep` strategy](/reference/hcl/blocks/include#merge-strategies). A bool, number, or string default in the unit replaces the included one, two lists append, and two maps merge key by key. The example above runs with `enable_monitoring = true`.

@@ -7,19 +7,9 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/gruntwork-io/terragrunt/internal/vendored/opentofu/upstream/lang/marks"
 )
-
-const (
-	// Sensitive indicates that this value is marked as sensitive in the context of Terraform.
-	Sensitive = valueMark("Sensitive")
-)
-
-// valueMarks allow creating strictly typed values for use as cty.Value marks.
-type valueMark string
-
-func (m valueMark) GoString() string {
-	return "marks." + string(m)
-}
 
 // ExpressionValue represents an HCL traversal string and a statement about its value while the expression was evaluated.
 type ExpressionValue struct {
@@ -61,7 +51,7 @@ Traversals:
 			}
 
 			switch {
-			case val.HasMark(Sensitive):
+			case marks.Has(val, marks.Sensitive):
 				if !includeSensitive {
 					continue Traversals
 				}
@@ -125,7 +115,7 @@ func traversalStr(traversal hcl.Traversal) string {
 }
 
 func valueStr(val cty.Value) string {
-	if val.HasMark(Sensitive) {
+	if marks.Has(val, marks.Sensitive) {
 		return "(sensitive value)"
 	}
 

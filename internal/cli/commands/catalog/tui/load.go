@@ -84,7 +84,6 @@ func LoadURL(
 		CASProbeTTL:      opts.CASProbeTTL,
 		CASOffline:       opts.CASOffline,
 		CASRefresh:       opts.CASRefresh,
-		CASProbeCache:    opts.Experiments.Evaluate(experiment.OfflineCAS),
 		RootWorkingDir:   opts.RootWorkingDir,
 	})
 	if err != nil {

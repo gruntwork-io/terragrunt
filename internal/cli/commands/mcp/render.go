@@ -65,8 +65,9 @@ func registerRenderConfig(srv *mcp.Server, l log.Logger, d *serverDeps, rootVenv
 		Description: "Fully evaluate one unit's terragrunt.hcl, resolving locals, includes, functions, and " +
 			"dependency outputs, and return it as structured data. Use it to answer 'what will this unit " +
 			"actually get as inputs/source/backend'. Prefer format=summary; use format=full only when you " +
-			"need every resolved value. Without --allow=exec, dependency outputs degrade to mock_outputs " +
-			"and run_cmd() returns empty strings; the degraded list says exactly what was substituted.",
+			"need every resolved value. Without --allow=exec, run_cmd() returns empty strings. Unless " +
+			"--allow=exec and --allow=fs-rw are both set, dependency outputs degrade to mock_outputs. The " +
+			"degraded list says exactly what was substituted.",
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:   true,
 			IdempotentHint: true,
@@ -100,7 +101,7 @@ func runRenderConfig(
 		return renderConfigOutput{}, err
 	}
 
-	if d.granted.Has(venv.CapabilityExec) {
+	if d.runsIaC() {
 		// Dependency-output fetches on this path drive real runs (init,
 		// source download) into the shared per-unit cache dirs.
 		release, err := d.acquireRunSlot(ctx)
@@ -118,7 +119,7 @@ func runRenderConfig(
 	// Parse through PrepareConfig and nothing else. It builds the parsing
 	// context around the venv it is handed, which puts run_cmd() and the
 	// other HCL functions on the per-call exec handler instead of the OS.
-	prepared, err := prepare.PrepareConfig(ctx, l, cv, opts)
+	prepared, err := prepare.PrepareConfig(ctx, l, cv, new(config.Store), opts)
 	if err != nil {
 		return renderConfigOutput{}, renderExplainDenials(err, d.rec)
 	}

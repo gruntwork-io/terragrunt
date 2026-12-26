@@ -40,7 +40,7 @@ func TestProviderAWSRoleReusesAssumedSessionAcrossFetches(t *testing.T) {
 			return vexec.Result{Stdout: []byte(`{"awsRole": {"roleARN": "` + awsRoleARN + `"}}`)}
 		})
 
-	ctx := amazonsts.WithIsolatedCredentialsCache(t.Context())
+	ctx := externalcmd.ContextWithResponseCache(amazonsts.WithIsolatedCredentialsCache(t.Context()))
 	l := logger.CreateLogger()
 	p := externalcmd.NewProvider(l, "auth-cmd", newRunOpts())
 
@@ -89,7 +89,7 @@ func TestProviderAWSRoleHonoursExplicitSessionName(t *testing.T) {
 				`"roleARN": "` + awsRoleARN + `", "roleSessionName": "pinned-session"}}`)}
 		})
 
-	ctx := amazonsts.WithIsolatedCredentialsCache(t.Context())
+	ctx := externalcmd.ContextWithResponseCache(amazonsts.WithIsolatedCredentialsCache(t.Context()))
 	l := logger.CreateLogger()
 	p := externalcmd.NewProvider(l, "auth-cmd", newRunOpts())
 

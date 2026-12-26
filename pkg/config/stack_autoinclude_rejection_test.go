@@ -9,6 +9,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/worker"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
+	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/stretchr/testify/assert"
@@ -69,7 +70,9 @@ unit "app" {
 	l := logger.CreateLogger()
 	ctx, pctx := newTestParsingContext(t, unitConfig)
 
-	_, err = config.ParseConfigFile(ctx, l, v, pctx, unitConfig, nil)
+	s := new(config.Store)
+
+	_, err = s.ResolveRunConfig(ctx, l, v, pctx, unitConfig)
 
 	var diags hcl.Diagnostics
 
@@ -185,12 +188,21 @@ func generateLiveStack(t *testing.T, stackFile string, files map[string]string) 
 	pctx.TerragruntStackConfigPath = stackPath
 	pctx.NoCAS = true
 
-	pool := worker.NewWorkerPool(1)
+	pool := worker.NewWorkerPool(options.DefaultParallelism)
 	pool.Start()
 
 	defer pool.Stop()
 
-	if err := config.GenerateStackFile(ctx, l, v, pctx, pool, stackPath); err != nil {
+	if err := config.GenerateStackFile(
+		ctx,
+		l,
+		v,
+		new(config.Store),
+		pctx,
+		pool,
+		stackPath,
+		func(config.TryDefault) {},
+	); err != nil {
 		return v, err
 	}
 

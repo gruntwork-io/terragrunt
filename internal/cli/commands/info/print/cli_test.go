@@ -14,7 +14,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/info/print"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -34,6 +33,19 @@ terraform {
 }
 `
 
+const includeRootHCL = `
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+`
+
+// undefinedInputsHCL fails the full config parse on a reference nothing defines.
+const undefinedInputsHCL = `
+inputs = {
+  name = undefined.reference
+}
+`
+
 var (
 	memRoot = venvtest.Root("/print")
 
@@ -45,12 +57,59 @@ func TestNewCommandExposesThePrintFlags(t *testing.T) {
 	t.Parallel()
 
 	v := venv.MemVenv()
-	cmd := print.NewCommand(logger.CreateLogger(), options.NewTerragruntOptions(v.Exec), v, new(rewrite.Store))
+	cmd := print.NewCommand(logger.CreateLogger(), options.NewTerragruntOptions(), v, new(config.Store))
 
 	assert.Equal(t, print.CommandName, cmd.Name)
 
-	for _, name := range []string{shared.AllFlagName, shared.ConfigFlagName, shared.DownloadDirFlagName} {
+	for _, name := range []string{
+		shared.AllFlagName,
+		shared.FailFastFlagName,
+		shared.ParallelismFlagName,
+		shared.FilterFlagName,
+		shared.FilterAffectedFlagName,
+		shared.DiscoveryBoundaryFlagName,
+		shared.ConfigFlagName,
+		shared.DownloadDirFlagName,
+		shared.TFPathFlagName,
+		shared.SourceFlagName,
+		shared.SourceMapFlagName,
+		shared.SourceUpdateFlagName,
+		shared.NoRunHooksFlagName,
+		shared.InputsDebugFlagName,
+		shared.NoAutoRetryFlagName,
+		shared.FeatureFlagName,
+		shared.IAMAssumeRoleFlagName,
+		shared.AuthProviderCmdFlagName,
+		shared.NoDependencyOutputsFlagName,
+		shared.ProviderCacheFlagName,
+		shared.NoCASFlagName,
+	} {
 		assert.NotNil(t, cmd.Flags.Get(name), name)
+	}
+}
+
+// TestNewCommandRejectsFlagsPrintDoesNotRead pins that a `run` flag with no effect on `info print` is an error.
+func TestNewCommandRejectsFlagsPrintDoesNotRead(t *testing.T) {
+	t.Parallel()
+
+	for _, arg := range []string{
+		"--" + shared.OutDirFlagName + "=plans",
+		"--" + shared.ReportFileFlagName + "=report.json",
+		"--" + shared.SummaryDisableFlagName,
+		"--" + shared.QueueIgnoreErrorsFlagName,
+		"--" + shared.NoAutoApproveFlagName,
+		"--" + shared.NoStackGenerateFlagName,
+		"--" + shared.DestroyDependenciesCheckFlagName,
+		"--graph-root=.",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			t.Parallel()
+
+			v := venv.MemVenv()
+			cmd := print.NewCommand(logger.CreateLogger(), options.NewTerragruntOptions(), v, new(config.Store))
+
+			require.ErrorAs(t, runCommand(t, cmd, arg), new(clihelper.UndefinedFlagError))
+		})
 	}
 }
 
@@ -81,7 +140,7 @@ func TestNewCommandPrintsTheUnitContext(t *testing.T) {
 			opts := newOpts(t, v, configPath)
 			opts.TFPath = "tofu"
 
-			require.NoError(t, runCommand(t, print.NewCommand(logger.CreateLogger(), opts, v, new(rewrite.Store))))
+			require.NoError(t, runCommand(t, print.NewCommand(logger.CreateLogger(), opts, v, new(config.Store))))
 
 			var got print.InfoOutput
 
@@ -106,7 +165,7 @@ func TestNewCommandAllPrintsOneLinePerUnit(t *testing.T) {
 
 	require.NoError(
 		t,
-		runCommand(t, print.NewCommand(logger.CreateLogger(), newOpts(t, v, ""), v, new(rewrite.Store)), "--all"),
+		runCommand(t, print.NewCommand(logger.CreateLogger(), newOpts(t, v, ""), v, new(config.Store)), "--all"),
 	)
 
 	var workingDirs []string
@@ -130,7 +189,127 @@ func TestNewCommandAllPrintsOneLinePerUnit(t *testing.T) {
 	assert.Equal(t, filepath.Join(memRoot, "b"), workingDirs[1], "b failed to parse and keeps its own directory")
 }
 
-// TestNewCommandPrintsOnlyFilteredUnits pins that --filter selects the units printed, with or without --all.
+// TestNewCommandPrintsTheBinaryAUnitRuns pins which tofu binary is reported when the config names one.
+func TestNewCommandPrintsTheBinaryAUnitRuns(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		files map[string]string
+		name  string
+		want  string
+		args  []string
+	}{
+		{
+			name:  "unit sets terraform_binary",
+			files: map[string]string{"unit/terragrunt.hcl": `terraform_binary = "/fake/bin/tofu-unit"`},
+			want:  "/fake/bin/tofu-unit",
+		},
+		{
+			name: "included file sets terraform_binary",
+			files: map[string]string{
+				"root.hcl":            `terraform_binary = "/fake/bin/tofu-root"`,
+				"unit/terragrunt.hcl": includeRootHCL,
+			},
+			want: "/fake/bin/tofu-root",
+		},
+		{
+			name: "unit overrides the included file",
+			files: map[string]string{
+				"root.hcl":            `terraform_binary = "/fake/bin/tofu-root"`,
+				"unit/terragrunt.hcl": includeRootHCL + `terraform_binary = "/fake/bin/tofu-unit"`,
+			},
+			want: "/fake/bin/tofu-unit",
+		},
+		{
+			name: "source that fails to download",
+			files: map[string]string{
+				"unit/terragrunt.hcl": missingSourceHCL + `terraform_binary = "/fake/bin/tofu-unit"`,
+			},
+			want: "/fake/bin/tofu-unit",
+		},
+		{
+			name: "inputs that fail to evaluate",
+			files: map[string]string{
+				"unit/terragrunt.hcl": undefinedInputsHCL + `terraform_binary = "/fake/bin/tofu-unit"`,
+			},
+			want: "/fake/bin/tofu-unit",
+		},
+		{
+			name: "included file sets terraform_binary and inputs fail to evaluate",
+			files: map[string]string{
+				"root.hcl":            `terraform_binary = "/fake/bin/tofu-root"`,
+				"unit/terragrunt.hcl": includeRootHCL + undefinedInputsHCL,
+			},
+			want: "/fake/bin/tofu-root",
+		},
+		{
+			name:  "invalid config",
+			files: map[string]string{"unit/terragrunt.hcl": invalidHCL},
+			want:  "tofu",
+		},
+		{
+			name:  "--tf-path wins over the unit",
+			files: map[string]string{"unit/terragrunt.hcl": `terraform_binary = "/fake/bin/tofu-unit"`},
+			args:  []string{"--tf-path", "/fake/bin/tofu-flag"},
+			want:  "/fake/bin/tofu-flag",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := new(bytes.Buffer)
+			v := venv.MemVenv().WithWriter(out).WithFS(venvtest.NewFS(t, memRoot, tc.files))
+			opts := newOpts(t, v, filepath.Join(memRoot, "unit", "terragrunt.hcl"))
+			opts.TFPath = "tofu"
+
+			require.NoError(
+				t,
+				runCommand(t, print.NewCommand(logger.CreateLogger(), opts, v, new(config.Store)), tc.args...),
+			)
+
+			var got print.InfoOutput
+
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+			assert.Equal(t, tc.want, got.TerraformBinary)
+		})
+	}
+}
+
+// TestNewCommandAllPrintsTheBinaryEachUnitRuns pins that --all reports each unit's own terraform_binary.
+func TestNewCommandAllPrintsTheBinaryEachUnitRuns(t *testing.T) {
+	t.Parallel()
+
+	out := new(bytes.Buffer)
+	v := venv.MemVenv().WithWriter(out).WithFS(venvtest.NewFS(t, memRoot, map[string]string{
+		"a/terragrunt.hcl": `terraform_binary = "/fake/bin/tofu-a"`,
+		"b/terragrunt.hcl": `terraform_binary = "/fake/bin/tofu-b"`,
+		"c/terragrunt.hcl": "",
+		"d/terragrunt.hcl": undefinedInputsHCL + `terraform_binary = "/fake/bin/tofu-d"`,
+	}))
+
+	opts := newOpts(t, v, "")
+	opts.TFPath = "tofu"
+
+	require.NoError(t, runCommand(t, print.NewCommand(logger.CreateLogger(), opts, v, new(config.Store)), "--all"))
+
+	var binaries []string
+
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		var got print.InfoOutput
+
+		require.NoError(t, json.Unmarshal(scanner.Bytes(), &got))
+
+		binaries = append(binaries, got.TerraformBinary)
+	}
+
+	require.NoError(t, scanner.Err())
+	assert.Equal(t, []string{"/fake/bin/tofu-a", "/fake/bin/tofu-b", "tofu", "/fake/bin/tofu-d"}, binaries)
+}
+
+// TestNewCommandPrintsOnlyFilteredUnits pins that --filter and --queue-exclude-dir select the units printed.
 func TestNewCommandPrintsOnlyFilteredUnits(t *testing.T) {
 	t.Parallel()
 
@@ -140,6 +319,7 @@ func TestNewCommandPrintsOnlyFilteredUnits(t *testing.T) {
 	}{
 		{name: "with --all", args: []string{"--all", "--filter", "a"}},
 		{name: "without --all", args: []string{"--filter", "a"}},
+		{name: "excluding the other unit", args: []string{"--all", "--" + shared.QueueExcludeDirFlagName, "b"}},
 	}
 
 	for _, tc := range testCases {
@@ -156,7 +336,7 @@ func TestNewCommandPrintsOnlyFilteredUnits(t *testing.T) {
 				t,
 				runCommand(
 					t,
-					print.NewCommand(logger.CreateLogger(), newOpts(t, v, ""), v, new(rewrite.Store)),
+					print.NewCommand(logger.CreateLogger(), newOpts(t, v, ""), v, new(config.Store)),
 					tc.args...,
 				),
 			)
@@ -198,7 +378,7 @@ func TestRunReportsAWriteFailure(t *testing.T) {
 			opts.RunAll = tc.runAll
 			opts.FailFast = tc.failFast
 
-			err := print.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(rewrite.Store), opts)
+			err := print.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 			require.ErrorIs(t, err, errWrite)
 
 			var joined interface{ Unwrap() []error }
@@ -230,7 +410,7 @@ func TestRunIgnoresAWriteFailureAfterAPreparationFailure(t *testing.T) {
 
 			opts := newOpts(t, v, filepath.Join(memRoot, "unit", "terragrunt.hcl"))
 
-			require.NoError(t, print.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(rewrite.Store), opts))
+			require.NoError(t, print.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts))
 		})
 	}
 }
@@ -244,7 +424,7 @@ func TestRunAllFailsOnAMissingWorkingDir(t *testing.T) {
 	opts.WorkingDir = filepath.Join(memRoot, "missing")
 	opts.RunAll = true
 
-	err := print.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(rewrite.Store), opts)
+	err := print.Run(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
@@ -264,7 +444,7 @@ func (failingWriter) Write([]byte) (int, error) {
 func newOpts(t *testing.T, v *venv.Venv, configPath string) *options.TerragruntOptions {
 	t.Helper()
 
-	opts, err := options.NewTerragruntOptionsWithConfigPath(v.Exec, configPath)
+	opts, err := options.NewTerragruntOptionsWithConfigPath(configPath)
 	require.NoError(t, err)
 
 	if configPath == "" {

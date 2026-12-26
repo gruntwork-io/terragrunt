@@ -12,7 +12,9 @@ An SMB source is identified by a share path. SMB exposes no low-cost way to reso
 
 ## The cheap probe
 
-None. There is no probe step, so SMB never short-circuits the download.
+None. There is no probe step, so nothing is recorded for an SMB source and [`--cas-offline`](/reference/cli/commands/run#cas-offline) fails on it.
+
+A literal `checksum=` pin on an archive replaces the probe, as it does for [HTTP](/features/caching/cas/http). The first run downloads and verifies the archive, and later runs, `--cas-offline` included, link it from the store without a download.
 
 ## Cache key & deduplication
 
@@ -24,7 +26,7 @@ Every fetch downloads the source. New content is hashed and stored, and the tree
 
 ## Cache hit
 
-Because there is no probe, Terragrunt never skips the download. When the downloaded content matches what is already stored, ingest collapses onto the existing blobs and tree instead of writing duplicates. The benefit for SMB is storage deduplication, not skipped transfers.
+Without a `checksum=` pin, Terragrunt never skips the download. When the downloaded content matches what is already stored, ingest collapses onto the existing blobs and tree instead of writing duplicates. For an unpinned SMB source the benefit is storage deduplication, not skipped transfers.
 
 ## Fallback behavior
 

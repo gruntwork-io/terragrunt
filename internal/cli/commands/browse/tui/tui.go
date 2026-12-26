@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"io"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -13,14 +14,15 @@ import (
 
 // Run launches the Miller-columns browser over the given tree, blocking until
 // the user quits. fsys backs the on-demand reads of surrounding entries and file
-// previews. resultCh delivers the background discovery result, which annotates
-// the tree once it arrives, and warnCh the warnings logged while it runs, shown
-// as toasts; both are required (see [NewModel]). A cancelled context is treated
-// as a clean exit.
+// previews, and stdin carries the keystrokes. resultCh delivers the background
+// discovery result, which annotates the tree once it arrives, and warnCh the
+// warnings logged while it runs, shown as toasts; both are required (see
+// [NewModel]). A cancelled context is treated as a clean exit.
 func Run(
 	ctx context.Context,
 	l log.Logger,
 	fsys vfs.FS,
+	stdin io.Reader,
 	userHomeDir func() (string, error),
 	root *Node,
 	color ColorMode,
@@ -30,6 +32,10 @@ func Run(
 	_, err := tea.NewProgram(
 		NewModel(l, fsys, userHomeDir, root, color, resultCh, warnCh),
 		tea.WithContext(ctx),
+		// Without an input, bubbletea opens the console itself when stdin is not
+		// a terminal, and on Windows closing that handle blocks behind a console
+		// read it cannot cancel, so Run never returns.
+		tea.WithInput(stdin),
 	).Run()
 	if err == nil {
 		return nil

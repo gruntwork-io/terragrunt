@@ -33,13 +33,7 @@ func NewBackend() *Backend {
 	}
 }
 
-// NeedsBootstrap returns true if the GCS bucket specified in the given config does not exist or if the bucket
-// exists but versioning is not enabled.
-//
-// Returns true if:
-//
-// 1. Any of the existing backend settings are different than the current config
-// 2. The configured GCS bucket does not exist
+// NeedsBootstrap returns true for a missing GCS bucket, unless creation and the versioning check are both skipped.
 func (backend *Backend) NeedsBootstrap(
 	ctx context.Context,
 	l log.Logger,
@@ -68,11 +62,16 @@ func (backend *Backend) NeedsBootstrap(
 		}
 	}()
 
-	if !client.DoesGCSBucketExist(ctx, bucketName) {
-		return true, nil
+	if extGCSCfg.SkipBucketCreation && extGCSCfg.SkipBucketVersioning {
+		return false, nil
 	}
 
-	return false, nil
+	exists, err := client.DoesGCSBucketExist(ctx, bucketName)
+	if err != nil {
+		return false, err
+	}
+
+	return !exists, nil
 }
 
 // Bootstrap the remote state GCS bucket specified in the given config. This function will validate the config

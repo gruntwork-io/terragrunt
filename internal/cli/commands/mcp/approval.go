@@ -113,10 +113,19 @@ func runMutatingCommand(
 // legacy one through initialize and the newer one through the discover
 // request, so a client with no elicitation support is known before anything is
 // offered to it.
+//
+// Every approval is a form. An elicitation capability naming neither mode
+// means form, the way clients declared it before modes existed, and one naming
+// only URL cannot render a form.
 func approvalReachesAPerson(req *mcp.CallToolRequest) bool {
 	params := req.Session.InitializeParams()
+	if params == nil || params.Capabilities == nil || params.Capabilities.Elicitation == nil {
+		return false
+	}
 
-	return params != nil && params.Capabilities != nil && params.Capabilities.Elicitation != nil
+	caps := params.Capabilities.Elicitation
+
+	return caps.Form != nil || caps.URL == nil
 }
 
 // approvalAnswer returns the person's answer to the approval request, and

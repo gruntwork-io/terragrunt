@@ -92,6 +92,10 @@ const (
 	// DisableDependentModules is the control that prevents the use of the deprecated `--disable-dependent-modules` flag.
 	DisableDependentModules = "disable-dependent-modules"
 
+	// UsePartialParseConfigCache is the control that prevents the use of the deprecated
+	// `--use-partial-parse-config-cache` flag.
+	UsePartialParseConfigCache = "use-partial-parse-config-cache"
+
 	// FastCopy is the control that switches `include_in_copy` and
 	// `exclude_from_copy` pattern matching from zglob to gobwas.
 	FastCopy = "fast-copy"
@@ -190,9 +194,9 @@ func New() strict.Controls {
 		Name:        CASSourceInsideStack,
 		Description: "Prevents a `unit` or `stack` block with `update_source_with_cas` from setting a source inside the directory of its stack file. Stack generation copies that directory whole, so the generated stack also contains a copy of the source, and `run --all` runs that copy as well.",
 		Error: errors.New(
-			"Setting the source of a `unit` or `stack` block with `update_source_with_cas` to a directory inside the stack directory is no longer supported. Move the source out of the stack directory, and select the stack with a `//` subdirectory in its source.",
+			"Setting the source of a `unit` or `stack` block with `update_source_with_cas` to a directory inside the stack directory is no longer supported. Move the unit or stack directory it points at out of the stack directory, and use `//` in the stack's source to separate the catalog from the stack directory.",
 		),
-		Warning: "Setting the source of a `unit` or `stack` block with `update_source_with_cas` to a directory inside the stack directory is deprecated and will be removed in a future version of Terragrunt. Stack generation copies the stack directory whole, so `run --all` also runs the copy. Move the source out of the stack directory, and select the stack with a `//` subdirectory in its source.",
+		Warning: "Setting the source of a `unit` or `stack` block with `update_source_with_cas` to a directory inside the stack directory is deprecated and will be removed in a future version of Terragrunt.",
 	}
 
 	controls := strict.Controls{
@@ -395,6 +399,14 @@ func New() strict.Controls {
 				"The `--disable-dependent-modules` flag is no longer supported. Dependent modules discovery has been removed from `terragrunt render`.",
 			),
 			Warning: "The `--disable-dependent-modules` flag is deprecated and will be removed in a future version of Terragrunt. Dependent modules discovery has been removed from `terragrunt render`, so this flag has no effect.",
+		},
+		&Control{
+			Name:        UsePartialParseConfigCache,
+			Description: "Prevents the use of the deprecated `--use-partial-parse-config-cache` flag.",
+			Error: errors.New(
+				"The `--use-partial-parse-config-cache` flag is no longer supported. Terragrunt no longer has a partial parse cache for it to enable.",
+			),
+			Warning: "The `--use-partial-parse-config-cache` flag is deprecated and will be removed in a future version of Terragrunt. Terragrunt no longer has a partial parse cache for it to enable, so this flag has no effect.",
 		},
 		&Control{
 			Name:        FastCopy,

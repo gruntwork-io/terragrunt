@@ -1,14 +1,16 @@
 package discovery_test
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -51,7 +53,7 @@ dependencies {
 `,
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -59,7 +61,7 @@ dependencies {
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir}).
 		WithRelationships()
 
-	components, err := d.Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(rewrite.Store), opts)
+	components, err := d.Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 	require.NoError(t, err)
 
 	app := components.FilterByPath(appDir)
@@ -133,7 +135,7 @@ include "root" {
 %s`, strategy, tt.unitBlock),
 				})
 
-				opts := options.NewTerragruntOptions(vexec.NewOSExec())
+				opts := options.NewTerragruntOptions()
 				opts.WorkingDir = tmpDir
 				opts.RootWorkingDir = tmpDir
 
@@ -141,7 +143,7 @@ include "root" {
 					WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir}).
 					WithRelationships()
 
-				components, err := d.Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(rewrite.Store), opts)
+				components, err := d.Discover(config.WithCaches(t.Context()), logger.CreateLogger(), v, new(config.Store), opts)
 				require.NoError(t, err)
 
 				app := components.FilterByPath(appDir)
@@ -156,4 +158,113 @@ include "root" {
 			})
 		}
 	}
+}
+
+// TestRelationshipPhase_StopsWhenCanceledWithRacing pins that discovery of a
+// unit with many dependencies stops once its context is canceled, wherever in
+// parsing or relationship discovery the cancellation lands. It counts the stats
+// of dependency directories in a full run, then cancels at points spread across
+// that count, and expects no more than the dependency in progress to be stat'd
+// after each.
+func TestRelationshipPhase_StopsWhenCanceledWithRacing(t *testing.T) {
+	t.Parallel()
+
+	const cuts = 8
+
+	full := &cancelOnShardFS{}
+	require.NoError(t, discoverShards(t, t.Context(), full))
+
+	for i := 1; i < cuts; i++ {
+		cancelAt := full.stats * i / cuts
+
+		t.Run(fmt.Sprintf("cancel at stat %d of %d", cancelAt, full.stats), func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			fsys := &cancelOnShardFS{cancel: cancel, cancelAt: cancelAt}
+
+			err := discoverShards(t, ctx, fsys)
+			require.ErrorIs(t, err, context.Canceled)
+
+			assert.LessOrEqual(t, len(fsys.statsAfterCancel), 1)
+		})
+	}
+}
+
+// discoverShards discovers the relationships of a unit that depends on 1000
+// shard-* units, with every filesystem call going through fsys, and returns the
+// error of discovery. Discovery runs on one worker, so one dependency at a time
+// is in progress.
+func discoverShards(t *testing.T, ctx context.Context, fsys *cancelOnShardFS) error {
+	t.Helper()
+
+	tmpDir := helpers.TmpDirWOSymlinks(t)
+
+	v := memRepoRootVenv(t, tmpDir)
+
+	writeUnits(t, v.FS, map[string]string{
+		filepath.Join(tmpDir, "app"): `
+dependency "shard" {
+  expansion {
+    count = 1000
+  }
+
+  config_path  = "../shard-${count.index}"
+  skip_outputs = true
+}
+`,
+	})
+
+	fsys.FS = v.FS
+
+	opts := options.NewTerragruntOptions()
+	opts.WorkingDir = tmpDir
+	opts.RootWorkingDir = tmpDir
+
+	d := discovery.NewDiscovery(tmpDir).
+		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir}).
+		WithNumWorkers(1).
+		WithRelationships()
+
+	_, err := d.Discover(config.WithCaches(ctx), logger.CreateLogger(), v.WithFS(fsys), new(config.Store), opts)
+
+	return err
+}
+
+// cancelOnShardFS counts the stats of shard-* directories. With cancel set, it
+// calls cancel on stat number cancelAt and records each shard directory stat'd
+// after that.
+type cancelOnShardFS struct {
+	vfs.FS
+	cancel           context.CancelFunc
+	statsAfterCancel map[string]struct{}
+	cancelAt         int
+	stats            int
+	mu               sync.Mutex
+}
+
+func (f *cancelOnShardFS) Stat(name string) (os.FileInfo, error) {
+	if dir := filepath.Base(name); strings.HasPrefix(dir, "shard-") {
+		f.mu.Lock()
+
+		f.stats++
+
+		if f.cancel != nil && f.stats > f.cancelAt {
+			if f.statsAfterCancel == nil {
+				f.statsAfterCancel = map[string]struct{}{}
+			}
+
+			f.statsAfterCancel[dir] = struct{}{}
+		}
+
+		if f.cancel != nil && f.stats == f.cancelAt {
+			f.cancel()
+		}
+
+		f.mu.Unlock()
+	}
+
+	return f.FS.Stat(name)
 }

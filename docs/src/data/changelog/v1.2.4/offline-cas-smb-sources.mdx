@@ -1,0 +1,16 @@
+---
+version: "v1.2.4"
+category: "experiments-updated"
+---
+
+#### `offline-cas` — `--cas-offline` fails on SMB sources
+
+A run with [`--cas-offline`](/reference/cli/commands/run#cas-offline) fetched an SMB source from its share, since SMB has no cheap probe and nothing was recorded to resolve it from. It now fails with an error naming the source:
+
+```text
+smb://fileserver/share/modules/vpc has no key an online run could record for --cas-offline; pin the source, for example with a literal checksum=sha256:<hex>, or drop the flag
+```
+
+An SMB archive pinned with a literal `checksum=` resolves offline from the store once an online run has stored it.
+
+To run on a host with no network, populate a store on a connected host and [copy it across](/features/caching/cas#copying-a-store-to-another-host).

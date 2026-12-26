@@ -346,12 +346,17 @@ func WithinWorktreeBoundary(fsys vfs.FS, c component.Component, boundary string)
 }
 
 // positiveBoundaryDirs returns the boundaries of every positive filter, and false when one is unbounded.
-// In a Git worktree walk the flag only bounds filters that traverse dependents.
+// In a Git worktree walk the flag only bounds filters that traverse dependents, and a filter with no Git
+// expression is skipped: the working directory walk already selects everything it matches.
 func positiveBoundaryDirs(opts StackGenerateOptions, worktreeWalk bool) ([]string, bool) {
 	var dirs []string
 
 	for _, flt := range opts.Filters {
 		if filter.IsPureNegation(flt.Expression()) {
+			continue
+		}
+
+		if worktreeWalk && !flt.HasGitExpression() {
 			continue
 		}
 

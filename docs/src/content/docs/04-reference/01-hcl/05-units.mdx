@@ -26,8 +26,8 @@ Terragrunt also reads [JSON-serialized HCL](https://github.com/hashicorp/hcl/blo
 
 Terragrunt uses the first of these as a unit's configuration file:
 
-1. The file the `--config` flag names.
-2. The file the `TG_CONFIG` environment variable names.
+1. The file passed to the `--config` flag.
+2. The file set in the `TG_CONFIG` environment variable.
 3. A `terragrunt.hcl` file in the current working directory.
 4. A `terragrunt.hcl.json` file in the current working directory.
 

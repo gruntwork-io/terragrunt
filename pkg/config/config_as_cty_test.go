@@ -149,6 +149,11 @@ func TestTerragruntConfigAsCtyDrift(t *testing.T) {
 				Kind:   config.VariablesKindTFVar,
 			},
 		},
+		Outputs: &config.OutputsConfig{
+			Outputs: []*config.OutputDeclaration{
+				{Name: "vpc_id", MockValue: &mockOutputs},
+			},
+		},
 	}
 	ctyVal, err := config.TerragruntConfigAsCty(&testConfig)
 	require.NoError(t, err)
@@ -322,6 +327,7 @@ func TestStackUnitCtyReading(t *testing.T) {
 		ctx,
 		l,
 		v,
+		new(config.Store),
 		pctx,
 		"../../test/fixtures/stacks/basic/live/terragrunt.stack.hcl",
 		nil,
@@ -355,6 +361,7 @@ func TestStackLocalsCtyReading(t *testing.T) {
 		ctx,
 		l,
 		v,
+		new(config.Store),
 		pctx,
 		"../../test/fixtures/stacks/locals/live/terragrunt.stack.hcl",
 		nil,
@@ -407,11 +414,11 @@ func terragruntConfigStructFieldToMapKey(t *testing.T, fieldName string) (string
 		return "dependency", true
 	case "GenerateConfigs":
 		return "generate", true
-	case "IsPartial":
-		return "", false
 	case "ProcessedIncludes":
 		return "", false
 	case "FieldsMetadata":
+		return "", false
+	case "InputSources":
 		return "", false
 	case "Engine":
 		return "engine", true
@@ -421,6 +428,8 @@ func terragruntConfigStructFieldToMapKey(t *testing.T, fieldName string) (string
 		return "exclude", true
 	case "Errors":
 		return "errors", true
+	case "Outputs":
+		return "outputs", true
 	default:
 		require.FailNow(t, "Unknown struct property: "+fieldName)
 		// This should not execute

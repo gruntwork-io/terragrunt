@@ -159,7 +159,7 @@ For example, the `app/terragrunt.hcl` files may be identical across all three en
 adjustment to the `instance_type` parameter for each environment. These identical settings don't belong in the root
 `terragrunt.hcl` configuration because they are only relevant to the `app` configurations, and not `mysql` or `vpc`.
 
-To solve this, you can use [multiple include blocks](/reference/hcl/blocks#include).
+To solve this, you can use [multiple include blocks](/reference/hcl/blocks/include).
 
 ## Using multiple includes
 
@@ -532,18 +532,19 @@ Thereby allowing you to only run those modules that need to be updated by the co
 Alternatively, you can implement a promotion workflow if you have multiple environments that depend on the
 `_env/app.hcl` configuration. In the above example, suppose you wanted to progressively roll out the changes through the
 environments, `qa`, `stage`, and `prod` in order. In this case, you can use `--working-dir` to scope down the
-updates from the common file:
+updates from the common file. Terragrunt resolves a relative `--queue-include-units-reading` path against
+`--working-dir`, so with `--working-dir qa` the common file is `../_env/app.hcl`:
 
 ```bash
 # Roll out the change to the qa environment first
-terragrunt run --all plan --queue-include-units-reading _env/app.hcl --working-dir qa
-terragrunt run --all apply --queue-include-units-reading _env/app.hcl --working-dir qa
+terragrunt run --all plan --queue-include-units-reading ../_env/app.hcl --working-dir qa
+terragrunt run --all apply --queue-include-units-reading ../_env/app.hcl --working-dir qa
 # If the apply succeeds to qa, move on to the stage environment
-terragrunt run --all plan --queue-include-units-reading _env/app.hcl --working-dir stage
-terragrunt run --all apply --queue-include-units-reading _env/app.hcl --working-dir stage
+terragrunt run --all plan --queue-include-units-reading ../_env/app.hcl --working-dir stage
+terragrunt run --all apply --queue-include-units-reading ../_env/app.hcl --working-dir stage
 # And finally, prod.
-terragrunt run --all plan --queue-include-units-reading _env/app.hcl --working-dir prod
-terragrunt run --all apply --queue-include-units-reading _env/app.hcl --working-dir prod
+terragrunt run --all plan --queue-include-units-reading ../_env/app.hcl --working-dir prod
+terragrunt run --all apply --queue-include-units-reading ../_env/app.hcl --working-dir prod
 ```
 
 This allows you to have flexibility in how changes are rolled out. For example, you can add extra validation stages

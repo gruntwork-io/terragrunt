@@ -9,13 +9,11 @@ import (
 	"testing"
 
 	"github.com/gruntwork-io/terragrunt/internal/component"
-	rewrite "github.com/gruntwork-io/terragrunt/internal/config/rewrite"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/stacks/generate"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/worktrees"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -223,7 +221,7 @@ func TestWorktreePhase_Integration_RemovedUnitDependencyIsNotDestroyed(t *testin
 	filters, err := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]..."})
 	require.NoError(t, err)
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -231,7 +229,7 @@ func TestWorktreePhase_Integration_RemovedUnitDependencyIsNotDestroyed(t *testin
 		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir, Cmd: "apply"}).
 		WithWorktrees(w).
 		WithFilters(filters).
-		Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts)
+		Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
 	require.NoError(t, err)
 
 	fromWorktree := w.WorktreePairs["[HEAD~1...HEAD]"].FromWorktree.Path
@@ -545,7 +543,7 @@ func TestWorktreePhase_Integration_CommandArgs(t *testing.T) {
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = tmpDir
 			opts.RootWorkingDir = tmpDir
 
@@ -572,7 +570,7 @@ func TestWorktreePhase_Integration_CommandArgs(t *testing.T) {
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv(),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 			)
 
@@ -838,7 +836,7 @@ unit "unit_to_be_untouched" {
 	})
 
 	// Generate stacks in worktrees
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
@@ -850,7 +848,7 @@ unit "unit_to_be_untouched" {
 	require.NoError(t, err)
 
 	ctx := config.WithCaches(t.Context())
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -876,7 +874,7 @@ unit "unit_to_be_untouched" {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -999,7 +997,7 @@ func TestWorktreePhase_Integration_StackSourceOnlyInOneRef(t *testing.T) {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
@@ -1015,7 +1013,7 @@ func TestWorktreePhase_Integration_StackSourceOnlyInOneRef(t *testing.T) {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 		w,
 	)
@@ -1112,7 +1110,7 @@ func TestWorktreePhase_Integration_AddedNestedStackGeneratesUnits(t *testing.T) 
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = tmpDir
 			opts.RootWorkingDir = tmpDir
 			parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD] | ./live-env/**"})
@@ -1125,7 +1123,7 @@ func TestWorktreePhase_Integration_AddedNestedStackGeneratesUnits(t *testing.T) 
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv(),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 				w,
 			)
@@ -1152,7 +1150,7 @@ func TestWorktreePhase_Integration_AddedNestedStackGeneratesUnits(t *testing.T) 
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv(),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 			)
 			require.NoError(t, err)
@@ -1221,7 +1219,7 @@ func TestWorktreePhase_Integration_RemovedNestedStackGeneratesUnits(t *testing.T
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
@@ -1234,7 +1232,7 @@ func TestWorktreePhase_Integration_RemovedNestedStackGeneratesUnits(t *testing.T
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 		w,
 	)
@@ -1264,7 +1262,7 @@ func TestWorktreePhase_Integration_RemovedNestedStackGeneratesUnits(t *testing.T
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -1350,7 +1348,7 @@ unit "app" {
 		require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -1362,7 +1360,7 @@ unit "app" {
 
 	require.NoError(
 		t,
-		generate.WorktreeStacks(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w),
+		generate.WorktreeStacks(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
 	)
 
 	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
@@ -1454,7 +1452,7 @@ unit "app" {
 		require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -1466,7 +1464,7 @@ unit "app" {
 
 	require.NoError(
 		t,
-		generate.WorktreeStacks(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w),
+		generate.WorktreeStacks(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
 	)
 
 	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
@@ -1556,7 +1554,7 @@ unit "app" {
 			require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
 		})
 
-		opts := options.NewTerragruntOptions(vexec.NewOSExec())
+		opts := options.NewTerragruntOptions()
 		opts.WorkingDir = tmpDir
 		opts.RootWorkingDir = tmpDir
 
@@ -1572,7 +1570,7 @@ unit "app" {
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv(),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 				w,
 			),
@@ -1871,7 +1869,7 @@ locals {
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = tmpDir
 			opts.RootWorkingDir = tmpDir
 
@@ -1888,7 +1886,7 @@ locals {
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv(),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 			)
 			require.NoError(t, err)
@@ -1975,7 +1973,7 @@ locals {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = basicDir
 	opts.RootWorkingDir = basicDir
 
@@ -1992,7 +1990,7 @@ locals {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -2258,7 +2256,7 @@ locals {
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = tmpDir
 			opts.RootWorkingDir = tmpDir
 
@@ -2275,7 +2273,7 @@ locals {
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv(),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 			)
 			require.NoError(t, err)
@@ -2372,7 +2370,7 @@ func TestWorktreePhase_Integration_FromSubdirectory_MultipleCommits(t *testing.T
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = basicDir
 			opts.RootWorkingDir = basicDir
 
@@ -2389,7 +2387,7 @@ func TestWorktreePhase_Integration_FromSubdirectory_MultipleCommits(t *testing.T
 				config.WithCaches(t.Context()),
 				l,
 				venvtest.NewOSWithEmptyEnv(),
-				new(rewrite.Store),
+				new(config.Store),
 				opts,
 			)
 			require.NoError(t, err)
@@ -2568,7 +2566,7 @@ unit "app" {
 	})
 
 	// Generate stacks in worktrees
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2581,7 +2579,7 @@ unit "app" {
 	require.NoError(t, err)
 
 	ctx := config.WithCaches(t.Context())
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -2607,7 +2605,7 @@ unit "app" {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -2768,7 +2766,7 @@ unit "app" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2781,7 +2779,7 @@ unit "app" {
 	require.NoError(t, err)
 
 	ctx := config.WithCaches(t.Context())
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -2807,7 +2805,7 @@ unit "app" {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -2959,7 +2957,7 @@ unit "app" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2972,7 +2970,7 @@ unit "app" {
 	require.NoError(t, err)
 
 	ctx := config.WithCaches(t.Context())
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -2998,7 +2996,7 @@ unit "app" {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -3135,7 +3133,7 @@ unit "myapp" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3149,7 +3147,7 @@ unit "myapp" {
 
 	// Generate stacks — using tmpDir as working directory so that only
 	// worktreeStacksToGenerate can cause generation inside worktrees.
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Verify: no .terragrunt-stack directories should exist in the worktrees,
@@ -3277,7 +3275,7 @@ unit "myapp" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3294,7 +3292,7 @@ unit "myapp" {
 	require.NoError(t, err)
 
 	// Generate stacks
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// The marker file should NOT exist — the land-mine stack should not have been parsed.
@@ -3404,7 +3402,7 @@ unit "myapp" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3424,7 +3422,7 @@ unit "myapp" {
 	err = opts.Experiments.EnableExperiment(experiment.FilterFlag)
 	require.NoError(t, err)
 
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// The marker file should NOT exist — negation should prevent parsing
@@ -3458,7 +3456,7 @@ func runWorktreeDiscovery(
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3484,7 +3482,7 @@ func runWorktreeDiscovery(
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -3581,7 +3579,7 @@ unit "myapp" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3599,13 +3597,13 @@ unit "myapp" {
 		fromOpts.WorkingDir = pair.FromWorktree.Path
 		fromOpts.RootWorkingDir = pair.FromWorktree.Path
 		ctx := config.WithCaches(t.Context())
-		err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), fromOpts, w)
+		err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), fromOpts, w)
 		require.NoError(t, err)
 
 		toOpts := opts.Clone()
 		toOpts.WorkingDir = pair.ToWorktree.Path
 		toOpts.RootWorkingDir = pair.ToWorktree.Path
-		err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), toOpts, w)
+		err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), toOpts, w)
 		require.NoError(t, err)
 	}
 
@@ -3631,7 +3629,7 @@ unit "myapp" {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -3742,7 +3740,7 @@ unit "app" {
 		require.NoError(t, w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv()))
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3755,7 +3753,7 @@ unit "app" {
 
 	require.NoError(
 		t,
-		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w),
+		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
 	)
 
 	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
@@ -3868,7 +3866,7 @@ unit "app" {
 		require.NoError(t, w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv()))
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3881,7 +3879,7 @@ unit "app" {
 
 	require.NoError(
 		t,
-		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w),
+		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
 	)
 
 	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
@@ -3970,7 +3968,7 @@ locals {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3987,7 +3985,7 @@ locals {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -4060,7 +4058,7 @@ locals {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -4075,7 +4073,7 @@ locals {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)
@@ -4173,7 +4171,7 @@ unit "myapp" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -4187,7 +4185,7 @@ unit "myapp" {
 
 	// GenerateStacks internally calls discoverStacks with reading filters.
 	// If the land-mine unit is parsed, run_cmd("exit 1") causes a fatal error.
-	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 }
 
@@ -4279,7 +4277,7 @@ unit "app" {
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -4290,7 +4288,7 @@ unit "app" {
 	opts.Experiments = experiment.NewExperiments()
 	require.NoError(t, opts.Experiments.EnableExperiment(experiment.FilterFlag))
 
-	require.NoError(t, generate.WorktreeStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(rewrite.Store), opts, w))
+	require.NoError(t, generate.WorktreeStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w))
 
 	// The working tree must stay untouched: no stack was generated under it.
 	_, statErr := os.Stat(filepath.Join(stackDir, ".terragrunt-stack"))
@@ -4316,7 +4314,7 @@ unit "app" {
 		config.WithCaches(t.Context()),
 		l,
 		venvtest.NewOSWithEmptyEnv(),
-		new(rewrite.Store),
+		new(config.Store),
 		opts,
 	)
 	require.NoError(t, err)

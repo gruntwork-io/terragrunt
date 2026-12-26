@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -956,13 +957,19 @@ func invoke(
 			return err
 		}
 
+		envVars := v.Env
+		if traceParent := telemetry.TraceParentFromContext(ctx, nil); traceParent != "" {
+			envVars = maps.Clone(v.Env)
+			envVars[telemetry.TraceParentEnv] = traceParent
+		}
+
 		response, err := (*client).Run(ctx, &proto.RunRequest{
 			Command:           runOptions.Command,
 			Args:              runOptions.Args,
 			AllocatePseudoTty: runOptions.AllocatePseudoTty,
 			WorkingDir:        runOptions.CacheDir,
 			Meta:              meta,
-			EnvVars:           v.Env,
+			EnvVars:           envVars,
 		})
 		if err != nil {
 			return err

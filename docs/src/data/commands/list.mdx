@@ -106,6 +106,7 @@ flags:
 ---
 
 import { Aside, Badge } from '@astrojs/starlight/components';
+import Since from '@components/Since.astro';
 
 ## Output Formats
 
@@ -245,6 +246,25 @@ units/live/dev/vpc   units/live/prod/vpc
 ```
 
 This will sort the output based on the dependency graph, as if the `destroy` command was run. All dependent units will appear *before* the units they depend on.
+
+<Since version="v1.3.0">
+
+With the tree format, a destroy order nests each unit below the units that depend on it:
+
+```bash
+$ terragrunt list --tree --queue-construct-as=destroy
+.
+├── live/dev/ec2
+│   ├── live/dev/db
+│   │   ╰── live/dev/vpc
+│   ╰── live/dev/vpc
+╰── live/prod/ec2
+    ├── live/prod/db
+    │   ╰── live/prod/vpc
+    ╰── live/prod/vpc
+```
+
+</Since>
 
 **Note:** The `--queue-construct-as` flag implies the `--dag` flag.
 
