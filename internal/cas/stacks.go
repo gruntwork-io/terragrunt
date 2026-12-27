@@ -897,16 +897,7 @@ func (c *CAS) copyTree(v *venv.Venv, src, dst, component string) error {
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
-			linkTarget, err := readSourceSymlink(v.FS, src, path)
-			if err != nil {
-				return err
-			}
-
-			if err := v.FS.MkdirAll(filepath.Dir(target), DefaultDirPerms); err != nil {
-				return err
-			}
-
-			return vfs.Symlink(v.FS, linkTarget, target)
+			return copySymlinkInFS(v.FS, src, path, target)
 		}
 
 		if !info.Mode().IsRegular() {
@@ -930,6 +921,22 @@ func readSourceSymlink(fsys vfs.FS, root, path string) (string, error) {
 	}
 
 	return target, nil
+}
+
+// copySymlinkInFS recreates the symlink at srcPath, in the source rooted at
+// root, as dstPath, creating any missing parent directories with
+// DefaultDirPerms.
+func copySymlinkInFS(fsys vfs.FS, root, srcPath, dstPath string) error {
+	target, err := readSourceSymlink(fsys, root, srcPath)
+	if err != nil {
+		return err
+	}
+
+	if err := fsys.MkdirAll(filepath.Dir(dstPath), DefaultDirPerms); err != nil {
+		return err
+	}
+
+	return vfs.Symlink(fsys, target, dstPath)
 }
 
 // copyFileInFS copies a single regular file from srcPath to dstPath through
