@@ -413,6 +413,83 @@ func TestProcessStackComponent_LocalSource_SymlinkEscapesRepo(t *testing.T) {
 	require.ErrorIs(t, err, cas.ErrSourceEscapesRepo)
 }
 
+// TestProcessStackComponent_LocalSource_NarrowsSelfContainedComponent pins that a
+// component that reads nothing outside its own directory is copied alone, and
+// that every other component still gets the whole source.
+func TestProcessStackComponent_LocalSource_NarrowsSelfContainedComponent(t *testing.T) {
+	t.Parallel()
+
+	const (
+		plain  = "terraform {\n  source = \"../../modules/vpc\"\n}\n"
+		viaCAS = "terraform {\n  source = \"../../modules/vpc\"\n\n  update_source_with_cas = true\n}\n"
+	)
+
+	root := filepath.Join(helpers.TmpDirWOSymlinks(t), "repo")
+
+	for name, content := range map[string]string{
+		"modules/vpc/main.tf":               "# vpc",
+		"units/plain/terragrunt.hcl":        plain,
+		"units/plain/files/policy.json":     "{}",
+		"units/plain-sibling/main.tf":       "# sibling",
+		"units/via-cas/terragrunt.hcl":      viaCAS,
+		"units/linked/terragrunt.hcl":       plain,
+		"units/initialized/terragrunt.hcl":  plain,
+		"stacks/plain/terragrunt.stack.hcl": "",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+
+	vpc := filepath.Join("..", "..", "modules", "vpc", "main.tf")
+	require.NoError(t, os.Symlink(vpc, filepath.Join(root, "units", "linked", "main.tf")))
+	require.NoError(t, os.Symlink("units", filepath.Join(root, "alias")))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "units", "initialized", ".terraform"), 0o755))
+	require.NoError(t, os.Symlink(root, filepath.Join(root, "units", "initialized", ".terraform", "plugin")))
+
+	tests := []struct {
+		name      string
+		dir       string
+		wantFile  string
+		wantWhole bool
+	}{
+		{name: "self-contained unit", dir: "units/plain", wantFile: "files/policy.json"},
+		{name: "self-contained stack", dir: "stacks/plain", wantFile: "terragrunt.stack.hcl"},
+		{name: "directory without a unit or stack", dir: "modules/vpc", wantFile: "main.tf"},
+		{name: "symlink in an ignored directory", dir: "units/initialized", wantFile: "terragrunt.hcl"},
+		{name: "source rewritten through CAS", dir: "units/via-cas", wantFile: "terragrunt.hcl", wantWhole: true},
+		{name: "symlink out of the directory", dir: "units/linked", wantFile: "main.tf", wantWhole: true},
+		{name: "directory behind a symlink", dir: "alias/plain", wantFile: "files/policy.json", wantWhole: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, v := newCAS(t)
+
+			result, err := c.ProcessStackComponent(t.Context(), logger.CreateLogger(), v, root+"//"+tt.dir, "unit")
+			require.NoError(t, err)
+
+			defer result.Cleanup()
+
+			assert.FileExists(t, filepath.Join(result.ContentDir, filepath.FromSlash(tt.wantFile)))
+
+			copied := filepath.Dir(filepath.Dir(result.ContentDir))
+			sibling := filepath.Join(copied, "units", "plain-sibling", "main.tf")
+
+			if tt.wantWhole {
+				assert.FileExists(t, sibling)
+
+				return
+			}
+
+			assert.NoFileExists(t, sibling)
+			assert.NoFileExists(t, filepath.Join(copied, "alias"))
+		})
+	}
+}
+
 // TestProcessStackComponent_LocalSource_ProviderCacheDirIgnored covers a unit
 // that has already been initialized with the provider cache enabled: the
 // plugins under .terraform are links into a shared cache directory outside the

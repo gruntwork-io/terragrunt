@@ -1,6 +1,7 @@
 package cas
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -179,6 +180,7 @@ func (c *CAS) ProcessStackComponent(
 		WithBranch(ref),
 		WithDepth(c.cloneDepth),
 		WithSSHKey(params.SSHKey),
+		withComponentDir(subdir),
 	}, cloneOpts...)
 
 	if err := c.Clone(ctx, l, v, cleanURL, cloneOpts...); err != nil {
@@ -688,9 +690,10 @@ func isLocalPath(fsys vfs.FS, source string) bool {
 }
 
 // processLocalStackComponent is the local-path analogue of the remote clone
-// flow. It copies the source tree into a temp directory so rewrites do not
+// flow. It copies the component into a temp directory so rewrites do not
 // mutate the caller's working tree, computes a content-addressed root hash,
 // and dispatches through the same processDirectory pipeline as the remote case.
+// A component that may need the rest of the source tree is copied with it.
 func (c *CAS) processLocalStackComponent(
 	ctx context.Context, l log.Logger, v *venv.Venv, sourceDir, subdir string,
 ) (*StackCASResult, error) {
@@ -721,7 +724,20 @@ func (c *CAS) processLocalStackComponent(
 
 	repoRoot := filepath.Join(tempDir, "repo")
 
-	if err := c.copyTree(v, absSource, repoRoot); err != nil {
+	component := absSource
+
+	selfContained, err := isSelfContained(v.FS, absSource, subdir)
+	if err != nil {
+		cleanup()
+
+		return nil, fmt.Errorf("failed to inspect local source: %w", err)
+	}
+
+	if selfContained {
+		component = filepath.Join(absSource, subdir)
+	}
+
+	if err := c.copyTree(v, absSource, repoRoot, component); err != nil {
 		cleanup()
 
 		return nil, fmt.Errorf("failed to copy local source into temp dir: %w", err)
@@ -782,11 +798,69 @@ func (c *CAS) processLocalStackComponent(
 	}, nil
 }
 
-// copyTree copies the directory tree rooted at src into dst using v.FS for all
-// reads and writes, preserving file permissions. Regular files, directories,
-// and symlinks are copied; other special files and [ignoredSourceDirs]
-// are skipped.
-func (c *CAS) copyTree(v *venv.Venv, src, dst string) error {
+// mayRewriteSources reports whether a unit or stack file with this content can
+// have update_source_with_cas set, which resolves sources anywhere in the tree.
+func mayRewriteSources(content []byte) bool {
+	return bytes.Contains(content, []byte("update_source_with_cas"))
+}
+
+// isSelfContained reports whether processing the component at subdir of src
+// reads nothing outside its directory. It is the local counterpart of
+// [CAS.narrowToComponent].
+func isSelfContained(fsys vfs.FS, src, subdir string) (bool, error) {
+	linked, err := vfs.ParentPathHasSymlink(fsys, src, subdir)
+	if err != nil || linked {
+		return false, err
+	}
+
+	dir := filepath.Join(src, subdir)
+	selfContained := true
+
+	err = vfs.WalkDir(fsys, dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+
+		if ignoredSourceEntry(src, path, d) {
+			return dropIgnoredSourceEntry(d)
+		}
+
+		if d.Type()&fs.ModeSymlink != 0 {
+			selfContained = false
+
+			return filepath.SkipAll
+		}
+
+		if name := d.Name(); filepath.Dir(path) != dir || (name != "terragrunt.stack.hcl" && name != "terragrunt.hcl") {
+			return nil
+		}
+
+		content, err := vfs.ReadFile(fsys, path)
+		if err != nil {
+			return err
+		}
+
+		if mayRewriteSources(content) {
+			selfContained = false
+
+			return filepath.SkipAll
+		}
+
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	return selfContained, err
+}
+
+// copyTree copies the part of the directory tree rooted at src that lies under
+// component into dst using v.FS for all reads and writes, preserving file
+// permissions. Regular files, directories, and symlinks are copied; other
+// special files and [ignoredSourceDirs] are skipped. Symlinks are validated
+// across all of src.
+func (c *CAS) copyTree(v *venv.Venv, src, dst, component string) error {
 	return vfs.WalkDir(v.FS, src, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -794,6 +868,11 @@ func (c *CAS) copyTree(v *venv.Venv, src, dst string) error {
 
 		if ignoredSourceEntry(src, path, d) {
 			return dropIgnoredSourceEntry(d)
+		}
+
+		wanted := util.HasPathPrefix(path, component)
+		if !wanted && d.Type()&fs.ModeSymlink == 0 {
+			return nil
 		}
 
 		rel, err := filepath.Rel(src, path)
@@ -820,6 +899,10 @@ func (c *CAS) copyTree(v *venv.Venv, src, dst string) error {
 
 			if err := vfs.ValidateSymlinkTarget(src, path, linkTarget); err != nil {
 				return fmt.Errorf("%w: %w", ErrSourceEscapesRepo, err)
+			}
+
+			if !wanted {
+				return nil
 			}
 
 			if err := v.FS.MkdirAll(filepath.Dir(target), DefaultDirPerms); err != nil {

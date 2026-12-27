@@ -615,6 +615,12 @@ func (c *CAS) linkStoredTree(
 		treeData = dropGitDirEntries(treeData)
 	}
 
+	if opts.componentDir != "" {
+		if treeData, err = c.narrowToComponent(v, treeData, opts.componentDir); err != nil {
+			return err
+		}
+	}
+
 	tree, err := git.ParseTree(treeData, opts.Dir)
 	if err != nil {
 		return fmt.Errorf("parse cached tree %s: %w", key, err)
@@ -630,6 +636,68 @@ func (c *CAS) linkStoredTree(
 	}
 
 	return c.linkIncludedGitFiles(ctx, l, v, opts, key, linkOpts)
+}
+
+// gitRegularFileModePrefix opens the mode of a regular file in a tree line,
+// executable or not.
+var gitRegularFileModePrefix = []byte("100")
+
+// narrowToComponent returns the lines of treeData under dir, or all of them
+// when the component there may need the rest of the tree: it may rewrite its
+// sources, or it holds a symlink or submodule. Paths git quoted cannot be
+// matched to dir, so a tree with any is returned whole too.
+func (c *CAS) narrowToComponent(v *venv.Venv, treeData []byte, dir string) ([]byte, error) {
+	var (
+		prefix    = []byte(dir + "/")
+		stackFile = dir + "/terragrunt.stack.hcl"
+		unitFile  = dir + "/terragrunt.hcl"
+		blobs     = NewContent(c.blobStore)
+		kept      []byte
+	)
+
+	for line := range bytes.SplitSeq(treeData, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+
+		_, path, ok := bytes.Cut(line, []byte{'\t'})
+		if !ok || bytes.HasPrefix(path, []byte{'"'}) {
+			return treeData, nil
+		}
+
+		if !bytes.HasPrefix(path, prefix) {
+			continue
+		}
+
+		if !bytes.HasPrefix(line, gitRegularFileModePrefix) {
+			return treeData, nil
+		}
+
+		if name := string(path); name == stackFile || name == unitFile {
+			entry, err := git.ParseTreeEntry(string(line))
+			if err != nil {
+				return nil, fmt.Errorf("parse tree entry %s: %w", name, err)
+			}
+
+			content, err := blobs.Read(v, entry.Hash)
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", name, err)
+			}
+
+			if mayRewriteSources(content) {
+				return treeData, nil
+			}
+		}
+
+		kept = append(kept, line...)
+		kept = append(kept, '\n')
+	}
+
+	if len(kept) == 0 {
+		return treeData, nil
+	}
+
+	return kept, nil
 }
 
 // gitDirEntryPrefix is the tab that opens a tree line's path field
