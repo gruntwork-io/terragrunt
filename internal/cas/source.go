@@ -638,21 +638,51 @@ func (c *CAS) linkStoredTree(
 	return c.linkIncludedGitFiles(ctx, l, v, opts, key, linkOpts)
 }
 
+// narrowToComponent returns the lines of treeData under dir, or all of them
+// when the component there may need the rest of the tree: it may rewrite its
+// sources, or it is not made of regular files alone.
+func (c *CAS) narrowToComponent(v *venv.Venv, treeData []byte, dir string) ([]byte, error) {
+	kept, ok := regularFilesUnder(treeData, dir)
+	if !ok {
+		return treeData, nil
+	}
+
+	tree, err := git.ParseTree(kept, dir)
+	if err != nil {
+		return nil, fmt.Errorf("parse tree of %s: %w", dir, err)
+	}
+
+	blobs := NewContent(c.blobStore)
+
+	for _, entry := range tree.Entries() {
+		if entry.Path != dir+"/terragrunt.stack.hcl" && entry.Path != dir+"/terragrunt.hcl" {
+			continue
+		}
+
+		content, err := blobs.Read(v, entry.Hash)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", entry.Path, err)
+		}
+
+		if mayRewriteSources(content) {
+			return treeData, nil
+		}
+	}
+
+	return kept, nil
+}
+
 // gitRegularFileModePrefix opens the mode of a regular file in a tree line,
 // executable or not.
 var gitRegularFileModePrefix = []byte("100")
 
-// narrowToComponent returns the lines of treeData under dir, or all of them
-// when the component there may need the rest of the tree: it may rewrite its
-// sources, or it holds a symlink or submodule. Paths git quoted cannot be
-// matched to dir, so a tree with any is returned whole too.
-func (c *CAS) narrowToComponent(v *venv.Venv, treeData []byte, dir string) ([]byte, error) {
+// regularFilesUnder returns the lines of treeData under dir. It reports false
+// when there are none, when one is a symlink or submodule, and when git quoted
+// any path in the tree, since a quoted path cannot be matched to dir.
+func regularFilesUnder(treeData []byte, dir string) ([]byte, bool) {
 	var (
-		prefix    = []byte(dir + "/")
-		stackFile = dir + "/terragrunt.stack.hcl"
-		unitFile  = dir + "/terragrunt.hcl"
-		blobs     = NewContent(c.blobStore)
-		kept      []byte
+		prefix = []byte(dir + "/")
+		kept   []byte
 	)
 
 	for line := range bytes.SplitSeq(treeData, []byte{'\n'}) {
@@ -662,7 +692,7 @@ func (c *CAS) narrowToComponent(v *venv.Venv, treeData []byte, dir string) ([]by
 
 		_, path, ok := bytes.Cut(line, []byte{'\t'})
 		if !ok || bytes.HasPrefix(path, []byte{'"'}) {
-			return treeData, nil
+			return nil, false
 		}
 
 		if !bytes.HasPrefix(path, prefix) {
@@ -670,34 +700,14 @@ func (c *CAS) narrowToComponent(v *venv.Venv, treeData []byte, dir string) ([]by
 		}
 
 		if !bytes.HasPrefix(line, gitRegularFileModePrefix) {
-			return treeData, nil
-		}
-
-		if name := string(path); name == stackFile || name == unitFile {
-			entry, err := git.ParseTreeEntry(string(line))
-			if err != nil {
-				return nil, fmt.Errorf("parse tree entry %s: %w", name, err)
-			}
-
-			content, err := blobs.Read(v, entry.Hash)
-			if err != nil {
-				return nil, fmt.Errorf("read %s: %w", name, err)
-			}
-
-			if mayRewriteSources(content) {
-				return treeData, nil
-			}
+			return nil, false
 		}
 
 		kept = append(kept, line...)
 		kept = append(kept, '\n')
 	}
 
-	if len(kept) == 0 {
-		return treeData, nil
-	}
-
-	return kept, nil
+	return kept, len(kept) > 0
 }
 
 // gitDirEntryPrefix is the tab that opens a tree line's path field

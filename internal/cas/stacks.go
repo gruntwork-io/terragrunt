@@ -870,8 +870,13 @@ func (c *CAS) copyTree(v *venv.Venv, src, dst, component string) error {
 			return dropIgnoredSourceEntry(d)
 		}
 
-		wanted := util.HasPathPrefix(path, component)
-		if !wanted && d.Type()&fs.ModeSymlink == 0 {
+		if !util.HasPathPrefix(path, component) {
+			if d.Type()&fs.ModeSymlink != 0 {
+				_, err := readSourceSymlink(v.FS, src, path)
+
+				return err
+			}
+
 			return nil
 		}
 
@@ -892,17 +897,9 @@ func (c *CAS) copyTree(v *venv.Venv, src, dst, component string) error {
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
-			linkTarget, err := vfs.Readlink(v.FS, path)
+			linkTarget, err := readSourceSymlink(v.FS, src, path)
 			if err != nil {
 				return err
-			}
-
-			if err := vfs.ValidateSymlinkTarget(src, path, linkTarget); err != nil {
-				return fmt.Errorf("%w: %w", ErrSourceEscapesRepo, err)
-			}
-
-			if !wanted {
-				return nil
 			}
 
 			if err := v.FS.MkdirAll(filepath.Dir(target), DefaultDirPerms); err != nil {
@@ -918,6 +915,21 @@ func (c *CAS) copyTree(v *venv.Venv, src, dst, component string) error {
 
 		return c.copyFileInFS(v, path, target, info.Mode().Perm())
 	})
+}
+
+// readSourceSymlink returns the target of the symlink at path, refusing one
+// that leaves the source rooted at root.
+func readSourceSymlink(fsys vfs.FS, root, path string) (string, error) {
+	target, err := vfs.Readlink(fsys, path)
+	if err != nil {
+		return "", err
+	}
+
+	if err := vfs.ValidateSymlinkTarget(root, path, target); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrSourceEscapesRepo, err)
+	}
+
+	return target, nil
 }
 
 // copyFileInFS copies a single regular file from srcPath to dstPath through
