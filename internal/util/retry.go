@@ -46,6 +46,10 @@ func DoWithRetry(
 			return ctx.Err()
 		}
 
+		if i == maxRetries {
+			break
+		}
+
 		logger.Errorf(
 			"%s returned an error: %s. Retry %d of %d. Sleeping for %s and will try again.",
 			actionDescription,
