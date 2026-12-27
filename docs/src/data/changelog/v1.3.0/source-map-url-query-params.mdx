@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `--source-map` preserves URL query parameters beyond a leading `?ref=`
+
+Passing a source URL with query parameters other than a leading `?ref=` to `--source-map` or `TG_SOURCE_MAP` (for example, `git::https://github.com/org/repo.git?depth=1&ref=v1.0.0=/local/path`) failed to parse because the flag splitter split on every `=` inside the query string except `?ref=`.
+
+Terragrunt now preserves `key=value` query parameters on both sides of a `--source-map` mapping when splitting on `=`.

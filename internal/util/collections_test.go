@@ -363,3 +363,200 @@ func TestMergeNamed(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitUrls(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		desc     string
+		input    string
+		sep      string
+		expected []string
+	}{
+		{
+			desc:     "non-leading ref query param with equals separator",
+			input:    "git::https://github.com/org/repo.git?depth=1&ref=v1.0.0=/local/path",
+			sep:      "=",
+			expected: []string{"git::https://github.com/org/repo.git?depth=1&ref=v1.0.0", "/local/path"},
+		},
+		{
+			desc:     "leading ref query param with equals separator",
+			input:    "git::https://github.com/org/repo.git?ref=v1.0.0=/local/path",
+			sep:      "=",
+			expected: []string{"git::https://github.com/org/repo.git?ref=v1.0.0", "/local/path"},
+		},
+		{
+			desc:     "leading ref followed by additional query param",
+			input:    "git::https://github.com/org/repo.git?ref=v1.0.0&depth=1=/local/path",
+			sep:      "=",
+			expected: []string{"git::https://github.com/org/repo.git?ref=v1.0.0&depth=1", "/local/path"},
+		},
+		{
+			desc: "query params on both sides of equals separator",
+			input: "git::https://github.com/org/repo.git?depth=1&ref=v1.0.0=" +
+				"git::https://github.com/other/repo.git?depth=2&ref=v2.0.0",
+			sep: "=",
+			expected: []string{
+				"git::https://github.com/org/repo.git?depth=1&ref=v1.0.0",
+				"git::https://github.com/other/repo.git?depth=2&ref=v2.0.0",
+			},
+		},
+		{
+			desc:     "query params without ref",
+			input:    "https://example.com/repo.git?foo=bar&baz=qux=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?foo=bar&baz=qux", "/local/path"},
+		},
+		{
+			desc:     "ssh url with subdir and non-leading ref",
+			input:    "git::ssh://git@github.com/org/repo.git//modules/vpc?depth=1&ref=feature/test=/local/vpc",
+			sep:      "=",
+			expected: []string{"git::ssh://git@github.com/org/repo.git//modules/vpc?depth=1&ref=feature/test", "/local/vpc"},
+		},
+		{
+			desc:     "rhs only has ref query param",
+			input:    "git::git@github.com:one/vpc.git=git::git@github.com:two/test.git?ref=FEATURE",
+			sep:      "=",
+			expected: []string{"git::git@github.com:one/vpc.git", "git::git@github.com:two/test.git?ref=FEATURE"},
+		},
+		{
+			desc:     "url with fragment before equals separator",
+			input:    "https://example.com/repo.git?ref=v1#frag=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?ref=v1#frag", "/local/path"},
+		},
+		{
+			desc:     "valueless query param before key-value query param",
+			input:    "https://example.com/repo.git?flag&ref=v1=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?flag&ref=v1", "/local/path"},
+		},
+		{
+			desc:     "spaces around equals separator after query params",
+			input:    "git::https://github.com/org/repo.git?depth=1&ref=v1.0.0 = /local/path",
+			sep:      "=",
+			expected: []string{"git::https://github.com/org/repo.git?depth=1&ref=v1.0.0 ", " /local/path"},
+		},
+		{
+			desc:     "valueless query param with spaces around equals separator",
+			input:    "https://example.com/repo.git?flag = /local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?flag ", " /local/path"},
+		},
+		{
+			desc:     "empty query key before equals separator splits",
+			input:    "https://example.com/repo.git?=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?", "/local/path"},
+		},
+		{
+			desc:     "trailing ampersand before equals separator splits",
+			input:    "https://example.com/repo.git?ref=v1&=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?ref=v1&", "/local/path"},
+		},
+		{
+			desc:     "empty query value before equals separator splits",
+			input:    "https://example.com/repo.git?ref==/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?ref=", "/local/path"},
+		},
+		{
+			desc:     "extra outer equals separator splits into three parts",
+			input:    "git::https://github.com/org/repo.git?depth=1&ref=v1.0.0=/local/path=extra",
+			sep:      "=",
+			expected: []string{"git::https://github.com/org/repo.git?depth=1&ref=v1.0.0", "/local/path", "extra"},
+		},
+		{
+			desc:     "leading and trailing equals match strings.Split",
+			input:    "=",
+			sep:      "=",
+			expected: []string{"", ""},
+		},
+		{
+			desc:     "windows destination path",
+			input:    `git::https://github.com/org/repo.git?depth=1&ref=v1.0.0=C:\Users\dev\modules`,
+			sep:      "=",
+			expected: []string{"git::https://github.com/org/repo.git?depth=1&ref=v1.0.0", `C:\Users\dev\modules`},
+		},
+		{
+			desc:     "literal old placeholder string is preserved",
+			input:    "https://example.com/<ref-place-holder>?depth=1&ref=v1=/local/<ref-place-holder>",
+			sep:      "=",
+			expected: []string{"https://example.com/<ref-place-holder>?depth=1&ref=v1", "/local/<ref-place-holder>"},
+		},
+		{
+			desc:     "single url without outer equals",
+			input:    "https://example.com/repo.git?depth=1&ref=main",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?depth=1&ref=main"},
+		},
+		{
+			desc:     "hyphen separator does not split synthetic placeholder",
+			input:    "https://example.com/repo.git?ref=main",
+			sep:      "-",
+			expected: []string{"https://example.com/repo.git?ref=main"},
+		},
+		{
+			desc:     "ref separator does not corrupt placeholder",
+			input:    "https://example.com/repo.git?ref=main",
+			sep:      "ref",
+			expected: []string{"https://example.com/repo.git?", "=main"},
+		},
+		{
+			desc:     "angle bracket separators do not corrupt placeholder",
+			input:    "https://example.com/repo.git?ref=main",
+			sep:      "<",
+			expected: []string{"https://example.com/repo.git?ref=main"},
+		},
+		{
+			desc:     "closing angle bracket separator does not corrupt placeholder",
+			input:    "https://example.com/repo.git?ref=main",
+			sep:      ">",
+			expected: []string{"https://example.com/repo.git?ref=main"},
+		},
+		{
+			desc: "comma separator for env var entries",
+			input: "git::https://github.com/org/vpc.git?depth=1&ref=v1=/local/vpc," +
+				"git::https://github.com/org/app.git?ref=v2=/local/app",
+			sep: ",",
+			expected: []string{
+				"git::https://github.com/org/vpc.git?depth=1&ref=v1=/local/vpc",
+				"git::https://github.com/org/app.git?ref=v2=/local/app",
+			},
+		},
+		{
+			desc:     "plain key-value without query",
+			input:    "a=b",
+			sep:      "=",
+			expected: []string{"a", "b"},
+		},
+		{
+			desc:     "multiple plain equals separators",
+			input:    "a=b=c",
+			sep:      "=",
+			expected: []string{"a", "b", "c"},
+		},
+		{
+			desc:     "empty input with equals separator",
+			input:    "",
+			sep:      "=",
+			expected: []string{""},
+		},
+		{
+			desc:     "empty separator delegates to strings.Split",
+			input:    "a=b",
+			sep:      "",
+			expected: []string{"a", "=", "b"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Parallel()
+
+			actual := util.SplitUrls(tc.input, tc.sep)
+			assert.Equal(t, tc.expected, actual)
+		})
+	}
+}

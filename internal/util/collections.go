@@ -117,29 +117,77 @@ func FirstNonEmpty[S ~[]E, E comparable](list S) E {
 	return empty
 }
 
+type urlQueryState uint8
+
+const (
+	urlOutsideQuery urlQueryState = iota
+	urlInQueryKey
+	urlInQueryVal
+)
+
 // SplitUrls slices s into all substrings separated by sep and returns a slice of
 // the substrings between those separators.
-// Taking into account that the `=` sign can also be used as a git tag, e.g. `git@github.com/test.git?ref=feature`
+// When sep is "=", "=" signs that separate a URL query parameter key from its value
+// (e.g. `git::https://github.com/org/repo.git?depth=1&ref=v1.0.0=/local/path`) are preserved
+// rather than treated as separators.
 func SplitUrls(s, sep string) []string {
-	masks := map[string]string{
-		"?ref=": "<ref-place-holder>",
+	if sep != "=" {
+		return strings.Split(s, sep)
 	}
 
-	// mask
-	for src, mask := range masks {
-		s = strings.ReplaceAll(s, src, mask)
-	}
+	var (
+		urls   []string
+		start  int
+		state  urlQueryState
+		hasKey bool
+	)
 
-	urls := strings.Split(s, sep)
+	for i := range len(s) {
+		ch := s[i]
 
-	// unmask
-	for i := range urls {
-		for src, mask := range masks {
-			urls[i] = strings.ReplaceAll(urls[i], mask, src)
+		switch state {
+		case urlOutsideQuery:
+			switch ch {
+			case '=':
+				urls = append(urls, s[start:i])
+				start = i + 1
+			case '?':
+				state = urlInQueryKey
+				hasKey = false
+			}
+		case urlInQueryKey:
+			switch ch {
+			case '=':
+				if hasKey {
+					state = urlInQueryVal
+				} else {
+					urls = append(urls, s[start:i])
+					start = i + 1
+					state = urlOutsideQuery
+				}
+			case '&':
+				hasKey = false
+			case '#', ' ', '\t', '\n', '\r':
+				state = urlOutsideQuery
+			default:
+				hasKey = true
+			}
+		case urlInQueryVal:
+			switch ch {
+			case '=':
+				urls = append(urls, s[start:i])
+				start = i + 1
+				state = urlOutsideQuery
+			case '&':
+				state = urlInQueryKey
+				hasKey = false
+			case '#', ' ', '\t', '\n', '\r':
+				state = urlOutsideQuery
+			}
 		}
 	}
 
-	return urls
+	return append(urls, s[start:])
 }
 
 // MergeNamed overrides base entries with same-name override entries, preserving base order and appending new override entries last.
