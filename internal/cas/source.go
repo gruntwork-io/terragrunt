@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -615,6 +616,12 @@ func (c *CAS) linkStoredTree(
 		treeData = dropGitDirEntries(treeData)
 	}
 
+	if opts.componentDir != "" {
+		if treeData, err = c.narrowToComponent(v, treeData, opts.componentDir); err != nil {
+			return err
+		}
+	}
+
 	tree, err := git.ParseTree(treeData, opts.Dir)
 	if err != nil {
 		return fmt.Errorf("parse cached tree %s: %w", key, err)
@@ -630,6 +637,92 @@ func (c *CAS) linkStoredTree(
 	}
 
 	return c.linkIncludedGitFiles(ctx, l, v, opts, key, linkOpts)
+}
+
+// narrowToComponent returns the lines of treeData under dir, or all of them
+// when the component there may need the rest of the tree: it may rewrite its
+// sources, or it is not made of regular files alone.
+func (c *CAS) narrowToComponent(v *venv.Venv, treeData []byte, dir string) ([]byte, error) {
+	kept, ok := regularFilesUnder(treeData, dir)
+	if !ok {
+		return treeData, nil
+	}
+
+	tree, err := git.ParseTree(kept, dir)
+	if err != nil {
+		return nil, fmt.Errorf("parse tree of %s: %w", dir, err)
+	}
+
+	blobs := NewContent(c.blobStore)
+
+	for _, entry := range tree.Entries() {
+		if entry.Path != dir+"/terragrunt.stack.hcl" && entry.Path != dir+"/terragrunt.hcl" {
+			continue
+		}
+
+		content, err := blobs.Read(v, entry.Hash)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", entry.Path, err)
+		}
+
+		if mayRewriteSources(content) {
+			return treeData, nil
+		}
+	}
+
+	return kept, nil
+}
+
+// gitRegularFileModePrefix opens the mode of a regular file in a tree line,
+// executable or not.
+var gitRegularFileModePrefix = []byte("100")
+
+// regularFilesUnder returns the lines of treeData under dir. It reports false
+// when there are none, and when one is a symlink, a submodule or a path git
+// quoted, which [git.ParseTree] does not unquote.
+func regularFilesUnder(treeData []byte, dir string) ([]byte, bool) {
+	var (
+		prefix = []byte(dir + "/")
+		kept   []byte
+	)
+
+	for line := range bytes.SplitSeq(treeData, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+
+		path, quoted, ok := treeLinePath(line)
+		if !ok {
+			return nil, false
+		}
+
+		if !bytes.HasPrefix(path, prefix) {
+			continue
+		}
+
+		if quoted || !bytes.HasPrefix(line, gitRegularFileModePrefix) {
+			return nil, false
+		}
+
+		kept = append(kept, line...)
+		kept = append(kept, '\n')
+	}
+
+	return kept, len(kept) > 0
+}
+
+// treeLinePath returns the path in a tree line and whether git quoted it. It
+// reports false when the line has no path it can read.
+func treeLinePath(line []byte) (path []byte, quoted, ok bool) {
+	_, path, ok = bytes.Cut(line, []byte{'\t'})
+	if !ok || !bytes.HasPrefix(path, []byte{'"'}) {
+		return path, false, ok
+	}
+
+	// Git quotes like C, and Go reads every escape it uses.
+	unquoted, err := strconv.Unquote(string(path))
+
+	return []byte(unquoted), true, err == nil
 }
 
 // gitDirEntryPrefix is the tab that opens a tree line's path field

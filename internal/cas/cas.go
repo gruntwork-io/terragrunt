@@ -51,6 +51,11 @@ type CloneOptions struct {
 	// uses the SSH identity already available to it.
 	SSHKey string
 
+	// componentDir is the slash-separated directory of the one unit or stack
+	// the caller reads. Only its files are materialized when it needs no others.
+	// If empty, the whole tree is materialized.
+	componentDir string
+
 	// IncludedGitFiles names files from the source repository's git
 	// directory to write under .git in the target directory. If empty,
 	// no .git directory is written. Ingest records each file against the
@@ -103,6 +108,16 @@ func WithDepth(depth int) CloneOption {
 // WithMutable sets [CloneOptions.Mutable].
 func WithMutable(mutable bool) CloneOption {
 	return func(o *CloneOptions) { o.Mutable = mutable }
+}
+
+// withComponentDir narrows a clone to the component at dir. The repository root
+// and paths outside the repository are ignored.
+func withComponentDir(dir string) CloneOption {
+	return func(o *CloneOptions) {
+		if dir = filepath.Clean(dir); filepath.IsLocal(dir) && dir != "." {
+			o.componentDir = filepath.ToSlash(dir)
+		}
+	}
 }
 
 // WithSSHKey sets [CloneOptions.SSHKey].

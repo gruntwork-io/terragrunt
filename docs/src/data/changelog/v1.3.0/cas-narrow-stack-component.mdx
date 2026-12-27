@@ -1,0 +1,17 @@
+---
+version: "v1.3.0"
+category: "performance-improvements"
+---
+
+#### Faster stack generation from large catalogs
+
+To generate a unit or stack, Terragrunt copied the whole catalog it comes from to a temporary directory, kept the directory of that unit or stack, and deleted the rest. It now copies only that directory. This makes `stack generate` faster, and also `find` and `list` with a Git filter, which generate every stack twice.
+
+Terragrunt still copies the whole catalog when the unit or stack uses `update_source_with_cas`, or when its directory contains a symlink or, in a Git catalog, a submodule.
+
+Generating 40 units from a catalog of 1,000 files, measured on an Apple M4 Pro:
+
+| Catalog | Before | After |
+| --- | --- | --- |
+| Git | 10.0 s | 0.3 s |
+| Local directory | 13.5 s | 0.2 s |

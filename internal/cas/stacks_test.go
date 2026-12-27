@@ -2,6 +2,7 @@ package cas_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,6 +333,118 @@ func TestProcessStackComponent_UnitSourceSyntheticTreeContainsSiblings(t *testin
 // behavior for terraform.source values that omit "//". The synthetic tree
 // should contain only the leaf module's files and the rewritten CAS ref must
 // have no //subdir tail.
+// TestProcessStackComponent_NarrowsSelfContainedComponent pins that a component
+// that reads nothing outside its own directory is materialized alone, and that
+// every other component still gets the whole repository.
+func TestProcessStackComponent_NarrowsSelfContainedComponent(t *testing.T) {
+	t.Parallel()
+
+	const (
+		outside    = "modules/vpc/main.tf"
+		plain      = "terraform {\n  source = \"../../modules/vpc\"\n}\n"
+		plainStack = "unit \"a\" {\n  source = \"../../units/plain\"\n  path   = \"a\"\n}\n"
+		viaCAS     = "terraform {\n  source = \"../../modules/vpc\"\n\n  update_source_with_cas = true\n}\n"
+	)
+
+	files := map[string][]byte{
+		outside:                                []byte("# vpc"),
+		"units/plain/terragrunt.hcl":           []byte(plain),
+		"units/plain/files/nested/policy.json": []byte("{}"),
+		"units/plain-sibling/terragrunt.hcl":   []byte(plain),
+		"units/via-cas/terragrunt.hcl":         []byte(viaCAS),
+		"units/linked/terragrunt.hcl":          []byte(plain),
+		"stacks/plain/terragrunt.stack.hcl":    []byte(plainStack),
+	}
+
+	newRepo := func(t *testing.T, extra map[string][]byte) string {
+		t.Helper()
+
+		srv, err := git.NewServer()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, srv.Close()) })
+
+		all := maps.Clone(files)
+		maps.Copy(all, extra)
+
+		require.NoError(t, srv.CommitFiles(t.Context(), all, "add fixture"))
+		require.NoError(t, srv.CommitSymlink(t.Context(), "units/linked/main.tf", "../../"+outside, "add link"))
+
+		url, err := srv.Start(t.Context())
+		require.NoError(t, err)
+
+		return url
+	}
+
+	tests := []struct {
+		extra     map[string][]byte
+		name      string
+		dir       string
+		wantFiles []string
+		wantWhole bool
+	}{
+		{name: "self-contained unit", dir: "units/plain", wantFiles: []string{"terragrunt.hcl", "files/nested/policy.json"}},
+		{name: "self-contained stack", dir: "stacks/plain", wantFiles: []string{"terragrunt.stack.hcl"}},
+		{name: "directory without a unit or stack", dir: "modules/vpc", wantFiles: []string{"main.tf"}},
+		{name: "unclean directory", dir: "units/./plain/", wantFiles: []string{"terragrunt.hcl"}},
+		{name: "source rewritten through CAS", dir: "units/via-cas", wantFiles: []string{"terragrunt.hcl"}, wantWhole: true},
+		{
+			name:      "symlink out of the directory",
+			dir:       "units/linked",
+			wantFiles: []string{"terragrunt.hcl", "main.tf"},
+			wantWhole: true,
+		},
+		{
+			name:      "path git quotes",
+			dir:       "units/plain",
+			extra:     map[string][]byte{"units/plain/caf\u00e9.txt": []byte("x")},
+			wantFiles: []string{"terragrunt.hcl"},
+			wantWhole: true,
+		},
+		{
+			name:      "path git quotes outside the directory",
+			dir:       "units/plain",
+			extra:     map[string][]byte{"docs/caf\u00e9.txt": []byte("x")},
+			wantFiles: []string{"terragrunt.hcl"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+			c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath), cas.WithCloneDepth(-1))
+			require.NoError(t, err)
+
+			source := newRepo(t, tt.extra) + "//" + tt.dir + "?ref=main"
+
+			result, err := c.ProcessStackComponent(
+				t.Context(),
+				logger.CreateLogger(),
+				venvtest.NewOSWithEmptyEnv(),
+				source,
+				"unit",
+			)
+			require.NoError(t, err)
+
+			defer result.Cleanup()
+
+			for _, name := range tt.wantFiles {
+				assert.FileExists(t, filepath.Join(result.ContentDir, filepath.FromSlash(name)))
+			}
+
+			repoRoot := filepath.Dir(filepath.Dir(result.ContentDir))
+			if tt.wantWhole {
+				assert.FileExists(t, filepath.Join(repoRoot, filepath.FromSlash(outside)))
+
+				return
+			}
+
+			assert.NoFileExists(t, filepath.Join(repoRoot, "units", "plain-sibling", "terragrunt.hcl"))
+		})
+	}
+}
+
 func TestProcessStackComponent_UnitSourceWithoutDoubleSlash(t *testing.T) {
 	t.Parallel()
 
