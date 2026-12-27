@@ -31,6 +31,7 @@ type Server struct {
 	workDir     string // non-bare clone used for mutations
 	gitPath     string
 	mounts      []serverMount
+	initArgs    []string // git init arguments shared by both repositories
 }
 
 type serverMount struct {
@@ -38,8 +39,19 @@ type serverMount struct {
 	bareDir string
 }
 
+// ServerOption configures the repository [NewServer] creates.
+type ServerOption func(*Server)
+
+// WithObjectFormat creates the repository in objectFormat, "sha1" or "sha256",
+// instead of git's default.
+func WithObjectFormat(objectFormat string) ServerOption {
+	return func(s *Server) {
+		s.initArgs = append(s.initArgs, "--object-format="+objectFormat)
+	}
+}
+
 // NewServer creates a Server with an empty repository.
-func NewServer() (_ *Server, retErr error) {
+func NewServer(opts ...ServerOption) (_ *Server, retErr error) {
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
 		return nil, fmt.Errorf("git not found on PATH: %w", err)
@@ -60,18 +72,23 @@ func NewServer() (_ *Server, retErr error) {
 		}
 	}()
 
+	// `-b main` pins HEAD in both repos: pushes only ever create
+	// refs/heads/main, and a bare HEAD left at git's built-in default
+	// (master) would dangle, so clones and ls-remote would not see HEAD.
 	s := &Server{
 		projectRoot: projectRoot,
 		gitPath:     gitPath,
+		initArgs:    []string{"init", "-b", "main"},
+	}
+
+	for _, opt := range opts {
+		opt(s)
 	}
 
 	ctx := context.Background()
 	bareDir := filepath.Join(projectRoot, "repo.git")
 
-	// `-b main` pins HEAD in both repos: pushes only ever create
-	// refs/heads/main, and a bare HEAD left at git's built-in default
-	// (master) would dangle, so clones and ls-remote would not see HEAD.
-	if err := s.gitIn(ctx, projectRoot, "init", "--bare", "-b", "main", bareDir); err != nil {
+	if err := s.gitIn(ctx, projectRoot, slices.Concat(s.initArgs, []string{"--bare", bareDir})...); err != nil {
 		return nil, fmt.Errorf("init bare repo: %w", err)
 	}
 
@@ -83,7 +100,7 @@ func NewServer() (_ *Server, retErr error) {
 		return nil, fmt.Errorf("create work dir: %w", err)
 	}
 
-	if err := s.gitIn(ctx, workDir, "init", "-b", "main"); err != nil {
+	if err := s.gitIn(ctx, workDir, s.initArgs...); err != nil {
 		return nil, fmt.Errorf("init work dir: %w", err)
 	}
 

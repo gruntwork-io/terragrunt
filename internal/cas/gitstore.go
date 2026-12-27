@@ -38,6 +38,10 @@ const (
 	allRefsRefspec = "+refs/*:refs/*"
 	// fullHistoryDepth tells [git.GitRunner.Fetch] to omit --depth.
 	fullHistoryDepth = 0
+	// gitStoreRepoDir names the bare repository under a per-URL directory.
+	gitStoreRepoDir = "repo"
+	// allRefsPattern makes [git.GitRunner.LsRemote] list every ref.
+	allRefsPattern = "*"
 )
 
 // commitFetchPath names the fetch that brought a pinned commit into a
@@ -59,7 +63,14 @@ const (
 // GitStore keeps one bare git repository per remote URL on disk so CAS cache
 // misses can issue an incremental fetch instead of a fresh shallow clone.
 //
-// Each per-URL repository is gated by an exclusive flock because pack-file
+// Git cannot fetch between repositories of different object formats, so the
+// repository takes the format of its remote. When the one on disk has another
+// format, because the remote was recreated or an earlier Terragrunt chose the
+// format without asking, the store adds a second repository beside it (see
+// [repoSession.open]). The first stays, as it can hold commits the remote no
+// longer serves and lock-free readers may have it open.
+//
+// Each per-URL directory is gated by an exclusive flock because pack-file
 // writes are not safe to interleave with concurrent reads. EnsureRef waits up
 // to [gitStoreLockTimeout] before giving up so the caller can fall back to a
 // temporary clone rather than block indefinitely on a hung holder.
@@ -154,6 +165,10 @@ func (s *GitStore) EnsureRef(
 
 	defer session.cleanup()
 
+	if err := session.open(ctx, DetectHashAlgorithm(hash)); err != nil {
+		return nil, err
+	}
+
 	has, err := session.runner.HasObject(ctx, hash)
 	if err != nil {
 		return nil, err
@@ -205,16 +220,38 @@ func (s *GitStore) EnsureCommit(
 	defer session.cleanup()
 
 	if knownHash != "" {
+		if err := session.open(ctx, DetectHashAlgorithm(knownHash)); err != nil {
+			return nil, err
+		}
+
 		return s.ensureKnownCommit(ctx, session, u, rawRef, knownHash)
 	}
 
-	hash, err := session.runner.RevParseCommit(ctx, rawRef)
-	if err == nil {
-		session.repo.Hash = hash
-		return session.keep(), nil
+	repoPaths, err := s.initializedRepos(gv, u)
+	if err != nil {
+		return nil, err
 	}
 
-	if !errors.Is(err, git.ErrUnknownRevision) {
+	for _, repoPath := range repoPaths {
+		session.use(repoPath)
+
+		hash, err := session.runner.RevParseCommit(ctx, rawRef)
+		if err == nil {
+			session.repo.Hash = hash
+			return session.keep(), nil
+		}
+
+		if !errors.Is(err, git.ErrUnknownRevision) {
+			return nil, err
+		}
+	}
+
+	format, err := remoteObjectFormat(ctx, gv, u, rawRef)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := session.open(ctx, format); err != nil {
 		return nil, err
 	}
 
@@ -222,7 +259,7 @@ func (s *GitStore) EnsureCommit(
 		return nil, err
 	}
 
-	hash, err = session.runner.RevParseCommit(ctx, rawRef)
+	hash, err := session.runner.RevParseCommit(ctx, rawRef)
 	if err != nil {
 		if errors.Is(err, git.ErrUnknownRevision) {
 			return nil, &git.WrappedError{
@@ -297,27 +334,27 @@ func (s *GitStore) ProbeCachedCommit(
 	u redact.URL,
 	rawRef string,
 ) (string, bool) {
-	_, repoPath, _ := s.repoPaths(u)
-
-	initialized, err := bareRepoInitialized(gv.v.FS, repoPath)
-	if err != nil || !initialized {
-		return "", false
-	}
-
-	hash, err := gv.runner.WithWorkDir(repoPath).RevParseCommit(ctx, rawRef)
+	repoPaths, err := s.initializedRepos(gv, u)
 	if err != nil {
 		return "", false
 	}
 
-	// rev-parse falls back to ref lookup when the input is not an
-	// object hash, so a hex-named branch resolves to its tip. Without
-	// this prefix check the probe would mistake those branches for
-	// cached commits and serve stale data when the branch has moved.
-	if !strings.HasPrefix(strings.ToLower(hash), strings.ToLower(rawRef)) {
-		return "", false
+	for _, repoPath := range repoPaths {
+		hash, err := gv.runner.WithWorkDir(repoPath).RevParseCommit(ctx, rawRef)
+		if err != nil {
+			continue
+		}
+
+		// rev-parse falls back to ref lookup when the input is not an
+		// object hash, so a hex-named branch resolves to its tip. Without
+		// this prefix check the probe would mistake those branches for
+		// cached commits and serve stale data when the branch has moved.
+		if strings.HasPrefix(strings.ToLower(hash), strings.ToLower(rawRef)) {
+			return hash, true
+		}
 	}
 
-	return hash, true
+	return "", false
 }
 
 // RootPath returns the directory that contains all per-URL bare repositories.
@@ -333,20 +370,82 @@ func EntryPathForURL(rootPath, url string, alg HashAlgorithm) string {
 	return filepath.Join(rootPath, alg.Sum([]byte(url))[:gitStoreURLHashLen])
 }
 
-func (s *GitStore) repoPaths(u redact.URL) (dir, repo, lockPath string) {
-	dir = EntryPathForURL(s.rootPath, u.Reveal(), gitStoreURLHashAlgorithm)
-	repo = filepath.Join(dir, "repo")
-	lockPath = filepath.Join(dir, "lock")
+// entryDir returns the directory holding the lock and the bare repositories
+// for u.
+func (s *GitStore) entryDir(u redact.URL) string {
+	return EntryPathForURL(s.rootPath, u.Reveal(), gitStoreURLHashAlgorithm)
+}
 
-	return dir, repo, lockPath
+// formatRepoDir names the bare repository in format that sits beside a
+// [gitStoreRepoDir] in another format.
+func formatRepoDir(format HashAlgorithm) string {
+	return gitStoreRepoDir + "-" + string(format)
+}
+
+// initializedRepos returns the paths of the bare repositories the store holds
+// for u, whatever their object format. It takes no lock.
+func (s *GitStore) initializedRepos(gv *GitStoreVenv, u redact.URL) ([]string, error) {
+	dir := s.entryDir(u)
+
+	var paths []string
+
+	for _, name := range []string{gitStoreRepoDir, formatRepoDir(HashSHA1), formatRepoDir(HashSHA256)} {
+		path := filepath.Join(dir, name)
+
+		initialized, err := bareRepoInitialized(gv.v.FS, path)
+		if err != nil {
+			return nil, err
+		}
+
+		if initialized {
+			paths = append(paths, path)
+		}
+	}
+
+	return paths, nil
+}
+
+// remoteObjectFormat returns the object format of u. The length of a full
+// object name in rawRef tells it without asking u. Any other rawRef, such as
+// an abbreviated SHA, does not, so the object names u advertises do.
+func remoteObjectFormat(
+	ctx context.Context,
+	gv *GitStoreVenv,
+	u redact.URL,
+	rawRef string,
+) (_ HashAlgorithm, err error) {
+	if looksLikeFullSHA(rawRef) {
+		return DetectHashAlgorithm(rawRef), nil
+	}
+
+	runner, cleanup, err := gv.runner.OutsideRepo(gv.v)
+	if err != nil {
+		return "", err
+	}
+
+	defer func() {
+		err = errors.Join(err, cleanup())
+	}()
+
+	refs, err := runner.LsRemote(ctx, u.Reveal(), allRefsPattern)
+	if err != nil {
+		return "", err
+	}
+
+	return DetectHashAlgorithm(refs[0].Hash), nil
 }
 
 // bareRepoInitialized reports whether repoPath already holds a bare git
 // repository. Checking for HEAD is enough: `git init --bare` writes it as
-// part of repository setup, so its presence lets acquire skip the
-// per-call init spawn once a store entry exists.
+// part of repository setup, so its presence lets [repoSession.open] skip
+// the per-call init spawn once a store entry exists.
 func bareRepoInitialized(fsys vfs.FS, repoPath string) (bool, error) {
-	return vfs.FileExists(fsys, filepath.Join(repoPath, "HEAD"))
+	initialized, err := vfs.FileExists(fsys, filepath.Join(repoPath, "HEAD"))
+	if err != nil {
+		return false, fmt.Errorf("inspect bare repo %s: %w", repoPath, errors.Join(ErrGitStorePath, err))
+	}
+
+	return initialized, nil
 }
 
 // fetchPinnedCommit brings the commit named by ref into session's bare
@@ -455,12 +554,58 @@ func recordCommitFetchPath(
 // repoSession bundles the locked repo handle, the runner pointed at it,
 // and a deferred-cleanup helper. Callers `defer session.cleanup()` to
 // release the lock on error and call `session.keep()` to promote the
-// handle on success.
+// handle on success. The handle names no repository until
+// [repoSession.open] or [repoSession.use] picks one.
 type repoSession struct {
 	l      log.Logger
+	fs     vfs.FS
 	repo   *GitStoreRepo
 	runner *git.GitRunner
+	dir    string
 	kept   bool
+}
+
+// use points the session at the bare repository at repoPath.
+func (s *repoSession) use(repoPath string) {
+	s.repo.Path = repoPath
+	s.runner = s.runner.WithWorkDir(repoPath)
+}
+
+// open points the session at the bare repository in format: [gitStoreRepoDir],
+// or [formatRepoDir] when the one there has another format. `git init --bare`
+// runs only on first use of a repository; subsequent calls detect HEAD and
+// skip the spawn.
+func (s *repoSession) open(ctx context.Context, format HashAlgorithm) error {
+	s.use(filepath.Join(s.dir, gitStoreRepoDir))
+
+	initialized, err := bareRepoInitialized(s.fs, s.repo.Path)
+	if err != nil {
+		return err
+	}
+
+	if initialized {
+		onDisk, err := s.runner.ObjectFormat(ctx)
+		if err != nil {
+			return err
+		}
+
+		if onDisk == string(format) {
+			return nil
+		}
+
+		s.use(filepath.Join(s.dir, formatRepoDir(format)))
+
+		initialized, err = bareRepoInitialized(s.fs, s.repo.Path)
+		if err != nil || initialized {
+			return err
+		}
+	}
+
+	if err := s.fs.MkdirAll(s.repo.Path, DefaultDirPerms); err != nil {
+		return fmt.Errorf("create bare repo dir %s: %w", s.repo.Path, errors.Join(ErrGitStorePath, err))
+	}
+
+	return s.runner.InitBare(ctx, string(format))
 }
 
 // keep promotes the handle so cleanup is a no-op and the caller owns
@@ -480,8 +625,7 @@ func (s *repoSession) cleanup() {
 }
 
 // acquire claims the per-URL flock and returns a [repoSession] carrying
-// the locked handle. `git init --bare` runs only on first use of a store
-// entry; subsequent calls detect HEAD and skip the spawn.
+// the locked handle.
 func (s *GitStore) acquire(
 	ctx context.Context,
 	gv *GitStoreVenv,
@@ -498,7 +642,7 @@ func (s *GitStore) acquire(
 		)
 	}
 
-	dir, repoPath, lockPath := s.repoPaths(u)
+	dir := s.entryDir(u)
 
 	if err := v.FS.MkdirAll(dir, DefaultDirPerms); err != nil {
 		return nil, fmt.Errorf(
@@ -519,7 +663,7 @@ func (s *GitStore) acquire(
 	}, func() error {
 		var lockErr error
 
-		unlocker, lockErr = vfs.LockContext(lockCtx, v.FS, lockPath)
+		unlocker, lockErr = vfs.LockContext(lockCtx, v.FS, filepath.Join(dir, "lock"))
 
 		return lockErr
 	})
@@ -527,39 +671,11 @@ func (s *GitStore) acquire(
 		return nil, fmt.Errorf("lock git store for %s: %w", u, errors.Join(ErrGitStoreLock, err))
 	}
 
-	session := &repoSession{
+	return &repoSession{
 		l:      l,
-		repo:   &GitStoreRepo{unlocker: unlocker, url: u, Path: repoPath},
-		runner: gv.runner.WithWorkDir(repoPath),
-	}
-
-	if err := v.FS.MkdirAll(repoPath, DefaultDirPerms); err != nil {
-		session.cleanup()
-
-		return nil, fmt.Errorf(
-			"create bare repo dir %s: %w",
-			repoPath,
-			errors.Join(ErrGitStorePath, err),
-		)
-	}
-
-	initialized, err := bareRepoInitialized(v.FS, repoPath)
-	if err != nil {
-		session.cleanup()
-
-		return nil, fmt.Errorf(
-			"inspect bare repo %s: %w",
-			repoPath,
-			errors.Join(ErrGitStorePath, err),
-		)
-	}
-
-	if !initialized {
-		if err := session.runner.InitBare(ctx); err != nil {
-			session.cleanup()
-			return nil, err
-		}
-	}
-
-	return session, nil
+		fs:     v.FS,
+		repo:   &GitStoreRepo{unlocker: unlocker, url: u},
+		runner: gv.runner,
+		dir:    dir,
+	}, nil
 }

@@ -1,0 +1,18 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### The CAS fetches from SHA-256 Git repositories
+
+The [CAS](/features/caching/cas) could not fetch a branch, a tag or the default branch from a Git repository that uses SHA-256:
+
+```text
+fatal: mismatched algorithms: client sha1; server sha256
+```
+
+`stack generate` failed when the catalog used `update_source_with_cas`. Other sources were downloaded without the CAS, with a warning. SHA-1 repositories had the same problem when `init.defaultObjectFormat` or `GIT_DEFAULT_HASH` was set to `sha256`.
+
+Terragrunt now creates each repository in the CAS store with the hash algorithm of its remote. You do not need to clear the store.
+
+The CAS now requires Git 2.29 or later to fetch from a Git repository that is not in its store yet.
