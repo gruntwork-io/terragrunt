@@ -8,6 +8,7 @@ sidebar:
 
 import FileTree from '@components/vendored/starlight/FileTree.astro';
 import { Aside } from '@astrojs/starlight/components';
+import Since from '@components/Since.astro';
 
 For an alternate approach (that is more flexible, but not necessarily always the better solution), you can define explicit stacks using `terragrunt.stack.hcl` files. These are **blueprints** that programmatically generate units at runtime.
 
@@ -457,7 +458,7 @@ When `update_source_with_cas = true` is set:
 1. Terragrunt fetches the catalog once via CAS and stores the content.
 2. It follows relative source paths within the stored catalog.
 3. At each level, it rewrites the `source` attribute to a `cas::` reference (e.g., `cas::sha1:abc123...`) that points to stored CAS content.
-4. Generated `.terragrunt-stack` files contain deterministic CAS references instead of remote URLs.
+4. Generated `.terragrunt-stack` files contain deterministic CAS references instead of remote URLs.<Since version="v1.3.0"> A Git commit generates the same references whether `ref` names it with a branch, a lightweight tag, or a full or abbreviated SHA. An annotated tag has its own hash, so it generates different references.</Since>
 5. Subsequent generation waves resolve `cas::` references directly from the CAS store, with no network access required.
 
 Consumers do not set `update_source_with_cas` themselves. When the source is remote, Terragrunt uses the CAS path automatically. The attribute only has effect inside catalog files, where it flags nested `source` attributes for rewriting.

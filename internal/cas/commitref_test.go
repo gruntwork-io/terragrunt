@@ -214,7 +214,7 @@ func TestCASClone_NonTipCommit(t *testing.T) {
 // TestCASClone_AbbreviatedHexBranchAdvancesAcrossClones pins that a
 // branch whose name happens to be a hex prefix of its own tip is not
 // frozen at the first-fetched tip on subsequent clones. The probe in
-// resolveReference shells out to git rev-parse against the per-URL
+// GitResolver shells out to git rev-parse against the per-URL
 // bare repo, which resolves ref names ahead of object hashes; before
 // the looksLikeFullSHA tightening, an abbreviated hex branch name
 // (e.g. the first 8 chars of its own tip) would pass the probe's
