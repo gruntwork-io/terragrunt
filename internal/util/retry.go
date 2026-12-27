@@ -81,6 +81,9 @@ type FatalError struct {
 }
 
 func (err FatalError) Error() string {
+	if err.Underlying == nil {
+		return "fatal error"
+	}
 	return err.Underlying.Error()
 }
 
