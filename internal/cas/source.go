@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -677,8 +678,8 @@ func (c *CAS) narrowToComponent(v *venv.Venv, treeData []byte, dir string) ([]by
 var gitRegularFileModePrefix = []byte("100")
 
 // regularFilesUnder returns the lines of treeData under dir. It reports false
-// when there are none, when one is a symlink or submodule, and when git quoted
-// any path in the tree, since a quoted path cannot be matched to dir.
+// when there are none, and when one is a symlink, a submodule or a path git
+// quoted, which [git.ParseTree] does not unquote.
 func regularFilesUnder(treeData []byte, dir string) ([]byte, bool) {
 	var (
 		prefix = []byte(dir + "/")
@@ -690,8 +691,8 @@ func regularFilesUnder(treeData []byte, dir string) ([]byte, bool) {
 			continue
 		}
 
-		_, path, ok := bytes.Cut(line, []byte{'\t'})
-		if !ok || bytes.HasPrefix(path, []byte{'"'}) {
+		path, quoted, ok := treeLinePath(line)
+		if !ok {
 			return nil, false
 		}
 
@@ -699,7 +700,7 @@ func regularFilesUnder(treeData []byte, dir string) ([]byte, bool) {
 			continue
 		}
 
-		if !bytes.HasPrefix(line, gitRegularFileModePrefix) {
+		if quoted || !bytes.HasPrefix(line, gitRegularFileModePrefix) {
 			return nil, false
 		}
 
@@ -708,6 +709,20 @@ func regularFilesUnder(treeData []byte, dir string) ([]byte, bool) {
 	}
 
 	return kept, len(kept) > 0
+}
+
+// treeLinePath returns the path in a tree line and whether git quoted it. It
+// reports false when the line has no path it can read.
+func treeLinePath(line []byte) (path []byte, quoted, ok bool) {
+	_, path, ok = bytes.Cut(line, []byte{'\t'})
+	if !ok || !bytes.HasPrefix(path, []byte{'"'}) {
+		return path, false, ok
+	}
+
+	// Git quotes like C, and Go reads every escape it uses.
+	unquoted, err := strconv.Unquote(string(path))
+
+	return []byte(unquoted), true, err == nil
 }
 
 // gitDirEntryPrefix is the tab that opens a tree line's path field

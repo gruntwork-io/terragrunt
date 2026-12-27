@@ -400,6 +400,12 @@ func TestProcessStackComponent_NarrowsSelfContainedComponent(t *testing.T) {
 			wantFiles: []string{"terragrunt.hcl"},
 			wantWhole: true,
 		},
+		{
+			name:      "path git quotes outside the directory",
+			dir:       "units/plain",
+			extra:     map[string][]byte{"docs/caf\u00e9 \"menu\"\t\\.txt": []byte("x")},
+			wantFiles: []string{"terragrunt.hcl"},
+		},
 	}
 
 	for _, tt := range tests {

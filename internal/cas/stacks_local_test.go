@@ -435,6 +435,9 @@ func TestProcessStackComponent_LocalSource_NarrowsSelfContainedComponent(t *test
 		"units/linked/terragrunt.hcl":       plain,
 		"units/initialized/terragrunt.hcl":  plain,
 		"stacks/plain/terragrunt.stack.hcl": "",
+
+		"stacks/unit-dir/terragrunt.stack.hcl":   "",
+		"stacks/unit-dir/terragrunt.hcl/main.tf": "# main",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
@@ -456,6 +459,7 @@ func TestProcessStackComponent_LocalSource_NarrowsSelfContainedComponent(t *test
 		{name: "self-contained unit", dir: "units/plain", wantFile: "files/policy.json"},
 		{name: "self-contained stack", dir: "stacks/plain", wantFile: "terragrunt.stack.hcl"},
 		{name: "directory without a unit or stack", dir: "modules/vpc", wantFile: "main.tf"},
+		{name: "directory named like a unit file", dir: "stacks/unit-dir", wantFile: "terragrunt.hcl/main.tf"},
 		{name: "symlink in an ignored directory", dir: "units/initialized", wantFile: "terragrunt.hcl"},
 		{name: "source rewritten through CAS", dir: "units/via-cas", wantFile: "terragrunt.hcl", wantWhole: true},
 		{name: "symlink out of the directory", dir: "units/linked", wantFile: "main.tf", wantWhole: true},

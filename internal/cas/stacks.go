@@ -831,7 +831,8 @@ func isSelfContained(fsys vfs.FS, src, subdir string) (bool, error) {
 			return filepath.SkipAll
 		}
 
-		if name := d.Name(); filepath.Dir(path) != dir || (name != "terragrunt.stack.hcl" && name != "terragrunt.hcl") {
+		name := d.Name()
+		if d.IsDir() || filepath.Dir(path) != dir || (name != "terragrunt.stack.hcl" && name != "terragrunt.hcl") {
 			return nil
 		}
 
