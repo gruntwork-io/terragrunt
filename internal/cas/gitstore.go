@@ -224,7 +224,7 @@ func (s *GitStore) EnsureCommit(
 			return nil, err
 		}
 
-		return s.ensureKnownCommit(ctx, session, u, rawRef, knownHash)
+		return s.ensureKnownCommit(ctx, gv, session, u, rawRef, knownHash)
 	}
 
 	repoPaths, err := s.initializedRepos(gv, u)
@@ -246,16 +246,7 @@ func (s *GitStore) EnsureCommit(
 		}
 	}
 
-	format, err := remoteObjectFormat(ctx, gv, u, rawRef)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := session.open(ctx, format); err != nil {
-		return nil, err
-	}
-
-	if err := fetchPinnedCommit(ctx, session, u, rawRef); err != nil {
+	if err := fetchPinnedCommit(ctx, gv, session, u, rawRef); err != nil {
 		return nil, err
 	}
 
@@ -283,6 +274,7 @@ func (s *GitStore) EnsureCommit(
 // [fetchPinnedCommit] and rechecks.
 func (s *GitStore) ensureKnownCommit(
 	ctx context.Context,
+	gv *GitStoreVenv,
 	session *repoSession,
 	u redact.URL,
 	rawRef, knownHash string,
@@ -297,7 +289,7 @@ func (s *GitStore) ensureKnownCommit(
 		return session.keep(), nil
 	}
 
-	if err := fetchPinnedCommit(ctx, session, u, knownHash); err != nil {
+	if err := fetchPinnedCommit(ctx, gv, session, u, knownHash); err != nil {
 		return nil, err
 	}
 
@@ -405,19 +397,9 @@ func (s *GitStore) initializedRepos(gv *GitStoreVenv, u redact.URL) ([]string, e
 	return paths, nil
 }
 
-// remoteObjectFormat returns the object format of u. The length of a full
-// object name in rawRef tells it without asking u. Any other rawRef, such as
-// an abbreviated SHA, does not, so the object names u advertises do.
-func remoteObjectFormat(
-	ctx context.Context,
-	gv *GitStoreVenv,
-	u redact.URL,
-	rawRef string,
-) (_ HashAlgorithm, err error) {
-	if looksLikeFullSHA(rawRef) {
-		return DetectHashAlgorithm(rawRef), nil
-	}
-
+// remoteObjectFormat returns the object format of u, read from the object
+// names u advertises.
+func remoteObjectFormat(ctx context.Context, gv *GitStoreVenv, u redact.URL) (_ HashAlgorithm, err error) {
 	runner, cleanup, err := gv.runner.OutsideRepo(gv.v)
 	if err != nil {
 		return "", err
@@ -448,8 +430,8 @@ func bareRepoInitialized(fsys vfs.FS, repoPath string) (bool, error) {
 	return initialized, nil
 }
 
-// fetchPinnedCommit brings the commit named by ref into session's bare
-// repository.
+// fetchPinnedCommit brings the commit named by ref into the bare repository
+// in the object format of u, and leaves session open on it.
 //
 // A full object name is asked for on its own at [pinnedCommitDepth]
 // first, which transfers one commit instead of every ref with its whole
@@ -461,20 +443,45 @@ func bareRepoInitialized(fsys vfs.FS, repoPath string) (bool, error) {
 // a ref name, which git resolves from the ref advertisement rather than
 // from a want line.
 //
+// The length of ref picks the repository for the first fetch only. A SHA-256
+// abbreviated to 40 digits looks like a full SHA-1, so the fallback asks u for
+// its object format.
+//
 // The bare repository is left shallow when the remote serves the commit by
 // name. ls-tree and cat-file, the only readers CAS ingest uses, work at a
 // shallow boundary, and [fetchAllRefs] crosses it for the later ref that
 // needs the history behind it.
-func fetchPinnedCommit(ctx context.Context, session *repoSession, u redact.URL, ref string) error {
-	served, err := fetchBareObject(ctx, session, u, ref)
+func fetchPinnedCommit(
+	ctx context.Context,
+	gv *GitStoreVenv,
+	session *repoSession,
+	u redact.URL,
+	ref string,
+) error {
+	if looksLikeFullSHA(ref) {
+		if err := session.open(ctx, DetectHashAlgorithm(ref)); err != nil {
+			return err
+		}
+
+		served, err := fetchBareObject(ctx, session, u, ref)
+		if err != nil {
+			return err
+		}
+
+		if served {
+			recordCommitFetchPath(ctx, session.l, u, ref, commitFetchShallowSHA)
+
+			return nil
+		}
+	}
+
+	format, err := remoteObjectFormat(ctx, gv, u)
 	if err != nil {
 		return err
 	}
 
-	if served {
-		recordCommitFetchPath(ctx, session.l, u, ref, commitFetchShallowSHA)
-
-		return nil
+	if err := session.open(ctx, format); err != nil {
+		return err
 	}
 
 	if err := fetchAllRefs(ctx, session, u); err != nil {
@@ -508,15 +515,11 @@ func fetchAllRefs(ctx context.Context, session *repoSession, u redact.URL) error
 	return session.runner.Fetch(ctx, u.Reveal(), allRefsRefspec, fullHistoryDepth)
 }
 
-// fetchBareObject asks u for ref as a bare object name and reports
+// fetchBareObject asks u for ref, a full object name, and reports
 // whether the object arrived. A false return means the remote did not serve
 // ref by object name; only an unreadable local repository surfaces as an
 // error.
 func fetchBareObject(ctx context.Context, session *repoSession, u redact.URL, ref string) (bool, error) {
-	if !looksLikeFullSHA(ref) {
-		return false, nil
-	}
-
 	if err := session.runner.Fetch(ctx, u.Reveal(), ref, pinnedCommitDepth); err != nil {
 		// The error includes git's stderr, which can repeat the URL.
 		session.l.Debugf(

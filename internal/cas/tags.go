@@ -3,6 +3,7 @@ package cas
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -104,26 +105,32 @@ func (p *ProbeCache) TagsPath(u redact.URL) string {
 }
 
 // StoredTags lists the tags in the bare repositories for u, and none when the
-// store holds no repository for u. Like [GitStore.ProbeCachedCommit], it
-// takes no lock.
+// store holds no repository for u. When some repositories cannot be listed, it
+// returns the tags of the others along with the error. Like
+// [GitStore.ProbeCachedCommit], it takes no lock.
 func (s *GitStore) StoredTags(ctx context.Context, gv *GitStoreVenv, u redact.URL) ([]git.LsRemoteResult, error) {
 	repoPaths, err := s.initializedRepos(gv, u)
 	if err != nil {
 		return nil, err
 	}
 
-	var tags []git.LsRemoteResult
+	var (
+		tags []git.LsRemoteResult
+		errs []error
+	)
 
 	for _, repoPath := range repoPaths {
 		found, err := gv.runner.WithWorkDir(repoPath).LocalTags(ctx)
 		if err != nil {
-			return nil, err
+			errs = append(errs, err)
+
+			continue
 		}
 
 		tags = append(tags, found...)
 	}
 
-	return tags, nil
+	return tags, errors.Join(errs...)
 }
 
 // RecordTags records refs, a tag listing of u's remote, so [CAS.StoredTags]
@@ -151,8 +158,6 @@ func (c *CAS) StoredTags(ctx context.Context, l log.Logger, v *venv.Venv, u reda
 	stored, err := c.gitStore.StoredTags(ctx, gv, u)
 	if err != nil {
 		l.Debugf("cas: listing tags stored for %s failed: %v", u, err)
-
-		return refs
 	}
 
 	return append(refs, stored...)

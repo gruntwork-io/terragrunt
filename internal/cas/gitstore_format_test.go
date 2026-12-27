@@ -16,8 +16,12 @@ import (
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
 
-// formatAbbrevLen is the length these tests abbreviate commits to.
-const formatAbbrevLen = 12
+const (
+	// formatAbbrevLen is the length these tests abbreviate commits to.
+	formatAbbrevLen = 12
+	// sha1HexLen is the length of a full SHA-1 object name in hex.
+	sha1HexLen = 40
+)
 
 // TestGitStoreEnsureCommit_FollowsRemoteObjectFormat pins that a commit is fetched into a repository in the
 // object format of its remote, not in the one git gives new repositories by default.
@@ -37,6 +41,7 @@ func TestGitStoreEnsureCommit_FollowsRemoteObjectFormat(t *testing.T) {
 			{name: "full commit", raw: commit},
 			{name: "known commit", raw: commit, known: commit},
 			{name: "abbreviated commit", raw: commit[:formatAbbrevLen]},
+			{name: "commit abbreviated to the length of a SHA-1", raw: commit[:sha1HexLen]},
 		} {
 			t.Run(string(tc.format)+"/"+ref.name, func(t *testing.T) {
 				t.Parallel()

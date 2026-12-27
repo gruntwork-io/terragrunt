@@ -564,7 +564,7 @@ func TestExecGitRunner_SubmoduleURLs(t *testing.T) {
 func startCommittedServer(t *testing.T) string {
 	t.Helper()
 
-	srv, err := git.NewServer()
+	srv, err := git.NewServer(git.WithObjectFormat("sha1"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 
