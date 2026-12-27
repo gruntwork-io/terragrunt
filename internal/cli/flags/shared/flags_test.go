@@ -225,6 +225,33 @@ func TestSharedFlagsSetOptions(t *testing.T) {
 			want:     map[string]string{"git::https://example.com/repo.git": "/local/repo"},
 		},
 		{
+			name:     "source map with non-leading ref query param in target",
+			newFlags: sourceMapFlags,
+			args: clihelper.Args{
+				"--source-map",
+				"git::https://example.com/repo.git=git::https://example.com/fork/repo.git?depth=1&ref=v1.0.0",
+			},
+			got: func(opts *options.TerragruntOptions) any { return opts.SourceMap },
+			want: map[string]string{
+				"git::https://example.com/repo.git": "git::https://example.com/fork/repo.git?depth=1&ref=v1.0.0",
+			},
+		},
+		{
+			name:     "source map env var with multiple query params in targets",
+			newFlags: sourceMapFlags,
+			env: map[string]string{
+				"TG_SOURCE_MAP": "git::https://example.com/vpc.git=" +
+					"git::https://example.com/fork/vpc.git?depth=1&ref=v1.0.0," +
+					"git::https://example.com/app.git=" +
+					"git::https://example.com/fork/app.git?ref=v1.0.0&depth=2",
+			},
+			got: func(opts *options.TerragruntOptions) any { return opts.SourceMap },
+			want: map[string]string{
+				"git::https://example.com/vpc.git": "git::https://example.com/fork/vpc.git?depth=1&ref=v1.0.0",
+				"git::https://example.com/app.git": "git::https://example.com/fork/app.git?ref=v1.0.0&depth=2",
+			},
+		},
+		{
 			name:     "tf path by name marks it explicit",
 			newFlags: tfPathFlags,
 			args:     clihelper.Args{"--tf-path", "/usr/local/bin/tofu"},
