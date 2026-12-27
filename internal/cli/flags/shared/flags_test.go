@@ -225,24 +225,30 @@ func TestSharedFlagsSetOptions(t *testing.T) {
 			want:     map[string]string{"git::https://example.com/repo.git": "/local/repo"},
 		},
 		{
-			name:     "source map with non-leading ref query param",
+			name:     "source map with non-leading ref query param in target",
 			newFlags: sourceMapFlags,
-			args:     clihelper.Args{"--source-map", "git::https://example.com/repo.git?depth=1&ref=v1.0.0=/local/repo"},
-			got:      func(opts *options.TerragruntOptions) any { return opts.SourceMap },
-			want:     map[string]string{"git::https://example.com/repo.git?depth=1&ref=v1.0.0": "/local/repo"},
-		},
-		{
-			name:     "source map env var with query params on both sides",
-			newFlags: sourceMapFlags,
-			env: map[string]string{
-				"TG_SOURCE_MAP": "git::https://example.com/vpc.git?depth=1&ref=v1.0.0=" +
-					"git::https://example.com/fork/vpc.git?depth=2&ref=v2.0.0," +
-					"git::https://example.com/app.git?ref=v1.0.0&depth=1=/local/app",
+			args: clihelper.Args{
+				"--source-map",
+				"git::https://example.com/repo.git=git::https://example.com/fork/repo.git?depth=1&ref=v1.0.0",
 			},
 			got: func(opts *options.TerragruntOptions) any { return opts.SourceMap },
 			want: map[string]string{
-				"git::https://example.com/vpc.git?depth=1&ref=v1.0.0": "git::https://example.com/fork/vpc.git?depth=2&ref=v2.0.0",
-				"git::https://example.com/app.git?ref=v1.0.0&depth=1": "/local/app",
+				"git::https://example.com/repo.git": "git::https://example.com/fork/repo.git?depth=1&ref=v1.0.0",
+			},
+		},
+		{
+			name:     "source map env var with multiple query params in targets",
+			newFlags: sourceMapFlags,
+			env: map[string]string{
+				"TG_SOURCE_MAP": "git::https://example.com/vpc.git=" +
+					"git::https://example.com/fork/vpc.git?depth=1&ref=v1.0.0," +
+					"git::https://example.com/app.git=" +
+					"git::https://example.com/fork/app.git?ref=v1.0.0&depth=2",
+			},
+			got: func(opts *options.TerragruntOptions) any { return opts.SourceMap },
+			want: map[string]string{
+				"git::https://example.com/vpc.git": "git::https://example.com/fork/vpc.git?depth=1&ref=v1.0.0",
+				"git::https://example.com/app.git": "git::https://example.com/fork/app.git?ref=v1.0.0&depth=2",
 			},
 		},
 		{

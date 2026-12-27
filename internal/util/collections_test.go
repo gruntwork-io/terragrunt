@@ -426,6 +426,46 @@ func TestSplitUrls(t *testing.T) {
 			expected: []string{"https://example.com/repo.git?ref=v1#frag", "/local/path"},
 		},
 		{
+			desc:     "question mark inside fragment does not enter query state",
+			input:    "https://example.com/repo.git#frag?flag=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git#frag?flag", "/local/path"},
+		},
+		{
+			desc:     "question mark inside fragment after query does not re-enter query state",
+			input:    "https://example.com/repo.git?ref=v1#frag?flag=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?ref=v1#frag?flag", "/local/path"},
+		},
+		{
+			desc:     "question mark inside fragment after valueless query param",
+			input:    "https://example.com/repo.git?flag#frag?other=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?flag#frag?other", "/local/path"},
+		},
+		{
+			desc: "fragment before equals resets query state for rhs url",
+			input: "https://example.com/repo.git#frag?flag=" +
+				"git::https://example.com/other.git?depth=1&ref=v2",
+			sep: "=",
+			expected: []string{
+				"https://example.com/repo.git#frag?flag",
+				"git::https://example.com/other.git?depth=1&ref=v2",
+			},
+		},
+		{
+			desc:     "empty query value before another query param",
+			input:    "https://example.com/repo.git?a=&b=1=/local/path",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?a=&b=1", "/local/path"},
+		},
+		{
+			desc:     "multibyte utf-8 characters in query value and path",
+			input:    "https://example.com/repo.git?depth=1&ref=caf\u00e9=/local/caf\u00e9",
+			sep:      "=",
+			expected: []string{"https://example.com/repo.git?depth=1&ref=caf\u00e9", "/local/caf\u00e9"},
+		},
+		{
 			desc:     "valueless query param before key-value query param",
 			input:    "https://example.com/repo.git?flag&ref=v1=/local/path",
 			sep:      "=",

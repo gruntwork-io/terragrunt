@@ -123,6 +123,7 @@ const (
 	urlOutsideQuery urlQueryState = iota
 	urlInQueryKey
 	urlInQueryVal
+	urlInFragment
 )
 
 // SplitUrls slices s into all substrings separated by sep and returns a slice of
@@ -154,6 +155,8 @@ func SplitUrls(s, sep string) []string {
 			case '?':
 				state = urlInQueryKey
 				hasKey = false
+			case '#':
+				state = urlInFragment
 			}
 		case urlInQueryKey:
 			switch ch {
@@ -167,7 +170,9 @@ func SplitUrls(s, sep string) []string {
 				}
 			case '&':
 				hasKey = false
-			case '#', ' ', '\t', '\n', '\r':
+			case '#':
+				state = urlInFragment
+			case ' ', '\t', '\n', '\r':
 				state = urlOutsideQuery
 			default:
 				hasKey = true
@@ -181,7 +186,18 @@ func SplitUrls(s, sep string) []string {
 			case '&':
 				state = urlInQueryKey
 				hasKey = false
-			case '#', ' ', '\t', '\n', '\r':
+			case '#':
+				state = urlInFragment
+			case ' ', '\t', '\n', '\r':
+				state = urlOutsideQuery
+			}
+		case urlInFragment:
+			switch ch {
+			case '=':
+				urls = append(urls, s[start:i])
+				start = i + 1
+				state = urlOutsideQuery
+			case ' ', '\t', '\n', '\r':
 				state = urlOutsideQuery
 			}
 		}
