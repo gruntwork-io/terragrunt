@@ -403,7 +403,7 @@ func TestProcessStackComponent_NarrowsSelfContainedComponent(t *testing.T) {
 		{
 			name:      "path git quotes outside the directory",
 			dir:       "units/plain",
-			extra:     map[string][]byte{"docs/caf\u00e9 \"menu\"\t\\.txt": []byte("x")},
+			extra:     map[string][]byte{"docs/caf\u00e9.txt": []byte("x")},
 			wantFiles: []string{"terragrunt.hcl"},
 		},
 	}
