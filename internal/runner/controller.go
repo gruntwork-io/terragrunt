@@ -82,7 +82,7 @@ func NewController(q *queue.Queue, units []*component.Unit, opts ...ControllerOp
 	return dr
 }
 
-// Run drains the queue and returns an error summarizing every entry that failed.
+// Run drains the queue until ctx is canceled and returns an error summarizing every entry that did not succeed.
 func (dr *Controller) Run(ctx context.Context, l log.Logger) error {
 	return telemetry.TelemeterFromContext(ctx).
 		Collect(ctx, l, "runner_pool_controller", map[string]any{
@@ -123,6 +123,7 @@ func (dr *Controller) Run(ctx context.Context, l log.Logger) error {
 			default:
 			}
 
+		schedule:
 			for {
 				readyEntries := dr.q.GetReadyWithDependencies()
 				l.Debugf("Runner Pool Controller: found %d readyEntries tasks", len(readyEntries))
@@ -189,8 +190,7 @@ func (dr *Controller) Run(ctx context.Context, l log.Logger) error {
 				select {
 				case <-dr.readyCh:
 				case <-childCtx.Done():
-					wg.Wait()
-					return nil
+					break schedule
 				}
 			}
 
@@ -225,16 +225,22 @@ func (dr *Controller) Run(ctx context.Context, l log.Logger) error {
 					continue
 				}
 
-				if entry.Status == queue.StatusEarlyExit {
+				switch entry.Status {
+				case queue.StatusEarlyExit:
 					failedDep := findFailedDependency(entry)
 					errCollector = append(
 						errCollector,
 						NewUnitEarlyExitError(entry.Component.Path(), failedDep),
 					)
-				}
-
-				if entry.Status == queue.StatusFailed {
+				case queue.StatusFailed:
 					errCollector = append(errCollector, NewUnitFailedError(entry.Component.Path()))
+				case queue.StatusPending,
+					queue.StatusBlocked,
+					queue.StatusReady,
+					queue.StatusRunning:
+					// Only an interrupted run leaves units that never started.
+					errCollector = append(errCollector, NewUnitNotStartedError(entry.Component.Path()))
+				case queue.StatusSucceeded:
 				}
 			}
 
@@ -246,6 +252,11 @@ func (dr *Controller) Run(ctx context.Context, l log.Logger) error {
 				)
 			}
 
-			return errors.Join(errCollector...)
+			err := errors.Join(errCollector...)
+			if err != nil && childCtx.Err() != nil {
+				return NewRunInterruptedError(err)
+			}
+
+			return err
 		})
 }

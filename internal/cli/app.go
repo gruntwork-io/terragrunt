@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/gruntwork-io/terragrunt/internal/runner"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 
@@ -108,7 +109,7 @@ func (app *App) registerGracefullyShutdown(ctx context.Context, l log.Logger, v 
 // config caches, engine state, and module version resolver attached. An
 // interrupt signal cancels ctx.
 //
-// Returns nil when the run ends in [context.Canceled].
+// Returns nil when the run ends in [context.Canceled], unless the error is a [runner.RunInterruptedError].
 func (app *App) RunContext(
 	ctx context.Context,
 	l log.Logger,
@@ -128,11 +129,17 @@ func (app *App) RunContext(
 
 	args = RemoveNoColorFlagDuplicates(args)
 
-	if err := app.App.RunContext(ctx, args); err != nil && !errors.Is(err, context.Canceled) {
+	err := app.App.RunContext(ctx, args)
+
+	if _, interrupted := errors.AsType[runner.RunInterruptedError](err); interrupted {
 		return err
 	}
 
-	return nil
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+
+	return err
 }
 
 // RemoveNoColorFlagDuplicates keeps only the first `--no-color` argument, since the parser rejects
