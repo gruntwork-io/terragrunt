@@ -51,6 +51,11 @@ type CloneOptions struct {
 	// uses the SSH identity already available to it.
 	SSHKey string
 
+	// componentDir is the slash-separated directory of the one unit or stack
+	// the caller reads. Only its files are materialized when it needs no others.
+	// If empty, the whole tree is materialized.
+	componentDir string
+
 	// IncludedGitFiles names files from the source repository's git
 	// directory to write under .git in the target directory. If empty,
 	// no .git directory is written. Ingest records each file against the
@@ -67,11 +72,6 @@ type CloneOptions struct {
 	// directory instead of hard links to the CAS store. The destination tree
 	// becomes safe to edit without corrupting the shared store.
 	Mutable bool
-
-	// componentDir is the slash-separated directory of the one unit or stack
-	// the caller reads. Only its files are materialized when it needs no others.
-	// If empty, the whole tree is materialized.
-	componentDir string
 }
 
 // CloneOption customizes a single [CAS.Clone] invocation. Each option
