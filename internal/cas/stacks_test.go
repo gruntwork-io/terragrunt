@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
+	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -691,4 +693,188 @@ func TestProcessStackComponent_ShorthandSourceReachesClone(t *testing.T) {
 	require.ErrorAs(t, err, &wrapped)
 	assert.Equal(t, "git_ls_remote", wrapped.Op,
 		"failure must originate from ls-remote, proving the URL was handed to git")
+}
+
+// TestProcessStackComponent_ReferencesFollowCommit pins that every spelling of a commit generates the
+// same references, in the hash algorithm of the catalog's repository, even when the temporary
+// directory is inside a repository of the other algorithm.
+func TestProcessStackComponent_ReferencesFollowCommit(t *testing.T) {
+	testCases := []struct {
+		alg      cas.HashAlgorithm
+		otherAlg cas.HashAlgorithm
+	}{
+		{alg: cas.HashSHA1, otherAlg: cas.HashSHA256},
+		{alg: cas.HashSHA256, otherAlg: cas.HashSHA1},
+	}
+
+	for _, tc := range testCases {
+		t.Run(string(tc.alg), func(t *testing.T) {
+			catalogURL, commit := newStackCatalog(t, tc.alg, "catalog")
+
+			surrounding := helpers.TmpDirWOSymlinks(t)
+			require.NoError(t, newFormatRunner(t, tc.otherAlg).WithWorkDir(surrounding).Init(t.Context()))
+			t.Setenv("TMPDIR", surrounding)
+
+			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+
+			want := generateCatalogRefs(t, storePath, catalogURL, commit)
+			assert.Equal(t, "catalog", want.marker)
+
+			for _, ref := range []string{want.stack, want.unit, want.module} {
+				assert.True(t, strings.HasPrefix(ref, cas.CASProtocolPrefix+string(tc.alg)+":"), ref)
+			}
+
+			for _, ref := range []string{commit[:12], "release~0"} {
+				assert.Equal(t, want, generateCatalogRefs(t, storePath, catalogURL, ref), ref)
+			}
+		})
+	}
+}
+
+// TestProcessStackComponent_SameRefTextInTwoCatalogs pins that two catalogs sharing a store keep their
+// own content when a ref that ls-remote cannot resolve has the same text in both.
+func TestProcessStackComponent_SameRefTextInTwoCatalogs(t *testing.T) {
+	t.Parallel()
+
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+
+	for _, marker := range []string{"first", "second"} {
+		catalogURL, _ := newStackCatalog(t, cas.HashSHA1, marker)
+
+		assert.Equal(t, marker, generateCatalogRefs(t, storePath, catalogURL, "release~0").marker)
+	}
+}
+
+// catalogRefs holds what generating the nested stack of a [newStackCatalog] produced: the reference
+// at each level, and the marker of the module they lead to.
+type catalogRefs struct {
+	stack  string
+	unit   string
+	module string
+	marker string
+}
+
+// generateCatalogRefs processes stacks/outer of the catalog at ref, then follows each generated
+// reference through the store at storePath down to the module.
+func generateCatalogRefs(t *testing.T, storePath, catalogURL, ref string) catalogRefs {
+	t.Helper()
+
+	l := logger.CreateLogger()
+	v := venvtest.NewOSWithEmptyEnv()
+
+	c, err := cas.New(v, cas.WithStorePath(storePath))
+	require.NoError(t, err)
+
+	result, err := c.ProcessStackComponent(t.Context(), l, v, catalogURL+"//stacks/outer?ref="+ref, "stack")
+	require.NoError(t, err)
+
+	defer result.Cleanup()
+
+	blockSource := func(dir string) string {
+		content, err := os.ReadFile(filepath.Join(dir, "terragrunt.stack.hcl"))
+		require.NoError(t, err)
+
+		_, blocks, err := cas.ReadStackBlocks(content)
+		require.NoError(t, err)
+		require.Len(t, blocks, 1)
+
+		return blocks[0].Source
+	}
+
+	materialize := func(source string) string {
+		tree, subdir := cas.SplitSourceDoubleSlash(strings.TrimPrefix(source, cas.CASProtocolPrefix))
+
+		hash, err := cas.ParseCASRef(tree)
+		require.NoError(t, err)
+
+		dir := filepath.Join(helpers.TmpDirWOSymlinks(t), "tree")
+		require.NoError(t, c.MaterializeTree(t.Context(), l, v, hash, dir))
+
+		return filepath.Join(dir, subdir)
+	}
+
+	refs := catalogRefs{stack: blockSource(result.ContentDir)}
+	refs.unit = blockSource(materialize(refs.stack))
+
+	unit, err := os.ReadFile(filepath.Join(materialize(refs.unit), "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	refs.module, _, err = cas.ReadTerraformSourceInfo(unit)
+	require.NoError(t, err)
+
+	marker, err := os.ReadFile(filepath.Join(materialize(refs.module), "marker.txt"))
+	require.NoError(t, err)
+
+	refs.marker = string(marker)
+
+	return refs
+}
+
+// newStackCatalog commits a stack nested in a stack, a unit and a module on the branch release of a
+// new repository, and returns its go-getter URL and commit. The module holds marker
+// in marker.txt.
+func newStackCatalog(t *testing.T, alg cas.HashAlgorithm, marker string) (catalogURL, commit string) {
+	t.Helper()
+
+	dir := helpers.TmpDirWOSymlinks(t)
+
+	for name, content := range map[string]string{
+		"stacks/outer/terragrunt.stack.hcl": `stack "inner" {
+  source = "../..//stacks/inner"
+  path   = "inner"
+
+  update_source_with_cas = true
+}
+`,
+		"stacks/inner/terragrunt.stack.hcl": `unit "app" {
+  source = "../..//units/app"
+  path   = "app"
+
+  update_source_with_cas = true
+}
+`,
+		"units/app/terragrunt.hcl": `terraform {
+  source = "../..//modules/app"
+
+  update_source_with_cas = true
+}
+`,
+		"modules/app/marker.txt": marker,
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+
+	// os.Symlink requires special permissions on Windows
+	if runtime.GOOS != osWindows {
+		require.NoError(t, os.Symlink("marker.txt", filepath.Join(dir, "modules", "app", "link.txt")))
+	}
+
+	ctx := t.Context()
+	runner := newFormatRunner(t, alg).WithWorkDir(dir)
+
+	require.NoError(t, runner.Init(ctx))
+	require.NoError(t, runner.ConfigSet(ctx, "user.email", "test@example.com"))
+	require.NoError(t, runner.ConfigSet(ctx, "user.name", "Terragrunt Test"))
+	require.NoError(t, runner.Checkout(ctx, "release", true))
+	require.NoError(t, runner.Add(ctx, "."))
+	require.NoError(t, runner.Commit(ctx, "catalog"))
+
+	commit, err := runner.RevParseCommit(ctx, "HEAD")
+	require.NoError(t, err)
+
+	return "git::" + getter.FileURL(dir).String(), commit
+}
+
+// newFormatRunner returns a runner whose Init creates repositories in the object format alg.
+func newFormatRunner(t *testing.T, alg cas.HashAlgorithm) *git.GitRunner {
+	t.Helper()
+
+	runner, err := git.NewGitRunner(venvtest.NewOSWithEmptyEnv().WithEnv(map[string]string{
+		"GIT_DEFAULT_HASH": string(alg),
+	}))
+	require.NoError(t, err)
+
+	return runner
 }

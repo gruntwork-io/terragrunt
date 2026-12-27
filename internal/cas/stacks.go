@@ -15,7 +15,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/gruntwork-io/terragrunt/internal/detect"
-	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/redact"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -143,23 +142,15 @@ func (c *CAS) ProcessStackComponent(
 
 	cleanURL := redact.NewURL(strings.TrimPrefix(strippedURL.String(), "git::"))
 
-	gv, err := NewGitStoreVenv(v)
-	if err != nil {
+	if _, err := NewGitStoreVenv(v); err != nil {
 		return nil, err
 	}
 
-	// Stack processing derives deterministic CAS keys from refHash, so
-	// abbreviated SHAs would produce keys that depend on the input
-	// shape. Full SHAs are the supported form for commit refs in
-	// stacks; CommitHash returns the user input as-is for the
-	// commit-ref path, and the canonical hash for the symbolic-ref
-	// path.
-	resolved, err := c.resolveReference(ctx, l, gv, cleanURL, ref, params.SSHKey)
-	if err != nil {
+	// [CAS.FetchSource] fetches anyway when its probe fails, so probe here first to fail the stack.
+	_, err = c.newGitResolver(l, v, ref, params.SSHKey).Probe(ctx, cleanURL)
+	if err != nil && !errors.Is(err, ErrNoVersionMetadata) {
 		return nil, fmt.Errorf("failed to resolve reference %q: %w", ref, err)
 	}
-
-	refHash := resolved.CommitHash()
 
 	tempDir, err := vfs.MkdirTemp(v.FS, "", "terragrunt-cas-stack-")
 	if err != nil {
@@ -181,17 +172,12 @@ func (c *CAS) ProcessStackComponent(
 		WithSSHKey(params.SSHKey),
 	}, cloneOpts...)
 
-	if err := c.Clone(ctx, l, v, cleanURL, cloneOpts...); err != nil {
+	// Key the references by the commit, since the same ref text can name different commits in two repositories.
+	commitHash, err := c.clone(ctx, l, v, cleanURL, cloneOpts...)
+	if err != nil {
 		cleanup()
 
 		return nil, fmt.Errorf("failed to CAS clone %q: %w", cleanURL, err)
-	}
-
-	hashAlg, err := detectRepoHashAlgorithm(ctx, v, cloneDir)
-	if err != nil {
-		l.Debugf("Failed to detect object format, defaulting to SHA-1: %v", err)
-
-		hashAlg = HashSHA1
 	}
 
 	contentDir := cloneDir
@@ -219,7 +205,7 @@ func (c *CAS) ProcessStackComponent(
 		return nil, fmt.Errorf("subdir %q not found in cloned repo: %w", subdir, err)
 	}
 
-	inside, err := c.processDirectory(ctx, l, v, cloneDir, contentDir, refHash, hashAlg, 0)
+	inside, err := c.processDirectory(ctx, l, v, cloneDir, contentDir, commitHash, 0)
 	if err != nil {
 		cleanup()
 
@@ -244,7 +230,7 @@ func (c *CAS) ProcessStoredStackComponent(
 ) ([]SourceInsideStack, error) {
 	v.RequireFS()
 
-	inside, err := c.processDirectory(ctx, l, v, root, contentDir, treeKey, DefaultLocalHashAlgorithm, 0)
+	inside, err := c.processDirectory(ctx, l, v, root, contentDir, treeKey, 0)
 	if err != nil {
 		return nil, fmt.Errorf("failed to process stored tree %s for CAS: %w", treeKey, err)
 	}
@@ -254,8 +240,9 @@ func (c *CAS) ProcessStoredStackComponent(
 
 // DeterministicTreeHash returns a deterministic tree hash derived from the
 // given root hash and a path within the root. The root hash is a git commit
-// hash for remote sources, or a content-addressed hash of the local tree for
-// local sources; the algorithm is inferred from the root hash's length.
+// hash for remote Git sources, the tree-store key for other remote sources, or
+// a content-addressed hash of the local tree for local sources; the algorithm
+// is inferred from the root hash's length.
 func DeterministicTreeHash(refHash, pathInRepo string) string {
 	alg := DetectHashAlgorithm(refHash)
 
@@ -301,32 +288,12 @@ func ResolveInRepoSource(repoRoot, dirPath, source string) (string, error) {
 	return resolved, nil
 }
 
-// detectRepoHashAlgorithm queries the git object format of a cloned repository
-// through a runner derived from v.Exec, so callers control the vexec binding.
-func detectRepoHashAlgorithm(
-	ctx context.Context,
-	v *venv.Venv,
-	repoDir string,
-) (HashAlgorithm, error) {
-	runner, err := git.NewGitRunner(v)
-	if err != nil {
-		return "", err
-	}
-
-	format, err := runner.WithWorkDir(repoDir).ObjectFormat(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	return HashAlgorithm(format), nil
-}
-
 // processDirectory recursively processes a stack or unit directory, rewriting
 // sources and creating synthetic CAS entries. It returns the rewritten blocks,
 // at any depth, whose source lies inside the directory of their stack file.
 func (c *CAS) processDirectory(
 	ctx context.Context, l log.Logger, v *venv.Venv,
-	repoRoot, dirPath, refHash string, hashAlg HashAlgorithm, depth int,
+	repoRoot, dirPath, refHash string, depth int,
 ) ([]SourceInsideStack, error) {
 	if depth > maxRewriteDepth {
 		return nil, fmt.Errorf("%w (%d levels): %s", ErrRewriteTooDeep, maxRewriteDepth, dirPath)
@@ -336,11 +303,11 @@ func (c *CAS) processDirectory(
 	unitFile := filepath.Join(dirPath, "terragrunt.hcl")
 
 	if _, err := v.FS.Stat(stackFile); err == nil {
-		return c.processStackFile(ctx, l, v, repoRoot, dirPath, stackFile, refHash, hashAlg, depth)
+		return c.processStackFile(ctx, l, v, repoRoot, dirPath, stackFile, refHash, depth)
 	}
 
 	if _, err := v.FS.Stat(unitFile); err == nil {
-		return nil, c.processUnitFile(l, v, repoRoot, dirPath, unitFile, refHash, hashAlg)
+		return nil, c.processUnitFile(l, v, repoRoot, dirPath, unitFile, refHash)
 	}
 
 	return nil, nil
@@ -353,7 +320,7 @@ func (c *CAS) processDirectory(
 // directory of their stack file.
 func (c *CAS) processStackFile(
 	ctx context.Context, l log.Logger, v *venv.Venv,
-	repoRoot, dirPath, stackFile, refHash string, hashAlg HashAlgorithm, depth int,
+	repoRoot, dirPath, stackFile, refHash string, depth int,
 ) ([]SourceInsideStack, error) {
 	content, err := vfs.ReadFile(v.FS, stackFile)
 	if err != nil {
@@ -401,7 +368,7 @@ func (c *CAS) processStackFile(
 			)
 		}
 
-		nested, err := c.processDirectory(ctx, l, v, repoRoot, targetDir, refHash, hashAlg, depth+1)
+		nested, err := c.processDirectory(ctx, l, v, repoRoot, targetDir, refHash, depth+1)
 		if err != nil {
 			return nil, fmt.Errorf(
 				"%w: failed to process %s %q source: %w",
@@ -414,7 +381,7 @@ func (c *CAS) processStackFile(
 
 		inside = append(inside, nested...)
 
-		synthHash, err := c.buildSyntheticTree(l, v, targetDir, refHash, repoRoot, hashAlg)
+		synthHash, err := c.buildSyntheticTree(l, v, targetDir, refHash, repoRoot)
 		if err != nil {
 			return nil, fmt.Errorf(
 				"%w: failed to build synthetic tree for %s %q: %w",
@@ -477,7 +444,6 @@ func (c *CAS) processUnitFile(
 	l log.Logger,
 	v *venv.Venv,
 	repoRoot, dirPath, unitFile, refHash string,
-	hashAlg HashAlgorithm,
 ) error {
 	content, err := vfs.ReadFile(v.FS, unitFile)
 	if err != nil {
@@ -519,7 +485,7 @@ func (c *CAS) processUnitFile(
 		}
 	}
 
-	synthHash, err := c.buildSyntheticTree(l, v, treeDir, refHash, repoRoot, hashAlg)
+	synthHash, err := c.buildSyntheticTree(l, v, treeDir, refHash, repoRoot)
 	if err != nil {
 		return fmt.Errorf("%w: failed to build synthetic tree for terraform source %q: %w", ErrRewriteIncomplete, source, err)
 	}
@@ -545,17 +511,18 @@ func (c *CAS) processUnitFile(
 
 // buildSyntheticTree creates a synthetic CAS tree entry for a directory. It
 // hashes every file, stores the blobs, and writes a tree object into the synth
-// store. The resulting tree hash is deterministic: hashAlg(refHash + relPathInRepo).
+// store under its [DeterministicTreeHash]. Blobs use the algorithm of refHash too.
 //
 // Symlinks are stored as 120000 entries whose blob is the link target string.
 // [vfs.ValidateSymlinkTarget] rejects targets that escape dirPath, since the
 // CAS protocol getter materializes synthetic trees into a self-contained
 // destination directory and any escape would dangle.
 func (c *CAS) buildSyntheticTree(
-	l log.Logger, v *venv.Venv, dirPath, refHash, repoRoot string, hashAlg HashAlgorithm,
+	l log.Logger, v *venv.Venv, dirPath, refHash, repoRoot string,
 ) (string, error) {
 	var treeData []byte
 
+	hashAlg := DetectHashAlgorithm(refHash)
 	blobContent := NewContent(c.blobStore)
 
 	err := vfs.WalkDir(v.FS, dirPath, func(path string, d fs.DirEntry, walkErr error) error {
@@ -626,7 +593,7 @@ func (c *CAS) buildSyntheticTree(
 
 	relPathInRepo = strings.ReplaceAll(relPathInRepo, string(filepath.Separator), "/")
 
-	treeHash := hashAlg.Sum([]byte(refHash + relPathInRepo))
+	treeHash := DeterministicTreeHash(refHash, relPathInRepo)
 
 	synthContent := NewContent(c.synthStore)
 	if err := synthContent.Ensure(l, v, treeHash, treeData, StoredFilePerms); err != nil {
@@ -766,7 +733,6 @@ func (c *CAS) processLocalStackComponent(
 		repoRoot,
 		contentDir,
 		rootHash,
-		DefaultLocalHashAlgorithm,
 		0,
 	)
 	if err != nil {

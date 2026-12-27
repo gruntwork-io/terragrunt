@@ -526,6 +526,19 @@ func (c *CAS) Clone(
 	u redact.URL,
 	options ...CloneOption,
 ) error {
+	_, err := c.clone(ctx, l, v, u, options...)
+
+	return err
+}
+
+// clone does the work of [CAS.Clone] and returns the full hash of the commit it linked.
+func (c *CAS) clone(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	u redact.URL,
+	options ...CloneOption,
+) (string, error) {
 	v.RequireFS()
 	v.RequireExec()
 
@@ -539,7 +552,7 @@ func (c *CAS) Clone(
 
 	resolver := c.newGitResolver(l, v, opts.Branch, opts.SSHKey)
 
-	_, err := c.FetchSource(ctx, l, v, &clonedOpts, SourceRequest{
+	return c.FetchSource(ctx, l, v, &clonedOpts, SourceRequest{
 		Scheme:       gitScheme,
 		URL:          u,
 		Resolver:     resolver,
@@ -547,8 +560,6 @@ func (c *CAS) Clone(
 		Attrs:        map[string]any{"branch": opts.Branch},
 		ProbeCaching: ProbeCachedByResolver,
 	})
-
-	return err
 }
 
 // EnsureBlob stores the blob named by hash unless the store already has
@@ -884,11 +895,10 @@ func (c *CAS) prepareTargetDirectory(dir string, u redact.URL) string {
 	return filepath.Clean(targetDir)
 }
 
-// resolvedRef is a sealed sum type returned by [CAS.resolveReference]:
+// resolvedRef is a sealed sum type naming the commit to ingest:
 // [symbolicRef] when ls-remote canonicalized the input, [commitRef]
 // otherwise.
 type resolvedRef interface {
-	CommitHash() string
 	// knownHash returns the canonical commit hash when resolution already
 	// produced one, and "" when only a fetch can produce it.
 	knownHash() string
@@ -904,9 +914,6 @@ type symbolicRef struct {
 	Hash     string // canonical commit hash
 }
 
-// CommitHash returns the canonical commit hash ls-remote resolved.
-func (r *symbolicRef) CommitHash() string { return r.Hash }
-
 func (r *symbolicRef) knownHash() string { return r.Hash }
 
 func (r *symbolicRef) origin() (redact.URL, string) { return r.URL, r.Branch }
@@ -920,62 +927,20 @@ type commitRef struct {
 	// RawRef is the user-supplied ref. Any form `git rev-parse` accepts
 	// works (full SHA, abbreviated SHA, name ls-remote did not match).
 	RawRef string
-	// Hash is the canonical SHA when [GitStore.ProbeCachedCommit]
-	// resolved RawRef locally before reaching ls-remote; empty
-	// otherwise. Lets downstream code skip a redundant rev-parse.
+	// Hash is the canonical SHA when the caller already knows it, as a
+	// submodule's gitlink does; empty otherwise. Lets downstream code
+	// skip a redundant rev-parse.
 	Hash string
 }
-
-// CommitHash returns the user-supplied ref, not r.Hash. Stacks key the
-// CAS on this value, and the key must not depend on whether the central
-// git store happened to have the commit cached.
-func (r *commitRef) CommitHash() string { return r.RawRef }
 
 func (r *commitRef) knownHash() string { return r.Hash }
 
 func (r *commitRef) origin() (redact.URL, string) { return r.URL, r.RawRef }
 
-// resolveReference resolves branch into a [resolvedRef] via [GitResolver].
-//
-// Full-length SHAs (40 or 64 hex chars) are checked against the local git
-// store first so previously-cloned commits resolve offline; online an
-// abbreviated SHA skips that check to avoid mistaking a hex-named branch
-// tip for the SHA prefix and freezing the branch at its first-fetched tip
-// (see [looksLikeFullSHA]). Offline there is no moving tip to track and
-// the alternative is a failed run, so the store answers an abbreviated
-// SHA too, still as a [commitRef] so the stack key stays the ref the user
-// wrote.
-func (c *CAS) resolveReference(
-	ctx context.Context,
-	l log.Logger,
-	gv *GitStoreVenv,
-	u redact.URL,
-	branch, sshKey string,
-) (resolvedRef, error) {
-	if looksLikeFullSHA(branch) || c.probeMode == ProbeModeOffline {
-		if hash, ok := c.gitStore.ProbeCachedCommit(ctx, gv, u, branch); ok {
-			return &commitRef{URL: u, RawRef: branch, Hash: hash}, nil
-		}
-	}
-
-	resolver := c.newGitResolver(l, gv.v, branch, sshKey)
-
-	key, err := resolver.Probe(ctx, u)
-	if err != nil {
-		if errors.Is(err, ErrNoVersionMetadata) {
-			return &commitRef{URL: u, RawRef: branch}, nil
-		}
-
-		return nil, err
-	}
-
-	return &symbolicRef{URL: u, Branch: branch, FetchRef: resolver.fetchName(), Hash: key}, nil
-}
-
 // looksLikeFullSHA reports whether s is exactly 40 or 64 hex characters,
 // the canonical lengths for SHA-1 and SHA-256 commit hashes. Abbreviations
 // are intentionally rejected; see the offline-probe rationale on
-// [CAS.resolveReference].
+// [GitResolver.storeProbe].
 func looksLikeFullSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
