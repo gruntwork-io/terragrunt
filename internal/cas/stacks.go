@@ -172,8 +172,8 @@ func (c *CAS) ProcessStackComponent(
 		WithSSHKey(params.SSHKey),
 	}, cloneOpts...)
 
-	// Key the references by the commit, since the same ref text can name different commits in two repositories.
-	commitHash, err := c.clone(ctx, l, v, cleanURL, cloneOpts...)
+	// Key the references by the resolved hash, since the same ref text can name different commits in two repositories.
+	refHash, err := c.clone(ctx, l, v, cleanURL, cloneOpts...)
 	if err != nil {
 		cleanup()
 
@@ -205,7 +205,7 @@ func (c *CAS) ProcessStackComponent(
 		return nil, fmt.Errorf("subdir %q not found in cloned repo: %w", subdir, err)
 	}
 
-	inside, err := c.processDirectory(ctx, l, v, cloneDir, contentDir, commitHash, 0)
+	inside, err := c.processDirectory(ctx, l, v, cloneDir, contentDir, refHash, 0)
 	if err != nil {
 		cleanup()
 
@@ -239,10 +239,10 @@ func (c *CAS) ProcessStoredStackComponent(
 }
 
 // DeterministicTreeHash returns a deterministic tree hash derived from the
-// given root hash and a path within the root. The root hash is a git commit
-// hash for remote Git sources, the tree-store key for other remote sources, or
-// a content-addressed hash of the local tree for local sources; the algorithm
-// is inferred from the root hash's length.
+// given root hash and a path within the root. The root hash is the hash
+// the ref resolved to for remote Git sources, the tree-store key for other
+// remote sources, or a content-addressed hash of the local tree for local
+// sources; the algorithm is inferred from the root hash's length.
 func DeterministicTreeHash(refHash, pathInRepo string) string {
 	alg := DetectHashAlgorithm(refHash)
 

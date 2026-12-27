@@ -531,7 +531,8 @@ func (c *CAS) Clone(
 	return err
 }
 
-// clone does the work of [CAS.Clone] and returns the full hash of the commit it linked.
+// clone does the work of [CAS.Clone] and returns the full hash the ref resolved to:
+// the tag object for an annotated tag, and the commit for any other ref.
 func (c *CAS) clone(
 	ctx context.Context,
 	l log.Logger,

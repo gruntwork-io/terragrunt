@@ -695,9 +695,9 @@ func TestProcessStackComponent_ShorthandSourceReachesClone(t *testing.T) {
 		"failure must originate from ls-remote, proving the URL was handed to git")
 }
 
-// TestProcessStackComponent_ReferencesFollowCommit pins that every spelling of a commit generates the
-// same references, in the hash algorithm of the catalog's repository, even when the temporary
-// directory is inside a repository of the other algorithm.
+// TestProcessStackComponent_ReferencesFollowCommit pins that a full SHA, an abbreviated SHA and a
+// revision of one commit generate the same references, in the hash algorithm of the catalog's
+// repository, even when the temporary directory is inside a repository of the other algorithm.
 func TestProcessStackComponent_ReferencesFollowCommit(t *testing.T) {
 	testCases := []struct {
 		alg      cas.HashAlgorithm
