@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Interrupted `run --all` exits with an error
+
+When `run --all` received an interrupt signal such as `SIGINT` or `SIGTERM`, it waited for the units in flight, printed a run summary, and exited with 0, even if units had failed or never ran. A script or CI job could take the interrupted run for a complete one.
+
+An interrupted run now reports the units that failed or did not run and exits with a non-zero code. It still exits with 0 when every unit succeeded despite the signal.

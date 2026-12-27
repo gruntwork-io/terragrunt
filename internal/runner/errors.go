@@ -10,6 +10,38 @@ import (
 // ErrRunnerNotSet is returned when a [Controller] is run without a [UnitRunnerFunc].
 var ErrRunnerNotSet = errors.New("runner pool controller: runner is not set, cannot run")
 
+// RunInterruptedError reports a run that was canceled before every unit succeeded.
+type RunInterruptedError struct {
+	Err error // The errors of the units that failed or never ran
+}
+
+func (e RunInterruptedError) Error() string {
+	return fmt.Sprintf("The run was interrupted before all units succeeded:\n%v", e.Err)
+}
+
+func (e RunInterruptedError) Unwrap() error {
+	return e.Err
+}
+
+// NewRunInterruptedError creates a new RunInterruptedError.
+func NewRunInterruptedError(err error) error {
+	return RunInterruptedError{Err: err}
+}
+
+// UnitNotStartedError reports a unit that never ran because the run was interrupted.
+type UnitNotStartedError struct {
+	UnitPath string
+}
+
+func (e UnitNotStartedError) Error() string {
+	return fmt.Sprintf("Unit '%s' did not run because the run was interrupted", e.UnitPath)
+}
+
+// NewUnitNotStartedError creates a new UnitNotStartedError.
+func NewUnitNotStartedError(unitPath string) error {
+	return UnitNotStartedError{UnitPath: unitPath}
+}
+
 // UnitEarlyExitError reports a unit that never ran because a dependency failed.
 type UnitEarlyExitError struct {
 	UnitPath         string

@@ -293,6 +293,82 @@ func TestRunnerPool_ContextCancelled(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+func TestRunnerPool_ContextCancelledBeforeDependentStarts(t *testing.T) {
+	t.Parallel()
+
+	errUnit := errors.New("unit failed")
+
+	testCases := []struct {
+		unitErr   error
+		assertErr func(t *testing.T, err error)
+		name      string
+	}{
+		{
+			name: "unit in flight succeeds",
+			assertErr: func(t *testing.T, err error) {
+				t.Helper()
+
+				var notStarted runner.UnitNotStartedError
+
+				require.ErrorAs(t, err, &notStarted)
+				assert.Equal(t, "B", notStarted.UnitPath)
+			},
+		},
+		{
+			name:    "unit in flight fails",
+			unitErr: errUnit,
+			assertErr: func(t *testing.T, err error) {
+				t.Helper()
+
+				var earlyExit runner.UnitEarlyExitError
+
+				require.ErrorIs(t, err, errUnit)
+				require.ErrorAs(t, err, &earlyExit)
+				assert.Equal(t, "B", earlyExit.UnitPath)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				units := buildComponentUnits([]string{"A", "B"}, map[string][]string{"B": {"A"}})
+
+				q, err := queue.NewQueue(component.Components{units[0], units[1]})
+				require.NoError(t, err)
+
+				ctx, cancel := context.WithCancel(config.WithCaches(t.Context()))
+				release := make(chan struct{})
+
+				dagRunner := runner.NewController(
+					q,
+					units,
+					runner.WithRunner(func(context.Context, *component.Unit) error {
+						<-release
+
+						return tc.unitErr
+					}),
+				)
+
+				done := make(chan error, 1)
+
+				go func() { done <- dagRunner.Run(ctx, logger.CreateLogger()) }()
+
+				synctest.Wait()
+				cancel()
+				synctest.Wait()
+				close(release)
+
+				err = <-done
+				require.ErrorAs(t, err, new(runner.RunInterruptedError))
+				tc.assertErr(t, err)
+			})
+		})
+	}
+}
+
 // Helper to build a more complex dependency graph:
 //
 //	   A
