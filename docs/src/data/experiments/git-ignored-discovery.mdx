@@ -31,7 +31,7 @@ Provide your feedback in the [#7566 issue](https://github.com/gruntwork-io/terra
 
 To transition the `git-ignored-discovery` feature to a stable release, the following must be addressed:
 
-- [ ] Confirm the kept paths cover the common layouts: `.terragrunt-stack` output, and `no_dot_terragrunt_stack` units generated beside a stack file into Git-ignored directories.
+- [ ] Confirm the kept paths cover the common layouts: `.terragrunt-stack` output, and `no_dot_terragrunt_stack` units generated beside a stack file into Git-ignored directories. Such a unit is left out today when it sits more than one level below its stack file.
 - [ ] Decide whether configurations in submodules and nested repositories, which Git does not evaluate from the enclosing repository, should be left out too.
 - [ ] Decide whether a path reached through a symlink should be matched by its resolved path, so a symlinked copy of an ignored package is left out as well.
 - [ ] Decide whether the setting should be committable to a repository, for example as a filter attribute, instead of a per-command flag.

@@ -2,7 +2,9 @@ package discovery
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/gruntwork-io/terragrunt/internal/git"
@@ -10,7 +12,6 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
-	"github.com/gruntwork-io/terragrunt/pkg/log"
 )
 
 // gitIgnoredPaths are the paths Git ignores around one working directory, as
@@ -19,9 +20,8 @@ import (
 // itself. Tracked paths are never listed, so a unit force-added under an
 // ignored directory stays discovered. A nil *gitIgnoredPaths skips nothing.
 type gitIgnoredPaths struct {
-	// The pointer fields come first, which keeps the struct's pointer-bearing prefix short (govet fieldalignment).
-	ignored map[string]struct{}
-	resolve func(string) string
+	ignored git.TreePaths
+	paths   *vfs.PathResolver
 
 	// repoRoot is symlink-resolved, like the paths the walk looks up.
 	repoRoot string
@@ -29,81 +29,51 @@ type gitIgnoredPaths struct {
 
 // newGitIgnoredPaths lists the paths Git ignores around workingDir for one
 // discovery. The paths are read once, so a run decides the same way however the
-// tree changes under it. It returns nil, skipping nothing, when the list cannot
-// be read (outside a repository, or when Git fails) or when Git ignores the
-// working directory or the walkRoot the walk starts from. A run must not fail
-// over missing checkout metadata, so that case only gives up the skipping.
+// tree changes under it. It returns nil, skipping nothing, when Git ignores the
+// working directory or the walkRoot the walk starts from.
 func newGitIgnoredPaths(
 	ctx context.Context,
-	l log.Logger,
 	v *venv.Venv,
 	workingDir string,
 	walkRoot string,
 	paths *vfs.PathResolver,
-) *gitIgnoredPaths {
-	giveUp := func(err error) *gitIgnoredPaths {
-		l.Warnf("Discovery: not skipping Git-ignored paths: %v", err)
-		return nil
-	}
-
+) (*gitIgnoredPaths, error) {
 	runner, err := git.NewGitRunner(v)
 	if err != nil {
-		return giveUp(err)
+		return nil, err
 	}
 
 	ignored, err := runner.WithWorkDir(workingDir).LsFilesIgnored(ctx, v)
 	if err != nil {
-		return giveUp(err)
+		return nil, err
 	}
 
 	root, err := git.GoRepoRoot(ctx, v, workingDir)
 	if err != nil {
-		return giveUp(err)
+		return nil, err
 	}
 
-	skipped := make(map[string]struct{}, len(ignored))
+	// Generated units are discovered wherever Git files them.
+	maps.DeleteFunc(ignored, func(path string, _ struct{}) bool {
+		return isStackOutput(path) || besideStackFile(v.FS, root, path)
+	})
 
-	for path := range ignored {
-		// Generated units are discovered wherever Git files them.
-		if isStackOutput(path) || besideStackFile(v.FS, root, path) {
-			continue
-		}
-
-		skipped[path] = struct{}{}
-	}
-
-	g := &gitIgnoredPaths{
-		repoRoot: paths.Resolve(root),
-		ignored:  skipped,
-		resolve:  paths.Resolve,
-	}
+	g := &gitIgnoredPaths{repoRoot: paths.Resolve(root), ignored: ignored, paths: paths}
 
 	// Git lists nothing below a collapsed directory, so from inside one the
 	// configurations cannot be told apart, and nothing is skipped.
-	for _, start := range []string{workingDir, walkRoot} {
-		if rel, ok := g.belowRoot(g.resolve(start)); ok && g.ignores(rel) {
-			l.Debugf("Discovery: Git ignores %s, so no path is skipped", start)
-
-			return nil
-		}
+	if g.skip(workingDir) || g.skip(walkRoot) {
+		return nil, nil
 	}
 
-	l.Debugf("Discovery: skipping %d Git-ignored path(s) below %s", len(skipped), root)
-
-	return g
+	return g, nil
 }
 
 // isStackOutput reports whether path is, or sits below, a .terragrunt-stack
 // directory. Stack generation writes units there for users to keep out of Git,
 // so they are discovered wherever Git files them.
 func isStackOutput(path string) bool {
-	for segment := range strings.SplitSeq(path, "/") {
-		if segment == hclparse.StackDir {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(strings.Split(path, "/"), hclparse.StackDir)
 }
 
 // besideStackFile reports whether a stack configuration sits in the directory
@@ -111,9 +81,7 @@ func isStackOutput(path string) bool {
 // stack file, into directories users often keep out of Git. Only a directory
 // directly below the stack file is kept this way, not one deeper down.
 func besideStackFile(fsys vfs.FS, repoRoot, path string) bool {
-	dir, _ := strings.CutSuffix(path, "/")
-
-	return vfs.Exists(fsys, filepath.Join(repoRoot, filepath.Dir(dir), config.DefaultStackFile))
+	return vfs.Exists(fsys, filepath.Join(repoRoot, path, "..", config.DefaultStackFile))
 }
 
 // skip reports whether the walk should leave path alone: a directory by not
@@ -123,7 +91,7 @@ func (g *gitIgnoredPaths) skip(path string) bool {
 		return false
 	}
 
-	rel, ok := g.belowRoot(g.resolve(path))
+	rel, ok := g.belowRoot(g.paths.Resolve(path))
 
 	return ok && g.ignores(rel)
 }
@@ -131,17 +99,14 @@ func (g *gitIgnoredPaths) skip(path string) bool {
 // ignores reports whether rel, a slash-separated path below the repository
 // root, is a listed file or sits at or below a listed directory.
 func (g *gitIgnoredPaths) ignores(rel string) bool {
-	if _, ok := g.ignored[rel]; ok {
+	// Git spells a directory with a trailing slash, so rel is looked up both ways.
+	if g.ignored.Has(rel) || g.ignored.Has(rel+"/") {
 		return true
 	}
 
 	// Each prefix ending in a slash is a directory on the way down to rel.
 	for i := range len(rel) {
-		if rel[i] != '/' {
-			continue
-		}
-
-		if _, ok := g.ignored[rel[:i+1]]; ok {
+		if rel[i] == '/' && g.ignored.Has(rel[:i+1]) {
 			return true
 		}
 	}

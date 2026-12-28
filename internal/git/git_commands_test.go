@@ -304,7 +304,7 @@ func TestGitRunner_LsFilesIgnored(t *testing.T) {
 
 		runner := newMemRunner(t, func(_ context.Context, inv vexec.Invocation) vexec.Result {
 			assert.Equal(t, []string{
-				"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--full-name",
+				"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z",
 			}, inv.Args)
 			assert.Equal(t, root, inv.Dir, "from below an ignored directory, git aborts")
 

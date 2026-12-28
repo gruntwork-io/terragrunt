@@ -174,3 +174,18 @@ func TestDiscoveryPipelineSkipsGitIgnoredPathsForDependents(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, repoPaths([]string{"dev", "live", "vendor/other"}), got.Paths())
 }
+
+func TestDiscoveryPipelineKeepsTheListedDirectoryItself(t *testing.T) {
+	t.Parallel()
+
+	run := pipelineRun{
+		files:        map[string]string{"vendor/child/terragrunt.hcl": ""},
+		workingDir:   "vendor",
+		noGitIgnored: true,
+		exec:         gitIgnoring(&[]string{}, "vendor/"),
+	}
+
+	got, err := run.discover(t.Context(), t)
+	require.NoError(t, err)
+	assert.Equal(t, repoPaths([]string{"vendor/child"}), got.Paths())
+}

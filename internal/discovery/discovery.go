@@ -52,9 +52,13 @@ func (d *Discovery) Discover(
 	if opts.NoGitIgnored {
 		walkRoot, err := walkRootUnder(v.FS, d.discoveryContext.WorkingDir, d.walkRoot)
 		if err != nil {
+			return nil, err
+		}
+
+		// A run must not fail over missing checkout metadata, so a failure only gives up the skipping.
+		d.gitIgnored, err = newGitIgnoredPaths(ctx, v, d.discoveryContext.WorkingDir, walkRoot, d.paths)
+		if err != nil {
 			l.Warnf("Discovery: not skipping Git-ignored paths: %v", err)
-		} else {
-			d.gitIgnored = newGitIgnoredPaths(ctx, l, v, d.discoveryContext.WorkingDir, walkRoot, d.paths)
 		}
 	}
 

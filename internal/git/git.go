@@ -661,45 +661,7 @@ func (t TreePaths) HasOrContains(path string) bool {
 // LsTreeNames returns every path in the tree at ref, recursively, which tells a
 // caller what a reference contains without checking it out.
 func (g *GitRunner) LsTreeNames(ctx context.Context, v *venv.Venv, ref string) (TreePaths, error) {
-	if err := g.RequiresWorkDir(); err != nil {
-		return nil, err
-	}
-
-	// Run from the repository root: git limits a listing to the directory it
-	// runs in, and callers may be working from a subdirectory. -z keeps a path
-	// with unusual characters intact, which git would otherwise quote.
-	root, err := GoRepoRoot(ctx, v, g.WorkDir)
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := g.prepareCommand(ctx, "ls-tree", "-r", "--name-only", "-z", ref)
-	cmd.SetDir(root)
-
-	var stdout, stderr bytes.Buffer
-
-	cmd.SetStdout(&stdout)
-	cmd.SetStderr(&stderr)
-
-	if err := cmd.Run(); err != nil {
-		return nil, &WrappedError{
-			Op:      "git_ls_tree_names",
-			Context: stderr.String(),
-			Err:     errors.Join(ErrReadTree, err),
-		}
-	}
-
-	paths := make(TreePaths)
-
-	for name := range strings.SplitSeq(strings.TrimSuffix(stdout.String(), "\x00"), "\x00") {
-		if name == "" {
-			continue
-		}
-
-		paths[name] = struct{}{}
-	}
-
-	return paths, nil
+	return g.listFromRoot(ctx, v, "git_ls_tree_names", ErrReadTree, "ls-tree", "-r", "--name-only", "-z", ref)
 }
 
 // LsFilesIgnored returns the untracked paths Git ignores under the repository
@@ -709,28 +671,32 @@ func (g *GitRunner) LsTreeNames(ctx context.Context, v *venv.Venv, ref string) (
 // are never listed, so a directory holding one is listed through its ignored
 // children instead.
 func (g *GitRunner) LsFilesIgnored(ctx context.Context, v *venv.Venv) (TreePaths, error) {
+	return g.listFromRoot(ctx, v, "git_ls_files_ignored", ErrListIgnored,
+		"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+}
+
+// listFromRoot runs a git command that prints NUL-terminated paths, reporting a
+// failure as op joined with sentinel. It runs from the repository root: git
+// limits a listing to the directory it runs in, and ls-files aborts from below
+// an ignored one. args must include -z, which keeps a path with unusual
+// characters intact.
+func (g *GitRunner) listFromRoot(
+	ctx context.Context,
+	v *venv.Venv,
+	op string,
+	sentinel error,
+	args ...string,
+) (TreePaths, error) {
 	if err := g.RequiresWorkDir(); err != nil {
 		return nil, err
 	}
 
-	// Run from the repository root: from below an ignored directory, git aborts
-	// with "directory entry not superset of prefix", and from a subdirectory it
-	// lists only what sits below.
 	root, err := GoRepoRoot(ctx, v, g.WorkDir)
 	if err != nil {
 		return nil, err
 	}
 
-	cmd := g.prepareCommand(
-		ctx,
-		"ls-files",
-		"--others",
-		"--ignored",
-		"--exclude-standard",
-		"--directory",
-		"-z",
-		"--full-name",
-	)
+	cmd := g.prepareCommand(ctx, args[0], args[1:]...)
 	cmd.SetDir(root)
 
 	var stdout, stderr bytes.Buffer
@@ -739,21 +705,15 @@ func (g *GitRunner) LsFilesIgnored(ctx context.Context, v *venv.Venv) (TreePaths
 	cmd.SetStderr(&stderr)
 
 	if err := cmd.Run(); err != nil {
-		return nil, &WrappedError{
-			Op:      "git_ls_files_ignored",
-			Context: stderr.String(),
-			Err:     errors.Join(ErrListIgnored, err),
-		}
+		return nil, &WrappedError{Op: op, Context: stderr.String(), Err: errors.Join(sentinel, err)}
 	}
 
 	paths := make(TreePaths)
 
-	for name := range strings.SplitSeq(strings.TrimSuffix(stdout.String(), "\x00"), "\x00") {
-		if name == "" {
-			continue
+	for name := range strings.SplitSeq(stdout.String(), "\x00") {
+		if name != "" {
+			paths[name] = struct{}{}
 		}
-
-		paths[name] = struct{}{}
 	}
 
 	return paths, nil
