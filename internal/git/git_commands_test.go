@@ -292,6 +292,51 @@ func TestGitRunner_LsTreeNames(t *testing.T) {
 	})
 }
 
+func TestGitRunner_LsFilesIgnored(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/repo")
+
+	t.Run("lists from the repository root", func(t *testing.T) {
+		t.Parallel()
+
+		fsys := venvtest.NewFS(t, root, map[string]string{".git": "gitdir: /elsewhere\n", "sub/file": ""})
+
+		runner := newMemRunner(t, func(_ context.Context, inv vexec.Invocation) vexec.Result {
+			assert.Equal(t, []string{
+				"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--full-name",
+			}, inv.Args)
+			assert.Equal(t, root, inv.Dir, "from below an ignored directory, git aborts")
+
+			return vexec.Result{Stdout: []byte("vendor/\x00dir with space/terragrunt.hcl\x00")}
+		}).WithWorkDir(filepath.Join(root, "sub"))
+
+		paths, err := runner.LsFilesIgnored(t.Context(), venv.MemVenv().WithFS(fsys))
+		require.NoError(t, err)
+		assert.Equal(t, git.TreePaths{"vendor/": {}, "dir with space/terragrunt.hcl": {}}, paths)
+	})
+
+	t.Run("command failure", func(t *testing.T) {
+		t.Parallel()
+
+		fsys := venvtest.NewFS(t, root, map[string]string{".git": "gitdir: /elsewhere\n"})
+		runner := newMemRunner(t, staticResult(vexec.Result{ExitCode: 128})).WithWorkDir(root)
+
+		_, err := runner.LsFilesIgnored(t.Context(), venv.MemVenv().WithFS(fsys))
+		require.ErrorIs(t, err, git.ErrListIgnored)
+	})
+
+	t.Run("outside a repository", func(t *testing.T) {
+		t.Parallel()
+
+		fsys := venvtest.NewFS(t, root, map[string]string{"file": ""})
+		runner := newMemRunner(t, failIfSpawned(t)).WithWorkDir(root)
+
+		_, err := runner.LsFilesIgnored(t.Context(), venv.MemVenv().WithFS(fsys))
+		require.ErrorIs(t, err, git.ErrNoRepoRoot)
+	})
+}
+
 func TestGitRunner_Version(t *testing.T) {
 	t.Parallel()
 

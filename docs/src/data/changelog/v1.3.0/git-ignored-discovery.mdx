@@ -1,0 +1,16 @@
+---
+version: "v1.3.0"
+category: "experiments-added"
+---
+
+#### `git-ignored-discovery` — Leave Git-ignored paths out of discovery
+
+Discovery parses every configuration under the working directory, including the ones in directories Git ignores, so a package that installs Terragrunt templates into the repository, as agent skill managers do, fails `hcl validate --filter 'reading=…'` and `run --all`.
+
+Enable the new [`git-ignored-discovery`](/reference/experiments/active#git-ignored-discovery) experiment and pass `--no-git-ignored` (env: `TG_NO_GIT_IGNORED`) to have discovery ask Git which paths it ignores and leave them alone before parsing:
+
+```bash
+terragrunt run --all plan --experiment git-ignored-discovery --no-git-ignored
+```
+
+Git decides, so nested ignore files and negations apply. Tracked files under an ignored directory, `.terragrunt-stack` output, and the units a stack generates beside itself stay discovered. Outside a Git repository, the flag changes nothing.

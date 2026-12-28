@@ -38,6 +38,8 @@ type pipelineRun struct {
 	workingDir string
 	// queries are the filter queries the discovery runs with.
 	queries []string
+	// noGitIgnored turns on --no-git-ignored, with Git answered by exec.
+	noGitIgnored bool
 }
 
 // discover runs the discovery with ctx and returns what it found.
@@ -60,6 +62,7 @@ func (r *pipelineRun) discover(ctx context.Context, t *testing.T) (component.Com
 	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = workingDir
 	opts.RootWorkingDir = workingDir
+	opts.NoGitIgnored = r.noGitIgnored
 
 	l := logger.CreateLogger()
 

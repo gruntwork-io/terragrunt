@@ -6,6 +6,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -24,6 +25,42 @@ func TestDiscoveryBoundaryFlagSetsBoundary(t *testing.T) {
 	require.NoError(t, flags.Parse(clihelper.Args{"--discovery-boundary", "."}, map[string]string{}))
 	require.NoError(t, flags.RunActions(t.Context(), &clihelper.Context{}))
 	assert.Equal(t, ".", opts.DiscoveryBoundary)
+}
+
+// TestNoGitIgnoredFlag pins that --no-git-ignored writes its option only with the experiment enabled.
+func TestNoGitIgnoredFlag(t *testing.T) {
+	t.Parallel()
+
+	t.Run("requires the experiment", func(t *testing.T) {
+		t.Parallel()
+
+		opts := options.NewTerragruntOptions()
+		filterFlags := shared.NewFilterFlags(logger.CreateLogger(), opts, venv.MemVenv())
+
+		err := parseAndRunActions(t, filterFlags, clihelper.Args{"--no-git-ignored"}, map[string]string{})
+		require.ErrorIs(t, err, shared.ErrNoGitIgnoredRequiresExperiment)
+	})
+
+	t.Run("sets the option with the experiment", func(t *testing.T) {
+		t.Parallel()
+
+		opts := options.NewTerragruntOptions()
+		require.NoError(t, opts.Experiments.EnableExperiment(experiment.GitIgnoredDiscovery))
+		filterFlags := shared.NewFilterFlags(logger.CreateLogger(), opts, venv.MemVenv())
+
+		require.NoError(t, parseAndRunActions(t, filterFlags, clihelper.Args{"--no-git-ignored"}, map[string]string{}))
+		assert.True(t, opts.NoGitIgnored)
+	})
+
+	t.Run("false is accepted without the experiment", func(t *testing.T) {
+		t.Parallel()
+
+		opts := options.NewTerragruntOptions()
+		filterFlags := shared.NewFilterFlags(logger.CreateLogger(), opts, venv.MemVenv())
+
+		require.NoError(t, parseAndRunActions(t, filterFlags, clihelper.Args{"--no-git-ignored=false"}, map[string]string{}))
+		assert.False(t, opts.NoGitIgnored)
+	})
 }
 
 // TestFilterFlagsSetOptions pins the option fields and filters the --filter family writes.

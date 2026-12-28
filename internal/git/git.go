@@ -702,6 +702,63 @@ func (g *GitRunner) LsTreeNames(ctx context.Context, v *venv.Venv, ref string) (
 	return paths, nil
 }
 
+// LsFilesIgnored returns the untracked paths Git ignores under the repository
+// root, honoring every ignore source Git does: .gitignore files,
+// .git/info/exclude, and core.excludesFile. A directory is collapsed to its
+// outermost ignored ancestor and spelled with a trailing slash. Tracked paths
+// are never listed, so a directory holding one is listed through its ignored
+// children instead.
+func (g *GitRunner) LsFilesIgnored(ctx context.Context, v *venv.Venv) (TreePaths, error) {
+	if err := g.RequiresWorkDir(); err != nil {
+		return nil, err
+	}
+
+	// Run from the repository root: from below an ignored directory, git aborts
+	// with "directory entry not superset of prefix", and from a subdirectory it
+	// lists only what sits below.
+	root, err := GoRepoRoot(ctx, v, g.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := g.prepareCommand(
+		ctx,
+		"ls-files",
+		"--others",
+		"--ignored",
+		"--exclude-standard",
+		"--directory",
+		"-z",
+		"--full-name",
+	)
+	cmd.SetDir(root)
+
+	var stdout, stderr bytes.Buffer
+
+	cmd.SetStdout(&stdout)
+	cmd.SetStderr(&stderr)
+
+	if err := cmd.Run(); err != nil {
+		return nil, &WrappedError{
+			Op:      "git_ls_files_ignored",
+			Context: stderr.String(),
+			Err:     errors.Join(ErrListIgnored, err),
+		}
+	}
+
+	paths := make(TreePaths)
+
+	for name := range strings.SplitSeq(strings.TrimSuffix(stdout.String(), "\x00"), "\x00") {
+		if name == "" {
+			continue
+		}
+
+		paths[name] = struct{}{}
+	}
+
+	return paths, nil
+}
+
 // CreateDetachedWorktree creates a new detached worktree for a given reference
 // as a given directory
 func (g *GitRunner) CreateDetachedWorktree(

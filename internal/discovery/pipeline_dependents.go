@@ -398,11 +398,20 @@ func (w dependentWalk) units(
 
 			visited[path] = struct{}{}
 
-			return util.SkipDirIfIgnorable(entry.Name())
+			if err := util.SkipDirIfIgnorable(entry.Name()); err != nil {
+				return err
+			}
+
+			if d.gitIgnored.skip(path) {
+				return filepath.SkipDir
+			}
+
+			return nil
 		}
 
 		if !slices.Contains(d.configFilenames, filepath.Base(path)) ||
-			shadowedUnitConfig(v.FS, path, d.configFilenames) {
+			shadowedUnitConfig(v.FS, path, d.configFilenames) ||
+			d.gitIgnored.skip(path) {
 			return nil
 		}
 

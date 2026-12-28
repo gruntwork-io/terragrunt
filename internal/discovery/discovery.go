@@ -49,6 +49,15 @@ func (d *Discovery) Discover(
 
 	l.Debugf("Discovery: %d filter(s) configured: %s", len(d.filters), d.filters)
 
+	if opts.NoGitIgnored {
+		walkRoot, err := walkRootUnder(v.FS, d.discoveryContext.WorkingDir, d.walkRoot)
+		if err != nil {
+			l.Warnf("Discovery: not skipping Git-ignored paths: %v", err)
+		} else {
+			d.gitIgnored = newGitIgnoredPaths(ctx, l, v, d.discoveryContext.WorkingDir, walkRoot, d.paths)
+		}
+	}
+
 	if d.discoveryBoundaryInput == "" {
 		d.discoveryBoundaryInput = d.discoveryBoundary
 	}

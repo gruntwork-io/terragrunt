@@ -1,0 +1,38 @@
+---
+name: git-ignored-discovery
+since: "v1.3.0"
+---
+
+Leave the paths Git ignores out of discovery with the `--no-git-ignored` flag (env: `TG_NO_GIT_IGNORED`).
+
+### `git-ignored-discovery` - What it does
+
+Discovery walks the working directory and parses every `terragrunt.hcl` and `terragrunt.stack.hcl` it finds, including the ones in directories `.gitignore` keeps out of Git. Packages installed into a repository, such as agent skill managers, often carry Terragrunt templates that are not meant to work where they sit, so a command that parses every configuration fails on them:
+
+```console
+$ terragrunt hcl validate --filter ./dev --filter 'reading=./root.hcl'
+ERROR  Call to function "find_in_parent_folders" failed: ParentFileNotFoundError: Could not find a template-root.hcl in any of the parent folders of /repo/vendor/templates/child/terragrunt.hcl.
+```
+
+With the experiment enabled, the flag has discovery ask Git which paths it ignores, once per discovery and from the repository root, and leave them alone before parsing anything in them:
+
+```bash
+terragrunt find --experiment git-ignored-discovery --no-git-ignored
+terragrunt run --all plan --experiment git-ignored-discovery --no-git-ignored
+```
+
+Git decides, so nested `.gitignore` files, negations, `.git/info/exclude`, and `core.excludesFile` all apply, and a file tracked under an ignored directory stays discovered. The [`--no-git-ignored` reference](/reference/cli/commands/find#no-git-ignored) lists what is kept regardless: the working directory, `.terragrunt-stack` directories, and the units a stack generates beside itself.
+
+### `git-ignored-discovery` - How to provide feedback
+
+Provide your feedback in the [#7566 issue](https://github.com/gruntwork-io/terragrunt/issues/7566).
+
+### `git-ignored-discovery` - Criteria for stabilization
+
+To transition the `git-ignored-discovery` feature to a stable release, the following must be addressed:
+
+- [ ] Confirm the kept paths cover the common layouts: `.terragrunt-stack` output, and `no_dot_terragrunt_stack` units generated beside a stack file into Git-ignored directories.
+- [ ] Decide whether configurations in submodules and nested repositories, which Git does not evaluate from the enclosing repository, should be left out too.
+- [ ] Decide whether a path reached through a symlink should be matched by its resolved path, so a symlinked copy of an ignored package is left out as well.
+- [ ] Decide whether the setting should be committable to a repository, for example as a filter attribute, instead of a per-command flag.
+- [ ] Positive feedback from users whose repositories hold packages that install templates into ignored directories.

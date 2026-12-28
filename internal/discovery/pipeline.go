@@ -242,7 +242,7 @@ func (p *pipeline) walk(ctx context.Context, l log.Logger, v *venv.Venv) (foundR
 		}
 
 		if entry.IsDir() {
-			return d.skipDirIfIgnorable(entry.Name())
+			return d.skipDirIfIgnorable(path)
 		}
 
 		result := d.classifyFile(path, filenames)

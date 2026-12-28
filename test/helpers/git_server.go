@@ -524,12 +524,22 @@ func commitDirs(
 }
 
 // InitTestGitRunner creates a [git.GitRunner] backed by a fresh git repository
-// in tmpDir. The repo is configured with a test author identity so commits can
-// be made without further setup. It returns the runner with WorkDir set to tmpDir.
+// in tmpDir, running Git through the process environment. See
+// [InitTestGitRunnerWithVenv] for the configuration it applies.
 func InitTestGitRunner(t *testing.T, tmpDir string) *git.GitRunner {
 	t.Helper()
 
-	runner, err := git.NewGitRunner(venv.OSVenv())
+	return InitTestGitRunnerWithVenv(t, venv.OSVenv(), tmpDir)
+}
+
+// InitTestGitRunnerWithVenv is [InitTestGitRunner] running Git through v, so a
+// test can keep the host's Git configuration out of the repository it builds.
+// The repo is configured with a test author identity so commits can be made
+// without further setup. It returns the runner with WorkDir set to tmpDir.
+func InitTestGitRunnerWithVenv(t *testing.T, v *venv.Venv, tmpDir string) *git.GitRunner {
+	t.Helper()
+
+	runner, err := git.NewGitRunner(v)
 	require.NoError(t, err)
 
 	runner = runner.WithWorkDir(tmpDir)

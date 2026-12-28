@@ -1,0 +1,45 @@
+---
+name: no-git-ignored
+description: Leave the configurations in paths Git ignores out of discovery
+type: bool
+env:
+  - TG_NO_GIT_IGNORED
+since: "v1.3.0"
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The `--no-git-ignored` flag has discovery leave the paths Git ignores alone: the configurations in them are neither read nor parsed, so `find` does not list them, `hcl validate` does not validate them, and `run --all` does not run them. Packages installed into a repository, such as agent skill managers, often carry Terragrunt templates that are not meant to work where they sit, and a command that parses every configuration fails on them.
+
+Terragrunt asks Git, so every ignore source applies: `.gitignore` files, `.git/info/exclude`, and `core.excludesFile`. A path is left out when `git status --ignored` lists it: untracked and ignored. A file tracked under an ignored directory, which `git add -f` adds, is still discovered.
+
+<Aside type="caution">
+Untracked is not the same as ignored. A package that is merely untracked is still discovered. Add it to `.gitignore`, or exclude it with a negated filter such as `!./vendor/**` in [`.terragrunt-filters`](/features/filter/filters-file), to leave it out.
+</Aside>
+
+<Aside type="note">
+Requires the [`git-ignored-discovery`](/reference/experiments/active#git-ignored-discovery) experiment.
+</Aside>
+
+## What is still discovered
+
+- The working directory. When Git ignores it, the flag has no effect: Git lists nothing inside an ignored directory, so there is nothing to tell the configurations in it apart by.
+- `.terragrunt-stack` directories. [Stacks](/features/stacks/) generate units there for you to keep out of Git, and `run --all` still has to find them. One nested inside another ignored directory is left out with it, the way Git leaves it out.
+- A directory directly below a `terragrunt.stack.hcl` file. A stack with `no_dot_terragrunt_stack` generates units beside the stack file, and those directories are often ignored too.
+
+Outside a Git repository, or when Git fails, the flag changes nothing and discovery proceeds as before. A warning says so.
+
+## Usage
+
+```bash
+terragrunt find --experiment git-ignored-discovery --no-git-ignored
+
+terragrunt hcl validate --filter ./dev --filter 'reading=./root.hcl' --experiment git-ignored-discovery --no-git-ignored
+
+terragrunt run --all plan --experiment git-ignored-discovery --no-git-ignored
+
+# Equivalent, via environment variables
+TG_EXPERIMENT=git-ignored-discovery TG_NO_GIT_IGNORED=true terragrunt find
+```
+
+The flag applies to every command that discovers configurations. Negated filters still apply on top of it.

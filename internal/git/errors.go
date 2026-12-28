@@ -55,6 +55,7 @@ var (
 	ErrGitCommand          = errors.New("git command failed")
 	ErrNoMatchingReference = errors.New("no matching reference")
 	ErrReadTree            = errors.New("failed to read tree")
+	ErrListIgnored         = errors.New("failed to list ignored paths")
 	ErrNoWorkDir           = errors.New("working directory not set")
 	ErrUnknownRevision     = errors.New("unknown revision")
 

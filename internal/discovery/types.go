@@ -77,6 +77,11 @@ type Discovery struct {
 	// classifier categorizes filter expressions for efficient evaluation.
 	classifier *filter.Classifier
 
+	// gitIgnored are the paths Git ignores around the working directory, which
+	// the walk leaves alone before parsing when --no-git-ignored is set. nil
+	// skips nothing.
+	gitIgnored *gitIgnoredPaths
+
 	// gitExpressions contains Git filter expressions that require worktree discovery.
 	gitExpressions filter.GitExpressions
 
