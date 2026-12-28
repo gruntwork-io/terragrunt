@@ -445,7 +445,7 @@ func bareRepoInitialized(fsys vfs.FS, repoPath string) (bool, error) {
 //
 // The length of ref picks the repository for the first fetch only. A SHA-256
 // abbreviated to 40 digits looks like a full SHA-1, so the fallback asks u for
-// its object format.
+// its object format, and discards a repository created in the other one.
 //
 // The bare repository is left shallow when the remote serves the commit by
 // name. ls-tree and cat-file, the only readers CAS ingest uses, work at a
@@ -478,6 +478,12 @@ func fetchPinnedCommit(
 	format, err := remoteObjectFormat(ctx, gv, u)
 	if err != nil {
 		return err
+	}
+
+	if session.created != "" && session.created != format {
+		if err := session.discard(); err != nil {
+			return err
+		}
 	}
 
 	if err := session.open(ctx, format); err != nil {
@@ -565,13 +571,17 @@ type repoSession struct {
 	repo   *GitStoreRepo
 	runner *git.GitRunner
 	dir    string
-	kept   bool
+	// created is the format of the current repository when this session
+	// initialized it, and empty when the repository was there before.
+	created HashAlgorithm
+	kept    bool
 }
 
 // use points the session at the bare repository at repoPath.
 func (s *repoSession) use(repoPath string) {
 	s.repo.Path = repoPath
 	s.runner = s.runner.WithWorkDir(repoPath)
+	s.created = ""
 }
 
 // open points the session at the bare repository in format: [gitStoreRepoDir],
@@ -608,7 +618,24 @@ func (s *repoSession) open(ctx context.Context, format HashAlgorithm) error {
 		return fmt.Errorf("create bare repo dir %s: %w", s.repo.Path, errors.Join(ErrGitStorePath, err))
 	}
 
-	return s.runner.InitBare(ctx, string(format))
+	if err := s.runner.InitBare(ctx, string(format)); err != nil {
+		return err
+	}
+
+	s.created = format
+
+	return nil
+}
+
+// discard removes the current repository. Call it only for one this session
+// created and fetched nothing into: the store keeps every other repository, as
+// it may hold commits the remote no longer has.
+func (s *repoSession) discard() error {
+	if err := s.fs.RemoveAll(s.repo.Path); err != nil {
+		return fmt.Errorf("remove bare repo %s: %w", s.repo.Path, errors.Join(ErrGitStorePath, err))
+	}
+
+	return nil
 }
 
 // keep promotes the handle so cleanup is a no-op and the caller owns

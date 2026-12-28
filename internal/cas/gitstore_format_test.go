@@ -54,6 +54,11 @@ func TestGitStoreEnsureCommit_FollowsRemoteObjectFormat(t *testing.T) {
 				require.NoError(t, repo.Unlock())
 
 				assert.Equal(t, commit, repo.Hash)
+				assert.Equal(t, "repo", filepath.Base(repo.Path), "the first repository for a URL needs no format suffix")
+
+				entries, err := os.ReadDir(filepath.Dir(repo.Path))
+				require.NoError(t, err)
+				assert.Len(t, entries, 2, "the entry must hold only the lock and the repository")
 
 				format, err := newGitRunner(t).WithWorkDir(repo.Path).ObjectFormat(t.Context())
 				require.NoError(t, err)
@@ -68,11 +73,19 @@ func TestGitStoreEnsureCommit_FollowsRemoteObjectFormat(t *testing.T) {
 func TestGitStore_KeepsRepositoryInOtherObjectFormat(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct{ before, after cas.HashAlgorithm }{
-		{before: cas.HashSHA1, after: cas.HashSHA256},
-		{before: cas.HashSHA256, after: cas.HashSHA1},
+	for _, tc := range []struct {
+		name          string
+		before, after cas.HashAlgorithm
+		abbrevLen     int
+	}{
+		{name: "sha1 to sha256", before: cas.HashSHA1, after: cas.HashSHA256, abbrevLen: formatAbbrevLen},
+		{name: "sha256 to sha1", before: cas.HashSHA256, after: cas.HashSHA1, abbrevLen: formatAbbrevLen},
+		{
+			name:   "sha1 to sha256 by a commit abbreviated to the length of a SHA-1",
+			before: cas.HashSHA1, after: cas.HashSHA256, abbrevLen: sha1HexLen,
+		},
 	} {
-		t.Run(string(tc.before)+" to "+string(tc.after), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			ctx := t.Context()
@@ -91,7 +104,7 @@ func TestGitStore_KeepsRepositoryInOtherObjectFormat(t *testing.T) {
 			require.NoError(t, oldRepo.InitBare(ctx, string(tc.before)))
 			require.NoError(t, oldRepo.Fetch(ctx, oldURL.Reveal(), "+refs/*:refs/*", 0))
 
-			fetched, err := store.EnsureCommit(ctx, l, gv, url, commit[:formatAbbrevLen], "")
+			fetched, err := store.EnsureCommit(ctx, l, gv, url, commit[:tc.abbrevLen], "")
 			require.NoError(t, err)
 			require.NoError(t, fetched.Unlock())
 			assert.Equal(t, commit, fetched.Hash)
