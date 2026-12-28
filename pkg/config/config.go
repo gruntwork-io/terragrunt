@@ -2326,6 +2326,31 @@ func remoteStateFromAttr(attr cty.Value) (*remotestate.RemoteState, error) {
 	return remotestate.New(config), nil
 }
 
+// experimentalIfExistsValues maps if_exists values that are still gated to the experiment
+// that has to be enabled before they can be used.
+var experimentalIfExistsValues = map[string]string{
+	codegen.ExistsOverwriteTerragruntOrSkipStr: experiment.OverwriteTerragruntOrSkip,
+}
+
+// validateIfExistsExperiment returns an error when ifExists names a value that is still gated
+// behind an experiment the user has not enabled.
+func validateIfExistsExperiment(
+	experiments experiment.Experiments,
+	ifExists string,
+	configPath string,
+) error {
+	requiredExperiment, gated := experimentalIfExistsValues[ifExists]
+	if !gated || experiments.Evaluate(requiredExperiment) {
+		return nil
+	}
+
+	return IfExistsRequiresExperimentError{
+		ConfigPath: configPath,
+		Value:      ifExists,
+		Experiment: requiredExperiment,
+	}
+}
+
 // ConvertToTerragruntConfig converts the contents of a fully resolved Terragrunt configuration to a
 // [TerragruntConfig]. For a context built by [ReadCatalogConfig], it converts only the catalog block.
 func ConvertToTerragruntConfig(
@@ -2353,6 +2378,12 @@ func ConvertToTerragruntConfig(
 			errs = append(errs, err)
 		}
 
+		if config != nil && config.Generate != nil {
+			if err := validateIfExistsExperiment(pctx.Experiments, config.Generate.IfExists, cfgPath); err != nil {
+				errs = append(errs, fmt.Errorf("remote_state generate: %w", err))
+			}
+		}
+
 		cfg.RemoteState = remotestate.New(config)
 		cfg.SetFieldMetadata(MetadataRemoteState, defaultMetadata)
 	}
@@ -2361,6 +2392,12 @@ func ConvertToTerragruntConfig(
 		remoteState, err := remoteStateFromAttr(*cfgFromFile.RemoteStateAttr)
 		if err != nil {
 			return nil, err
+		}
+
+		if remoteState.Config != nil && remoteState.Generate != nil {
+			if err := validateIfExistsExperiment(pctx.Experiments, remoteState.Generate.IfExists, cfgPath); err != nil {
+				errs = append(errs, fmt.Errorf("remote_state generate: %w", err))
+			}
 		}
 
 		cfg.RemoteState = remoteState
@@ -2517,6 +2554,11 @@ func ConvertToTerragruntConfig(
 		ifExists, err := codegen.GenerateConfigExistsFromString(block.IfExists)
 		if err != nil {
 			errs = append(errs, InvalidGenerateBlockError{BlockName: block.Name, Err: err})
+			continue
+		}
+
+		if err := validateIfExistsExperiment(pctx.Experiments, block.IfExists, cfgPath); err != nil {
+			errs = append(errs, fmt.Errorf("generate block %q: %w", block.Name, err))
 			continue
 		}
 
