@@ -10,6 +10,10 @@
 ;; reaches system daemons (mDNSResponder, notifyd) through them. Name resolution
 ;; still succeeds as a result. Connecting to what it resolves does not.
 ;;
+;; The NETWORK parameter is `loopback` for the above and `none` to close
+;; loopback as well, which sandbox-exec.sh --no-network asks for. Unix domain
+;; sockets stay open either way.
+;;
 ;; Writes: nothing outside the directories a run owns, which are its temp dir,
 ;; the Go build and module caches, and Terragrunt's user cache. The checked-out
 ;; source tree is not among them. A test that writes into testdata or a fixture
@@ -25,9 +29,11 @@
 (allow default)
 
 (deny network*)
-(allow network-bind (local ip "localhost:*"))
-(allow network-inbound (local ip "localhost:*"))
-(allow network-outbound (remote ip "localhost:*"))
+(if (string=? (param "NETWORK") "loopback")
+  (begin
+    (allow network-bind (local ip "localhost:*"))
+    (allow network-inbound (local ip "localhost:*"))
+    (allow network-outbound (remote ip "localhost:*"))))
 (allow network-outbound (remote unix-socket))
 
 (deny file-write*)

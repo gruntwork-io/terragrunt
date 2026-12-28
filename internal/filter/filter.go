@@ -95,6 +95,11 @@ func (f *Filter) HasDependents() bool {
 	return found
 }
 
+// HasGitExpression reports whether the filter contains a Git expression.
+func (f *Filter) HasGitExpression() bool {
+	return containsGitExpression(f.expr)
+}
+
 // Apply is a convenience function that parses and evaluates a filter in one step.
 // It's equivalent to calling Parse followed by Evaluate.
 func Apply(

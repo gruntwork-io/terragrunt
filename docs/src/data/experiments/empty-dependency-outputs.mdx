@@ -1,0 +1,42 @@
+---
+name: empty-dependency-outputs
+since: "v1.2.3"
+completedSince: "v1.3.0"
+---
+
+Support for `dependency` blocks on units that have no outputs.
+
+### `empty-dependency-outputs` - What it does
+
+This experiment flag is no longer needed. A [`dependency`](/reference/hcl/blocks/dependency/) block reads the outputs of the unit it points at, and `dependency.<name>.outputs` is an empty object when that unit has no outputs or has not been applied, so a `dependency` block can order a unit after another without reading anything from it.
+
+```hcl
+dependency "vpc" {
+  config_path = "../vpc"
+}
+```
+
+Together with an [`expansion`](/reference/hcl/blocks/expansion/) block, this orders a unit after a computed set of paths, which otherwise takes a [`dependencies`](/reference/hcl/blocks/dependencies/) block.
+
+```hcl
+dependency "upstream" {
+  expansion {
+    for_each = toset(["../vpc", "../rds"])
+  }
+
+  config_path = each.value
+}
+```
+
+A reference to an output the unit lacks, such as `dependency.vpc.outputs.vpc_id`, still fails with `detected no outputs`. `mock_outputs` still take precedence when they apply. Terragrunt still reads the unit's state to look for outputs. Set `skip_outputs = true` to skip that read.
+
+### `empty-dependency-outputs` - How to provide feedback
+
+Now that the `empty-dependency-outputs` experiment is complete, please provide feedback in the form of standard [GitHub issues](https://github.com/gruntwork-io/terragrunt/issues).
+
+### `empty-dependency-outputs` - Criteria for stabilization
+
+To transition the `empty-dependency-outputs` feature to a stable release, the following must be addressed:
+
+- [x] Community feedback on real-world usage.
+- [x] Decide whether a `dependency` block still reads state when the configuration references none of its outputs.

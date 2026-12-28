@@ -1,0 +1,15 @@
+[
+  "abspath",
+  "file",
+  "filebase64",
+  "filebase64sha256",
+  "filebase64sha512",
+  "fileexists",
+  "filemd5",
+  "fileset",
+  "filesha1",
+  "filesha256",
+  "filesha512",
+  "pathexpand",
+  "templatefile"
+]

@@ -1,0 +1,24 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Progress reporting for slow operations
+
+Terragrunt reports operations that run longer than 100 milliseconds, such as source downloads, unit discovery, `dependency` output fetches, provider caching, and waits for new remote state resources, so a long wait no longer looks like a hang. On a terminal, it draws one progress line below the logs:
+
+```text
+| Downloading source from git::https://github.com/acme/modules.git?ref=v1.2.0... (12s) +2 more
+```
+
+In CI, when stderr is not a terminal, and with `json` logs, Terragrunt writes INFO log lines instead, and repeats the first every 30 seconds while the operation runs:
+
+```text
+INFO   Fetching outputs of dependency ../vpc/terragrunt.hcl...
+INFO   Fetching outputs of dependency ../vpc/terragrunt.hcl... (30s elapsed)
+INFO   Fetched outputs of dependency ../vpc/terragrunt.hcl (41.7s)
+```
+
+Runs at the default `info` log level now write these lines to stderr. Stdout is unchanged. `--log-level warn` or `--log-disable` turns them off, along with every other INFO log line. See the [documentation](/reference/experiments/completed#slow-task-reporting) for the full list of reported operations and when Terragrunt draws the progress line.
+
+Previously gated behind the `slow-task-reporting` experiment, progress reporting no longer requires `--experiment slow-task-reporting`.

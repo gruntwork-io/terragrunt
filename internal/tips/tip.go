@@ -18,6 +18,9 @@ type Tip struct {
 	Name string
 	// Message is the message to display when the tip is triggered
 	Message string
+	// ReplacedBy names the tip that replaced this one. A replaced tip is never shown, and
+	// disabling it disables its replacement, so an opt-out written for the old name keeps working.
+	ReplacedBy string
 	// OnceShow is a sync.Once to ensure the tip is only shown once per session
 	OnceShow sync.Once
 	// disabled is an atomic boolean to ensure the tip is only disabled once per session
@@ -42,7 +45,7 @@ func (tip *Tip) Evaluate(l log.Logger) {
 // Tip.Message field. Mutation would be racy under concurrent evaluation
 // (e.g. `run --all`).
 func (tip *Tip) EvaluateWith(l log.Logger, msg string) {
-	if tip == nil || tip.isDisabled() || l == nil {
+	if tip == nil || tip.Disabled() || l == nil {
 		return
 	}
 
@@ -56,7 +59,8 @@ func (tip *Tip) Disable() {
 	tip.disabled.Store(true)
 }
 
-func (tip *Tip) isDisabled() bool {
+// Disabled reports whether the tip is disabled.
+func (tip *Tip) Disabled() bool {
 	return tip.disabled.Load()
 }
 
@@ -111,6 +115,10 @@ func (t Tips) DisableTip(name string) error {
 	}
 
 	found.Disable()
+
+	if found.ReplacedBy != "" {
+		t.Find(found.ReplacedBy).Disable()
+	}
 
 	return nil
 }

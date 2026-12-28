@@ -18,8 +18,10 @@ const (
 
 var ignoreFiles = []string{"terraform-cloud-enterprise-private-module-registry-placeholder.tf"}
 
+// Modules is a list of catalog modules.
 type Modules []*Module
 
+// Module is an OpenTofu/Terraform module found in a catalog repository, with its README.
 type Module struct {
 	*Repo
 	*Doc
@@ -84,6 +86,8 @@ func (module *Module) Description() string {
 	return defaultDescription
 }
 
+// URL returns the address to view the module in a browser. It is the local path when the repository has no
+// remote, and empty when the catalog does not support the remote's format.
 func (module *Module) URL() string {
 	return module.url
 }
@@ -91,19 +95,7 @@ func (module *Module) URL() string {
 // TerraformSourcePath returns the module source URL in the format expected by go-getter:
 // baseURL//moduleDir?query (e.g., git::https://github.com/org/repo.git//modules/foo?ref=v1.0.0)
 func (module *Module) TerraformSourcePath() string {
-	if module.moduleDir == "" {
-		return module.cloneURL
-	}
-
-	// Split on ? to separate base URL from query string
-	base, query, _ := strings.Cut(module.cloneURL, "?")
-
-	result := base + "//" + module.moduleDir
-	if query != "" {
-		result += "?" + query
-	}
-
-	return result
+	return SourcePath(module.cloneURL, module.moduleDir)
 }
 
 func (module *Module) isValid(fsys vfs.FS) (bool, error) {
@@ -129,6 +121,7 @@ func (module *Module) isValid(fsys vfs.FS) (bool, error) {
 	return false, nil
 }
 
+// ModuleDir returns the module's directory relative to the repository root.
 func (module *Module) ModuleDir() string {
 	return module.moduleDir
 }

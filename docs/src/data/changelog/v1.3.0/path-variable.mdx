@@ -1,0 +1,41 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Read the paths of a unit and a stack by name with the `path` variable
+
+The [`path` variable](/reference/hcl/variables/path/) names each location that functions such as `get_terragrunt_dir()` and `get_parent_terragrunt_dir()` resolve differently in a unit, an included file, and a file that `read_terragrunt_config` reads: `path.unit`, `path.stack`, `path.download`, `path.include`, and `path.read`.
+
+In a file that units include:
+
+```hcl
+# root.hcl
+remote_state {
+  backend = "s3"
+
+  config = {
+    bucket = "my-tofu-state"
+    key    = "${trimprefix(path.unit, "${dirname(path.include)}/")}/tofu.tfstate"
+    region = "us-east-1"
+  }
+}
+```
+
+And in a `terragrunt.stack.hcl`:
+
+```hcl
+# terragrunt.stack.hcl
+unit "app" {
+  source = "../units/app"
+  path   = "app"
+
+  values = {
+    stack_dir = path.stack
+  }
+}
+```
+
+An expression that guards a reference to `path` with `try` or `can` now gets the path, where it got the fallback before.
+
+Previously gated behind the `path-variable` experiment, the `path` variable no longer requires `--experiment path-variable`.

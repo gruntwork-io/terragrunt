@@ -37,7 +37,7 @@ func TestMarkGlobAsRead(t *testing.T) {
 	// "**" does not collapse the surrounding separators.
 	hcl := `locals { matched = mark_glob_as_read("{*.tf,**/*.tf}") }`
 
-	out, err := config.ParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+	out, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 	require.NoError(t, err)
 	require.NotNil(t, out)
 
@@ -75,7 +75,7 @@ func TestMarkGlobAsReadEscapesMetacharacter(t *testing.T) {
 	// engine reads as a literal 'a*b.tf'.
 	hcl := `locals { matched = mark_glob_as_read("a\\*b.tf") }`
 
-	out, err := config.ParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+	out, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 	require.NoError(t, err)
 	require.NotNil(t, out)
 
@@ -107,7 +107,7 @@ func TestMarkGlobAsReadBoundaryFlag(t *testing.T) {
 
 	hcl := `locals { matched = mark_glob_as_read("--terragrunt-boundary=.", "{*.yaml}") }`
 
-	out, err := config.ParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+	out, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 	require.NoError(t, err)
 	require.NotNil(t, out)
 
@@ -150,7 +150,7 @@ func TestMarkGlobAsReadGitRootBoundary(t *testing.T) {
 			root,
 		) + `/{*.yaml}") }`
 
-		_, err := config.ParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+		_, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 		require.Error(t, err)
 	})
 
@@ -167,7 +167,7 @@ func TestMarkGlobAsReadGitRootBoundary(t *testing.T) {
   matched = local.d != "" ? sort(try(mark_glob_as_read("${local.d}/{*.yaml}"), [])) : []
 }`
 
-		out, err := config.ParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+		out, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 		require.NoError(t, err)
 		require.NotNil(t, out)
 		assert.Empty(t, pctx.FilesRead.Paths())
@@ -203,7 +203,7 @@ func TestMarkManyAsReadMarksModuleSourceFilesByDefault(t *testing.T) {
 	pctx = pctx.WithFileReadTracking()
 	pctx.WorkingDir = unitDir
 
-	out, err := config.ParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+	out, err := resolveRunConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 	require.NoError(t, err)
 	require.NotNil(t, out)
 	require.NotNil(t, pctx.FilesRead)
@@ -217,36 +217,142 @@ func TestMarkManyAsReadMarksModuleSourceFilesByDefault(t *testing.T) {
 	assert.NotContains(t, read, filepath.Join(moduleDir, "README.md"))
 }
 
-// TestMarkManyAsReadRelativeConfigPathAnchorsToWorkingDir pins that a relative
-// config path resolves against the parsing context's working directory before
-// the module walk. The file detector roots relative paths at "/", so without
-// anchoring, a relative config path would send the walk to the filesystem root.
-func TestMarkManyAsReadRelativeConfigPathAnchorsToWorkingDir(t *testing.T) {
+// TestMarkManyAsReadIncludedRelativeSourceResolvesFromUnit pins that a relative
+// source declared in an included config resolves against the unit's directory,
+// where a run resolves it, rather than against the included file. The wrong
+// anchor lands on a directory that exists, so the decoy module must stay unread.
+func TestMarkManyAsReadIncludedRelativeSourceResolvesFromUnit(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name   string
+		source string
+	}{
+		{
+			name:   "path_relative_from_include",
+			source: "${path_relative_from_include()}/modules//foo",
+		},
+		{
+			name:   "plain relative path",
+			source: "../modules/foo",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			moduleDir := filepath.Join(root, "live", "modules", "foo")
+			decoyDir := filepath.Join(root, "modules", "foo")
+			unitDir := filepath.Join(root, "live", "unit")
+
+			writeFile(t, filepath.Join(moduleDir, "main.tf"), "")
+			writeFile(t, filepath.Join(decoyDir, "main.tf"), "")
+
+			includePath := filepath.Join(root, "live", "root.hcl")
+			writeFile(t, includePath, fmt.Sprintf(`terraform { source = %q }`, tc.source))
+
+			unitPath := filepath.Join(unitDir, config.DefaultTerragruntConfigPath)
+			writeFile(t, unitPath, `include "root" { path = find_in_parent_folders("root.hcl") }`)
+
+			t.Run("full parse", func(t *testing.T) {
+				t.Parallel()
+
+				l := logger.CreateLogger()
+				v := venvtest.NewOSWithEmptyEnv()
+				ctx, pctx := newTestParsingContext(t, unitPath)
+				pctx = pctx.WithFileReadTracking()
+
+				s := new(config.Store)
+
+				out, err := s.ResolveRunConfig(ctx, l, v, pctx, unitPath)
+				require.NoError(t, err)
+				require.NotNil(t, out)
+
+				read := pctx.FilesRead.Paths()
+				assert.Contains(t, read, filepath.Join(moduleDir, "main.tf"))
+				assert.NotContains(t, read, filepath.Join(decoyDir, "main.tf"))
+			})
+
+			t.Run("partial parse", func(t *testing.T) {
+				t.Parallel()
+
+				l := logger.CreateLogger()
+				v := venvtest.NewOSWithEmptyEnv()
+				ctx, pctx := newTestParsingContext(t, unitPath)
+				pctx = pctx.WithDecodeList(config.TerraformSource).WithFileReadTracking()
+
+				s := new(config.Store)
+
+				out, err := s.ResolvePartialConfig(ctx, l, v, pctx, unitPath)
+				require.NoError(t, err)
+				require.NotNil(t, out)
+
+				read := pctx.FilesRead.Paths()
+				assert.Contains(t, read, filepath.Join(moduleDir, "main.tf"))
+				assert.NotContains(t, read, filepath.Join(decoyDir, "main.tf"))
+			})
+		})
+	}
+}
+
+// TestMarkManyAsReadReadConfigRelativeSourceResolvesFromReadFile pins that a
+// relative source in a config loaded with read_terragrunt_config resolves
+// against the read file's directory. The unit's directory resolves the same
+// source to a directory that exists, so the decoy module must stay unread.
+func TestMarkManyAsReadReadConfigRelativeSourceResolvesFromReadFile(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
 	moduleDir := filepath.Join(root, "modules", "foo")
-	unitDir := filepath.Join(root, "units", "bar")
+	decoyDir := filepath.Join(root, "live", "modules", "foo")
+	unitDir := filepath.Join(root, "live", "unit")
 
 	writeFile(t, filepath.Join(moduleDir, "main.tf"), "")
+	writeFile(t, filepath.Join(decoyDir, "main.tf"), "")
+	writeFile(t, filepath.Join(root, "shared", "shared.hcl"), `terraform { source = "../modules/foo" }`)
 
-	configPath := filepath.Join(unitDir, config.DefaultTerragruntConfigPath)
-	writeFile(t, configPath, "")
+	unitPath := filepath.Join(unitDir, config.DefaultTerragruntConfigPath)
+	writeFile(t, unitPath, `locals { shared = read_terragrunt_config("../../shared/shared.hcl") }`)
 
-	hcl := `terraform { source = "../../modules/foo" }`
+	t.Run("full parse", func(t *testing.T) {
+		t.Parallel()
 
-	l := logger.CreateLogger()
-	v := venvtest.NewOSWithEmptyEnv()
-	ctx, pctx := newTestParsingContext(t, configPath)
-	pctx = pctx.WithFileReadTracking()
-	pctx.WorkingDir = unitDir
+		l := logger.CreateLogger()
+		v := venvtest.NewOSWithEmptyEnv()
+		ctx, pctx := newTestParsingContext(t, unitPath)
+		pctx = pctx.WithFileReadTracking()
 
-	out, err := config.ParseConfigString(ctx, l, v, pctx, config.DefaultTerragruntConfigPath, hcl, nil)
-	require.NoError(t, err)
-	require.NotNil(t, out)
-	require.NotNil(t, pctx.FilesRead)
+		s := new(config.Store)
 
-	assert.Contains(t, pctx.FilesRead.Paths(), filepath.Join(moduleDir, "main.tf"))
+		out, err := s.ResolveRunConfig(ctx, l, v, pctx, unitPath)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+
+		read := pctx.FilesRead.Paths()
+		assert.Contains(t, read, filepath.Join(moduleDir, "main.tf"))
+		assert.NotContains(t, read, filepath.Join(decoyDir, "main.tf"))
+	})
+
+	t.Run("partial parse", func(t *testing.T) {
+		t.Parallel()
+
+		l := logger.CreateLogger()
+		v := venvtest.NewOSWithEmptyEnv()
+		ctx, pctx := newTestParsingContext(t, unitPath)
+		pctx = pctx.WithDecodeList(config.TerraformSource).WithFileReadTracking()
+
+		s := new(config.Store)
+
+		out, err := s.ResolvePartialConfig(ctx, l, v, pctx, unitPath)
+		require.NoError(t, err)
+		require.NotNil(t, out)
+
+		read := pctx.FilesRead.Paths()
+		assert.Contains(t, read, filepath.Join(moduleDir, "main.tf"))
+		assert.NotContains(t, read, filepath.Join(decoyDir, "main.tf"))
+	})
 }
 
 func TestMarkManyAsReadPartialParseSource(t *testing.T) {
@@ -274,7 +380,7 @@ func TestMarkManyAsReadPartialParseSource(t *testing.T) {
 			pctx.WorkingDir = unitDir
 			pctx = pctx.WithDecodeList(decode).WithFileReadTracking()
 
-			out, err := config.PartialParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+			out, err := resolvePartialConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 			require.NoError(t, err)
 			require.NotNil(t, out)
 			require.NotNil(t, pctx.FilesRead)
@@ -287,10 +393,9 @@ func TestMarkManyAsReadPartialParseSource(t *testing.T) {
 	}
 }
 
-// TestMarkManyAsReadPartialParseIncludedSource pins that the partial-parse hook
-// still fires when the terraform source comes from an included parent rather
-// than the leaf unit itself. The check runs after handleInclude, so
-// output.Terraform is populated from the merged parent by the time the hook runs.
+// TestMarkManyAsReadPartialParseIncludedSource pins that a partial parse marks
+// the files of a local module source as read when the terraform source comes
+// from an included parent rather than the leaf unit itself.
 func TestMarkManyAsReadPartialParseIncludedSource(t *testing.T) {
 	t.Parallel()
 
@@ -320,7 +425,9 @@ func TestMarkManyAsReadPartialParseIncludedSource(t *testing.T) {
 			pctx.WorkingDir = unitDir
 			pctx = pctx.WithDecodeList(decode).WithFileReadTracking()
 
-			out, err := config.PartialParseConfigFile(ctx, l, v, pctx, childPath, nil)
+			s := new(config.Store)
+
+			out, err := s.ResolvePartialConfig(ctx, l, v, pctx, childPath)
 			require.NoError(t, err)
 			require.NotNil(t, out)
 			require.NotNil(t, pctx.FilesRead)
@@ -355,7 +462,7 @@ func TestMarkManyAsReadUntrackedByDefault(t *testing.T) {
 	pctx.WorkingDir = unitDir
 	pctx = pctx.WithDecodeList(config.TerraformSource)
 
-	out, err := config.PartialParseConfigString(ctx, l, v, pctx, configPath, hcl, nil)
+	out, err := resolvePartialConfigString(t, ctx, l, v, new(config.Store), pctx, configPath, hcl)
 	require.NoError(t, err)
 	require.NotNil(t, out)
 	require.NotNil(t, out.Terraform)

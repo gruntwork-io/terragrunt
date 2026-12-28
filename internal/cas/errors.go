@@ -27,8 +27,6 @@ const (
 	ErrGitClone Error = "failed to complete git clone"
 	// ErrNoTerraformBlock is returned when a terragrunt.hcl file has no terraform block
 	ErrNoTerraformBlock Error = "no terraform block found"
-	// ErrBlockNotFound is returned when a named block is not found in a stack file
-	ErrBlockNotFound Error = "block not found"
 	// ErrGetFileNotSupported is returned when GetFile is called on the CAS protocol getter
 	ErrGetFileNotSupported Error = "CAS protocol does not support single file downloads"
 	// ErrCASRefMissingPrefix is returned when a CAS reference is missing the expected hash algorithm prefix
@@ -44,11 +42,26 @@ const (
 	ErrAbsoluteSource Error = "update_source_with_cas does not support absolute sources"
 	// ErrSourceEscapesRepo is returned when an update_source_with_cas source resolves outside the cloned repository
 	ErrSourceEscapesRepo Error = "update_source_with_cas source escapes repository root"
+	// ErrRewriteIncomplete wraps a failure while rewriting a source that update_source_with_cas marked
+	ErrRewriteIncomplete Error = "update_source_with_cas rewrite could not be completed"
+	// ErrRewriteTooDeep is returned when update_source_with_cas sources nest past the rewrite depth limit
+	ErrRewriteTooDeep Error = "update_source_with_cas sources nest too deep; " +
+		"look for a source that points back at its own stack"
 	// ErrSourceNotLiteral is returned when an update_source_with_cas source is not a
 	// literal string, such as one using interpolation, a function call, or a reference
 	ErrSourceNotLiteral Error = "update_source_with_cas requires a literal source string"
+	// ErrUpdateSourceWithCASNotConstant is returned when update_source_with_cas calls a function
+	// or reads anything other than literals and the locals of the same file
+	ErrUpdateSourceWithCASNotConstant Error = "update_source_with_cas must be true, false, " +
+		"or an expression of literals and locals that call no functions"
 	// ErrNotADirectory is returned when a path expected to be a directory is not.
 	ErrNotADirectory Error = "not a directory"
+	// ErrTreeEntryEscapesDir is returned when an untrusted git tree entry escapes its destination directory
+	ErrTreeEntryEscapesDir Error = "tree entry path escapes the destination directory"
+	// ErrTreeEntryCrossesSymlink is returned when a git tree entry would be written through a symbolic link
+	ErrTreeEntryCrossesSymlink Error = "tree entry path crosses a symbolic link"
+	// ErrTreeEntryCollides is returned when two git tree entries name the same path in the destination directory
+	ErrTreeEntryCollides Error = "tree entries name the same path"
 	// ErrIncludedGitFileIsDir is returned when a name in [CloneOptions.IncludedGitFiles]
 	// resolves to a directory in the source repository's git directory
 	ErrIncludedGitFileIsDir Error = "included git file is a directory"
@@ -115,6 +128,19 @@ func (e *OfflineMissError) Error() string {
 }
 
 func (e *OfflineMissError) Unwrap() error { return ErrCASOffline }
+
+// OfflineUnrecordableError refuses a source offline when only a fetch can learn its key and unwraps to [ErrCASOffline].
+type OfflineUnrecordableError struct {
+	// Source is the source URL.
+	Source redact.URL
+}
+
+func (e *OfflineUnrecordableError) Error() string {
+	return e.Source.String() + " has no key an online run could record for --cas-offline; " +
+		"pin the source, for example with a literal checksum=sha256:<hex>, or drop the flag"
+}
+
+func (e *OfflineUnrecordableError) Unwrap() error { return ErrCASOffline }
 
 // UpdateSourceWithCASRequiresCASError is returned when a block sets
 // update_source_with_cas = true but CAS is unavailable, either because the

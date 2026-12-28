@@ -236,7 +236,13 @@ func (cc *ContainerClient) BlobExists(ctx context.Context, key string) (bool, er
 // destination write carries an If-None-Match condition, so an existing
 // destination blob is never overwritten; a DestinationBlobExistsError is
 // returned instead.
-func (cc *ContainerClient) CopyBlob(ctx context.Context, l log.Logger, srcKey string, dst *ContainerClient, dstKey string) error {
+func (cc *ContainerClient) CopyBlob(
+	ctx context.Context,
+	l log.Logger,
+	srcKey string,
+	dst *ContainerClient,
+	dstKey string,
+) error {
 	assertCopyBlobArgs(srcKey, dst, dstKey)
 
 	body, err := cc.GetBlob(ctx, srcKey)
@@ -262,7 +268,8 @@ func (cc *ContainerClient) CopyBlob(ctx context.Context, l log.Logger, srcKey st
 	}
 
 	if _, err := blockBlob.UploadStream(ctx, body, opts); err != nil {
-		if isErrorCode(err, "BlobAlreadyExists") || isErrorCode(err, "TargetConditionNotMet") || isErrorCode(err, "ConditionNotMet") {
+		if isErrorCode(err, "BlobAlreadyExists") || isErrorCode(err, "TargetConditionNotMet") ||
+			isErrorCode(err, "ConditionNotMet") {
 			return &DestinationBlobExistsError{Container: dst.container, Key: dstKey}
 		}
 
@@ -277,7 +284,13 @@ func (cc *ContainerClient) CopyBlob(ctx context.Context, l log.Logger, srcKey st
 // and GCS backends: it is a no-op when the source is absent, refuses to
 // overwrite an existing destination, copies, then deletes the source. dst
 // must belong to the same storage account.
-func (cc *ContainerClient) MoveBlobIfNecessary(ctx context.Context, l log.Logger, srcKey string, dst *ContainerClient, dstKey string) error {
+func (cc *ContainerClient) MoveBlobIfNecessary(
+	ctx context.Context,
+	l log.Logger,
+	srcKey string,
+	dst *ContainerClient,
+	dstKey string,
+) error {
 	srcExists, err := cc.BlobExists(ctx, srcKey)
 	if err != nil {
 		return err
@@ -406,11 +419,14 @@ func assertCopyBlobArgs(srcKey string, dst *ContainerClient, dstKey string) {
 // CredentialMissingError and UnsupportedAuthMethodError respectively)
 // rather than returning an error, since Build resolves both fields.
 func newAzblobClient(cfg *AzureConfig, suffix string) (*azblob.Client, error) {
-	const errCreatingBlobClient = "creating blob client: %w"
-
 	host := fmt.Sprintf("%s.blob.%s", cfg.AccountName, suffix)
 	serviceURL := (&url.URL{Scheme: "https", Host: host}).String()
 	clientOpts := &azblob.ClientOptions{ClientOptions: cfg.ClientOptions}
+
+	var (
+		client *azblob.Client
+		err    error
+	)
 
 	switch cfg.Method {
 	case AuthMethodSasToken:
@@ -420,38 +436,29 @@ func newAzblobClient(cfg *AzureConfig, suffix string) (*azblob.Client, error) {
 			RawQuery: strings.TrimPrefix(cfg.SasToken, "?"),
 		}).String()
 
-		client, err := azblob.NewClientWithNoCredential(sasURL, clientOpts)
-		if err != nil {
-			return nil, fmt.Errorf(errCreatingBlobClient, err)
-		}
-
-		return client, nil
+		client, err = azblob.NewClientWithNoCredential(sasURL, clientOpts)
 	case AuthMethodAccessKey:
-		cred, err := azblob.NewSharedKeyCredential(cfg.AccountName, cfg.AccessKey)
-		if err != nil {
-			return nil, fmt.Errorf("creating shared key credential: %w", err)
-		}
+		var cred *azblob.SharedKeyCredential
 
-		client, err := azblob.NewClientWithSharedKeyCredential(serviceURL, cred, clientOpts)
-		if err != nil {
-			return nil, fmt.Errorf(errCreatingBlobClient, err)
+		cred, err = azblob.NewSharedKeyCredential(cfg.AccountName, cfg.AccessKey)
+		if err == nil {
+			client, err = azblob.NewClientWithSharedKeyCredential(serviceURL, cred, clientOpts)
 		}
-
-		return client, nil
 	case AuthMethodServicePrincipal, AuthMethodOIDC, AuthMethodMSI, AuthMethodAzureAD:
 		if cfg.Credential == nil {
 			panic(&CredentialMissingError{Method: cfg.Method})
 		}
 
-		client, err := azblob.NewClient(serviceURL, cfg.Credential, clientOpts)
-		if err != nil {
-			return nil, fmt.Errorf(errCreatingBlobClient, err)
-		}
-
-		return client, nil
+		client, err = azblob.NewClient(serviceURL, cfg.Credential, clientOpts)
 	default:
 		panic(&UnsupportedAuthMethodError{Method: cfg.Method})
 	}
+
+	if err != nil {
+		return nil, fmt.Errorf("creating blob client for %s auth: %w", cfg.Method, err)
+	}
+
+	return client, nil
 }
 
 // endpointSuffixForCloud returns the blob endpoint host suffix for the cloud

@@ -1,0 +1,35 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+import { Aside } from '@astrojs/starlight/components'
+
+#### Serve Terragrunt operations to AI agents with `terragrunt mcp`
+
+The [`mcp`](/reference/cli/commands/mcp) command serves Terragrunt operations to AI agents over the [Model Context Protocol](https://modelcontextprotocol.io), on standard input and output. An agent can ask which units exist, how they depend on each other, what a unit's configuration resolves to, whether configurations validate, what order units run in, what a unit's applied outputs are, and what a plan would change.
+
+Point an MCP client at the Terragrunt binary:
+
+```json
+// .mcp.json
+
+{
+  "mcpServers": {
+    "terragrunt": {
+      "command": "terragrunt",
+      "args": ["mcp", "--allow=exec", "--allow=fs-rw", "--allow=http", "--allow=env"]
+    }
+  }
+}
+```
+
+The server denies every capability at startup. Each `--allow` flag grants one, and a result that a denied capability affected says what was substituted in its `degraded` list.
+
+<Aside type="caution" title="Agents managing infrastructure">
+[`--dangerously-allow-apply`](/reference/cli/commands/mcp#dangerously-allow-apply) adds `apply` and `destroy` tools that change real infrastructure. Each run waits on a person accepting it in the MCP client, but the client draws that prompt, and Terragrunt cannot tell whether a person answered it. Grant it only against infrastructure you are willing to lose. None of the server's restrictions are a sandbox: an agent that can run shell commands can run Terragrunt itself without them.
+</Aside>
+
+Running `terragrunt mcp` without the experiment enabled now starts the server, where it returned an error before.
+
+Previously gated behind the `mcp-command` experiment, `terragrunt mcp` no longer requires `--experiment mcp-command`.

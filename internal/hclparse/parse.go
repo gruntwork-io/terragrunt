@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/gruntwork-io/terragrunt/internal/topo"
+	"github.com/gruntwork-io/terragrunt/internal/util"
+	"github.com/gruntwork-io/terragrunt/internal/valuesblock"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
@@ -35,6 +38,10 @@ const (
 	varDependency = blockDependency
 	varEach       = "each"
 	varCount      = "count"
+	varPath       = "path"
+
+	// pathAttrInclude names `path.include`, the path of the included stack file.
+	pathAttrInclude = "include"
 )
 
 const (
@@ -60,8 +67,13 @@ type ParseStackFileInput struct {
 	Filename string
 	// StackDir is used to resolve include paths.
 	StackDir string
+	// OverrideFilename names OverrideSrc for diagnostics and expression slicing.
+	OverrideFilename string
 	// Src is the raw stack file bytes.
 	Src []byte
+	// OverrideSrc is the optional sibling terragrunt.autoinclude.stack.hcl. Its unit and stack blocks
+	// replace same-name base blocks wholesale, including their paths and autoinclude blocks.
+	OverrideSrc []byte
 }
 
 // ParseResult holds the output of ParseStackFile.
@@ -99,8 +111,8 @@ func ParseStackFile(
 	// srcByFilename tracks source bytes by filename so the generator can slice expression bytes from the correct file even after include merging.
 	srcByFilename := map[string][]byte{input.Filename: input.Src}
 
-	// Phase 3 resolves include blocks and merges included Remain bodies.
-	mergedRemain, err := mergeIncludes(
+	// Phase 3 resolves include blocks and pairs each Remain body with its eval context.
+	bodies, err := scopedBodies(
 		fsys,
 		parsedStackFile,
 		input.StackDir,
@@ -111,15 +123,27 @@ func ParseStackFile(
 		return result, err
 	}
 
+	var overrideRemain hcl.Body
+
+	if input.OverrideSrc != nil {
+		override, err := parseStackFileRoot(input.OverrideSrc, input.OverrideFilename)
+		if err != nil {
+			return result, err
+		}
+
+		srcByFilename[input.OverrideFilename] = input.OverrideSrc
+		overrideRemain = override.Remain
+	}
+
 	// Publish unit.<name>.path / stack.<name>.path from a path-only pre-decode so the
 	// phase-4 decode can evaluate values expressions that reference sibling component
 	// paths, matching the production parse (injectStackComponentRefs in pkg/config).
-	if err := publishComponentRefs(ctx, mergedRemain, evalCtx, input.StackDir); err != nil {
+	if err := publishComponentRefs(ctx, bodies, overrideRemain, evalCtx, input.StackDir); err != nil {
 		return result, err
 	}
 
 	// Phase 4 decodes unit/stack blocks once per expansion element and resolves autoincludes.
-	units, stacks, err := decodeComponents(ctx, mergedRemain, evalCtx)
+	units, stacks, err := decodeScopedComponents(ctx, bodies)
 
 	// Surface partial Units/Stacks before the error so LSP/IDE callers can inspect them.
 	result.Units = units
@@ -133,7 +157,24 @@ func ParseStackFile(
 		return result, err
 	}
 
-	autoIncludes, err := resolveAutoIncludes(ctx, units, stacks, srcByFilename)
+	resolveUnits, resolveStacks := units, stacks
+
+	if overrideRemain != nil {
+		overrideUnits, overrideStacks, err := decodeComponents(ctx, overrideRemain, evalCtx)
+		if err != nil {
+			return result, FileDecodeError{Name: input.OverrideFilename, Err: err}
+		}
+
+		if err := validateUniqueNames(overrideUnits, overrideStacks); err != nil {
+			return result, err
+		}
+
+		// The override is wholesale, so an overridden base block's autoinclude is never resolved.
+		resolveUnits = util.MergeNamed(units, overrideUnits, func(u *UnitBlockHCL) string { return u.Name })
+		resolveStacks = util.MergeNamed(stacks, overrideStacks, func(s *StackBlockHCL) string { return s.Name })
+	}
+
+	autoIncludes, err := resolveAutoIncludes(ctx, resolveUnits, resolveStacks, srcByFilename)
 	if err != nil {
 		return result, err
 	}
@@ -141,6 +182,23 @@ func ParseStackFile(
 	result.AutoIncludes = autoIncludes
 
 	return result, nil
+}
+
+// IncludeEvalContext returns a child of evalCtx in which `path.include` is includePath, or evalCtx without `path`.
+func IncludeEvalContext(evalCtx *hcl.EvalContext, includePath string) *hcl.EvalContext {
+	path, found := evalCtx.Variables[varPath]
+	if !found || !path.Type().IsObjectType() || !path.IsKnown() || path.IsNull() {
+		return evalCtx
+	}
+
+	attrs := make(map[string]cty.Value, path.LengthInt()+1)
+	maps.Copy(attrs, path.AsValueMap())
+	attrs[pathAttrInclude] = cty.StringVal(filepath.Clean(includePath))
+
+	child := evalCtx.NewChild()
+	child.Variables = map[string]cty.Value{varPath: cty.ObjectVal(attrs)}
+
+	return child
 }
 
 // validateParseStackFileInput panics on malformed parser input.
@@ -265,7 +323,8 @@ func validateUniqueNames(units []*UnitBlockHCL, stacks []*StackBlockHCL) error {
 // from a path-only decode of body (the discovery shapes), leaving source, values, and
 // autoinclude content unevaluated. Running it before the phase-4 decode lets values
 // expressions reference sibling component paths, matching the production parse
-// (injectStackComponentRefs in pkg/config).
+// (injectStackComponentRefs in pkg/config). Blocks of the optional override body replace
+// same-name base blocks, so an overridden component's ref reflects the override's path.
 //
 // A failed path-only decode publishes nothing and reports no error: the phase-4 decode
 // evaluates a superset of the same attributes against the same context, so it surfaces
@@ -275,14 +334,32 @@ func validateUniqueNames(units []*UnitBlockHCL, stacks []*StackBlockHCL) error {
 // block, which the phase-4 decode accepts.
 func publishComponentRefs(
 	ctx context.Context,
-	body hcl.Body,
+	bodies []scopedBody,
+	override hcl.Body,
 	evalCtx *hcl.EvalContext,
 	stackDir string,
 ) error {
-	headers, decoded := pathOnlyHeaders(ctx, body, evalCtx)
+	headers, decoded := scopedPathOnlyHeaders(ctx, bodies)
 	if !decoded {
 		return nil
 	}
+
+	// Publish the base refs first so an override path referencing a base component resolves.
+	if err := setComponentRefVars(evalCtx, headers, stackDir); err != nil {
+		return err
+	}
+
+	if override == nil {
+		return nil
+	}
+
+	overrideHeaders, decoded := pathOnlyHeaders(ctx, override, evalCtx)
+	if !decoded {
+		return nil
+	}
+
+	headers.Units = util.MergeNamed(headers.Units, overrideHeaders.Units, unitPathName)
+	headers.Stacks = util.MergeNamed(headers.Stacks, overrideHeaders.Stacks, stackPathName)
 
 	return setComponentRefVars(evalCtx, headers, stackDir)
 }
@@ -304,10 +381,15 @@ func pathOnlyHeaders(
 	return headers, err == nil
 }
 
-// maxLocalsIterations bounds the fixed-point loop in evaluateLocals as a safeguard against pathological inputs.
-const maxLocalsIterations = 10000
-
-// evaluateLocals resolves locals via fixed-point iteration.
+// evaluateLocals evaluates the attributes of a locals block in dependency order and publishes them to evalCtx under
+// local. Each attribute evaluates once, after every sibling it references.
+//
+// A bare reference to local waits for every other sibling. A local that indexes local with a computed key, as in
+// local[local.key], waits for the siblings it names statically, then evaluates once no other local can, and again
+// each time more locals evaluate, until it succeeds.
+//
+// Returns [LocalEvalError] for the first local, by name, whose expression fails to evaluate. Returns
+// [LocalsCycleError] naming every local left unevaluated when the rest wait on one another in a cycle.
 func evaluateLocals(body hcl.Body, evalCtx *hcl.EvalContext) error {
 	// In production the caller parses with hclsyntax.ParseConfig, so the body is always *hclsyntax.Body; surface the impossible-state assertion as an error rather than silently swallowing locals.
 	syntaxBody, ok := body.(*hclsyntax.Body)
@@ -319,112 +401,220 @@ func evaluateLocals(body hcl.Body, evalCtx *hcl.EvalContext) error {
 	evaluated := make(map[string]cty.Value, len(attrs))
 	evalCtx.Variables[varLocal] = localObject(evaluated)
 
-	remaining := maps.Clone(attrs)
+	computedIndexes, diags := computedLocalIndexes(syntaxBody)
+	if diags.HasErrors() {
+		return diags
+	}
 
-	for range maxLocalsIterations {
-		if len(remaining) == 0 {
-			return nil
-		}
+	graph := topo.New[string](len(attrs))
+	computedIndex := map[string]struct{}{}
 
-		if !attemptEvaluateLocals(remaining, evaluated, evalCtx) {
-			return reportUnresolvedLocals(remaining, evalCtx)
+	for name, attr := range attrs {
+		deps, indexesComputed := localDependencies(name, attr, attrs, computedIndexes)
+		graph.Add(name, deps...)
+
+		if indexesComputed {
+			computedIndex[name] = struct{}{}
 		}
 	}
 
-	return LocalsCycleError{Names: slices.Sorted(maps.Keys(remaining))}
+	failures := map[string]hcl.Diagnostics{}
+
+	var held []string
+
+	for ready := graph.Roots(); len(ready) > 0; {
+		slices.Sort(ready)
+
+		var next []string
+
+		for _, name := range ready {
+			if _, ok := computedIndex[name]; ok {
+				held = append(held, name)
+				continue
+			}
+
+			val, diags := attrs[name].Expr.Value(evalCtx)
+			if diags.HasErrors() {
+				failures[name] = diags
+				continue
+			}
+
+			evaluated[name] = val
+			next = append(next, graph.Done(name)...)
+		}
+
+		evalCtx.Variables[varLocal] = localObject(evaluated)
+
+		if len(next) == 0 && len(held) > 0 {
+			var heldFailures map[string]hcl.Diagnostics
+
+			next, held, heldFailures = evaluateHeldLocals(held, attrs, evaluated, evalCtx, graph)
+			if len(next) == 0 {
+				maps.Copy(failures, heldFailures)
+			}
+		}
+
+		ready = next
+	}
+
+	if len(failures) > 0 {
+		name := slices.Min(slices.Collect(maps.Keys(failures)))
+
+		return LocalEvalError{Name: name, Err: failures[name]}
+	}
+
+	if len(evaluated) < len(attrs) {
+		var remaining []string
+
+		for name := range attrs {
+			if _, ok := evaluated[name]; !ok {
+				remaining = append(remaining, name)
+			}
+		}
+
+		slices.Sort(remaining)
+
+		return LocalsCycleError{Names: remaining}
+	}
+
+	return nil
 }
 
-// attemptEvaluateLocals runs one fixed-point pass; returns true if at least one local was evaluated.
-func attemptEvaluateLocals(
-	remaining map[string]*hclsyntax.Attribute,
+// evaluateHeldLocals evaluates held in passes until a pass evaluates none of them, publishing each local to evalCtx as
+// it evaluates.
+//
+// Returns the locals that the evaluated ones release in graph, the held locals that still fail to evaluate, and
+// their diagnostics from the last pass.
+func evaluateHeldLocals(
+	held []string,
+	attrs map[string]*hclsyntax.Attribute,
 	evaluated map[string]cty.Value,
 	evalCtx *hcl.EvalContext,
-) bool {
-	progress := false
+	graph *topo.Graph[string],
+) (next, stillHeld []string, failures map[string]hcl.Diagnostics) {
+	slices.Sort(held)
 
-	for _, name := range slices.Sorted(maps.Keys(remaining)) {
-		val, diags := remaining[name].Expr.Value(evalCtx)
-		if diags.HasErrors() {
+	for progress := true; progress; {
+		progress = false
+		stillHeld = held[:0]
+		failures = map[string]hcl.Diagnostics{}
+
+		for _, name := range held {
+			val, diags := attrs[name].Expr.Value(evalCtx)
+			if diags.HasErrors() {
+				stillHeld = append(stillHeld, name)
+				failures[name] = diags
+
+				continue
+			}
+
+			evaluated[name] = val
+			evalCtx.Variables[varLocal] = localObject(evaluated)
+
+			next = append(next, graph.Done(name)...)
+			progress = true
+		}
+
+		held = stillHeld
+	}
+
+	return next, stillHeld, failures
+}
+
+// localDependencies returns, sorted, the siblings in attrs that the attribute called name references, and whether it
+// indexes local with a computed key, which it does when a bare local it references appears in computedIndexes. A
+// reference to a local absent from attrs is not a dependency, so evaluation reports it.
+func localDependencies(
+	name string,
+	attr *hclsyntax.Attribute,
+	attrs map[string]*hclsyntax.Attribute,
+	computedIndexes map[hcl.Range]struct{},
+) ([]string, bool) {
+	var (
+		deps            []string
+		indexesComputed bool
+	)
+
+	for _, t := range attr.Expr.Variables() {
+		if t.RootName() != varLocal {
 			continue
 		}
 
-		evaluated[name] = val
-		evalCtx.Variables[varLocal] = localObject(evaluated)
+		if dep, ok := localTraversalName(t); ok {
+			if _, sibling := attrs[dep]; sibling {
+				deps = append(deps, dep)
+			}
 
-		delete(remaining, name)
+			continue
+		}
 
-		progress = true
+		if _, ok := computedIndexes[t.SourceRange()]; !ok {
+			return allSiblings(name, attrs), false
+		}
+
+		indexesComputed = true
 	}
 
-	return progress
+	slices.Sort(deps)
+
+	return slices.Compact(deps), indexesComputed
 }
 
-// reportUnresolvedLocals classifies a stuck set of locals as either a cycle or a hard eval error.
-func reportUnresolvedLocals(
-	remaining map[string]*hclsyntax.Attribute,
-	evalCtx *hcl.EvalContext,
-) error {
-	sortedNames := slices.Sorted(maps.Keys(remaining))
+// computedLocalIndexes returns the source ranges of every bare local in body that is indexed with a computed key, as
+// in local[local.key].
+func computedLocalIndexes(body *hclsyntax.Body) (map[hcl.Range]struct{}, hcl.Diagnostics) {
+	ranges := map[hcl.Range]struct{}{}
 
-	for _, name := range sortedNames {
-		_, diags := remaining[name].Expr.Value(evalCtx)
-		if !diagsAreLocalForwardRefOnly(diags, remaining) {
-			return LocalEvalError{Name: name, Err: diags}
+	diags := hclsyntax.VisitAll(body, func(n hclsyntax.Node) hcl.Diagnostics {
+		index, ok := n.(*hclsyntax.IndexExpr)
+		if !ok {
+			return nil
 		}
-	}
 
-	return LocalsCycleError{Names: sortedNames}
+		collection, ok := index.Collection.(*hclsyntax.ScopeTraversalExpr)
+		if ok && len(collection.Traversal) == 1 && collection.Traversal.RootName() == varLocal {
+			ranges[collection.Traversal.SourceRange()] = struct{}{}
+		}
+
+		return nil
+	})
+
+	return ranges, diags
 }
 
-// diagsAreLocalForwardRefOnly reports whether every diagnostic references only still-unresolved locals.
-func diagsAreLocalForwardRefOnly(
-	diags hcl.Diagnostics,
-	remaining map[string]*hclsyntax.Attribute,
-) bool {
-	for _, d := range diags {
-		if d.Expression == nil {
-			return false
-		}
+// allSiblings returns, sorted, every name in attrs other than name.
+func allSiblings(name string, attrs map[string]*hclsyntax.Attribute) []string {
+	siblings := make([]string, 0, len(attrs))
 
-		hasForwardRef := false
-
-		for _, t := range d.Expression.Variables() {
-			if t.RootName() != varLocal {
-				return false
-			}
-
-			localName, ok := localTraversalName(t)
-			if !ok {
-				return false
-			}
-
-			if _, exists := remaining[localName]; !exists {
-				return false
-			}
-
-			hasForwardRef = true
-		}
-
-		if !hasForwardRef {
-			return false
+	for sibling := range attrs {
+		if sibling != name {
+			siblings = append(siblings, sibling)
 		}
 	}
 
-	return true
+	slices.Sort(siblings)
+
+	return siblings
 }
 
+// localTraversalName returns the name of the local that t reads, when its first step names one statically, as in
+// local.name or local["name"].
 func localTraversalName(t hcl.Traversal) (string, bool) {
 	parts := t.SimpleSplit()
 	if len(parts.Rel) == 0 {
 		return "", false
 	}
 
-	attr, ok := parts.Rel[0].(hcl.TraverseAttr)
-	if !ok {
-		return "", false
+	switch step := parts.Rel[0].(type) {
+	case hcl.TraverseAttr:
+		return step.Name, true
+	case hcl.TraverseIndex:
+		if step.Key.Type() == cty.String {
+			return step.Key.AsString(), true
+		}
 	}
 
-	return attr.Name, true
+	return "", false
 }
 
 // diagAt builds a single-diagnostic slice anchored at rng so callers using errors.As(err, &hcl.Diagnostics{}) get the offending expression's source position.
@@ -452,15 +642,22 @@ type resolvedInclude struct {
 	Src    []byte
 }
 
-// mergeIncludes resolves include paths and merges included Remain bodies.
-func mergeIncludes(
+// scopedBody is a Remain body with the eval context that its blocks decode in.
+type scopedBody struct {
+	body    hcl.Body
+	evalCtx *hcl.EvalContext
+}
+
+// scopedBodies returns the Remain body of the stack file and of each included file, each with its eval context.
+func scopedBodies(
 	fsys vfs.FS,
 	parsedFile *StackFileHCL,
 	stackDir string,
 	evalCtx *hcl.EvalContext,
 	srcByFilename map[string][]byte,
-) (hcl.Body, error) {
-	bodies := []hcl.Body{parsedFile.Remain}
+) ([]scopedBody, error) {
+	bodies := make([]scopedBody, 0, 1+len(parsedFile.Includes))
+	bodies = append(bodies, scopedBody{body: parsedFile.Remain, evalCtx: evalCtx})
 
 	for _, inc := range parsedFile.Includes {
 		resolved, err := mergeOneInclude(fsys, inc, stackDir, evalCtx)
@@ -470,14 +667,62 @@ func mergeIncludes(
 
 		srcByFilename[resolved.Path] = resolved.Src
 
-		bodies = append(bodies, resolved.Remain)
+		bodies = append(bodies, scopedBody{
+			body:    resolved.Remain,
+			evalCtx: IncludeEvalContext(evalCtx, resolved.Path),
+		})
 	}
 
-	if len(bodies) == 1 {
-		return bodies[0], nil
+	return bodies, nil
+}
+
+// decodeScopedComponents decodes the unit and stack blocks of each body in the eval context of that body.
+func decodeScopedComponents(ctx context.Context, bodies []scopedBody) ([]*UnitBlockHCL, []*StackBlockHCL, error) {
+	var (
+		units  []*UnitBlockHCL
+		stacks []*StackBlockHCL
+	)
+
+	errs := make([]error, 0, len(bodies))
+
+	for _, scoped := range bodies {
+		bodyUnits, bodyStacks, err := decodeComponents(ctx, scoped.body, scoped.evalCtx)
+
+		units = append(units, bodyUnits...)
+		stacks = append(stacks, bodyStacks...)
+		errs = append(errs, err)
 	}
 
-	return hcl.MergeBodies(bodies), nil
+	return units, stacks, errors.Join(errs...)
+}
+
+// scopedPathOnlyHeaders decodes the path-only shape of the components of bodies, and reports whether it succeeded.
+func scopedPathOnlyHeaders(ctx context.Context, bodies []scopedBody) (*discoveryDecode, bool) {
+	headers, err := decodeScopedPaths(ctx, bodies)
+
+	return headers, err == nil
+}
+
+// decodeScopedPaths decodes the path-only shape of the components of each body in the eval context of that body.
+func decodeScopedPaths(ctx context.Context, bodies []scopedBody) (*discoveryDecode, error) {
+	decoded := &discoveryDecode{}
+
+	for _, scoped := range bodies {
+		content, _, diags := scoped.body.PartialContent(componentBlocksSchema())
+		if diags.HasErrors() {
+			return nil, diags
+		}
+
+		paths, err := decodeComponentPaths(ctx, content.Blocks, scoped.evalCtx)
+		if err != nil {
+			return nil, err
+		}
+
+		decoded.Units = append(decoded.Units, paths.Units...)
+		decoded.Stacks = append(decoded.Stacks, paths.Stacks...)
+	}
+
+	return decoded, nil
 }
 
 // mergeOneInclude reads and parses one included file.
@@ -558,6 +803,18 @@ func mergeOneInclude(
 			IncludeName: inc.Name,
 			Reason:      "must not define nested includes",
 		}
+	}
+
+	decls, diags := valuesblock.Decode(included.Remain)
+	if decls != nil {
+		return resolvedInclude{}, IncludeValidationError{
+			IncludeName: inc.Name,
+			Reason:      "must not define a values block",
+		}
+	}
+
+	if diags.HasErrors() {
+		return resolvedInclude{}, FileDecodeError{Name: includePath, Err: diags}
 	}
 
 	return resolvedInclude{Remain: included.Remain, Src: data, Path: includePath}, nil

@@ -122,13 +122,8 @@ func (s *GitStore) StoredTags(ctx context.Context, gv *GitStoreVenv, u redact.UR
 }
 
 // RecordTags records refs, a tag listing of u's remote, so [CAS.StoredTags]
-// can answer for u offline. It records nothing unless the probe cache is
-// enabled, and logs a failed write.
+// can answer for u offline. It logs a failed write.
 func (c *CAS) RecordTags(l log.Logger, v *venv.Venv, u redact.URL, refs []git.LsRemoteResult) {
-	if !c.probeCacheEnabled {
-		return
-	}
-
 	if err := c.probeCache.StoreTags(v.FS, u, refs); err != nil {
 		l.Debugf("cas: tag cache write for %s failed: %v", u, err)
 	}
@@ -139,11 +134,7 @@ func (c *CAS) RecordTags(l log.Logger, v *venv.Venv, u redact.URL, refs []git.Ls
 // the git store keeps for u. A bare repository that cannot be listed adds
 // none, and so does one v cannot reach (see [NewGitStoreVenv]).
 func (c *CAS) StoredTags(ctx context.Context, l log.Logger, v *venv.Venv, u redact.URL) []git.LsRemoteResult {
-	var refs []git.LsRemoteResult
-
-	if c.probeCacheEnabled {
-		refs = c.probeCache.LookupTags(v.FS, u)
-	}
+	refs := c.probeCache.LookupTags(v.FS, u)
 
 	gv, err := NewGitStoreVenv(v)
 	if err != nil {

@@ -1,0 +1,12 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `exclude_from_copy` and `include_in_copy` match whole names
+
+An [`exclude_from_copy`](/reference/hcl/blocks/terraform#exclude_from_copy) pattern also skipped every sibling whose name started with the matched name. With `exclude_from_copy = ["tmp"]`, Terragrunt left `tmp.txt`, `tmpother.tf` and the directories `tmp2/` and `tmpdir/` out of the working directory along with `tmp/`.
+
+[`include_in_copy`](/reference/hcl/blocks/terraform#include_in_copy) had the reverse problem with hidden files. Including `.envrc` also copied `.env`, since `.envrc` starts with `.env`.
+
+Terragrunt now compares whole path segments, so a pattern applies to the entry it matches and, for a directory, to everything under it. To keep skipping `tmp2/` along with `tmp/`, write `exclude_from_copy = ["tmp*"]`. Copies made with the [`fast-copy`](/reference/strict-controls/active#fast-copy) strict control already matched this way.

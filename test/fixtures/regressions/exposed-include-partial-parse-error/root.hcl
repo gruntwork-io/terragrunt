@@ -5,3 +5,7 @@ dependency "dep" {
 locals {
   common = "shared"
 }
+
+inputs = {
+  dep_value = dependency.dep.outputs.value
+}

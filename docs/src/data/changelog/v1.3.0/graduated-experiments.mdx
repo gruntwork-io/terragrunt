@@ -1,0 +1,29 @@
+---
+version: "v1.3.0"
+category: "experiments-updated"
+---
+
+#### Fourteen experiments completed
+
+The following experiments graduated to general availability in this release, and the features they gated no longer require them:
+
+- `auth-provider-cache`
+- `commands-variable`
+- `empty-dependency-outputs`
+- `hook-context-env`
+- `mcp-command`
+- `no-dot-terragrunt-cache`
+- `offline-cas`
+- `otel-logs`
+- `outputs-block`
+- `path-variable`
+- `slash-fns`
+- `slow-task-reporting`
+- `values-block`
+- `variables-block`
+
+Each feature is described in the New Features section above.
+
+The corresponding `--experiment` flags (and `TG_EXPERIMENT` values) are no longer needed. Passing one still works, but emits a warning about the completed experiment, so you can drop it at your convenience.
+
+Thank you to everyone who ran these experiments early and filed the feedback that got them here.

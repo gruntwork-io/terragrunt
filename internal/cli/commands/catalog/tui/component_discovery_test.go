@@ -11,6 +11,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/module"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -69,7 +70,7 @@ func newFakeRepo(t *testing.T, fsys vfs.FS, repoDir string) *module.Repo {
 	repo, err := module.NewRepo(
 		t.Context(),
 		logger.CreateLogger(),
-		venvtest.New().WithFS(fsys),
+		venv.MemVenv().WithFS(fsys),
 		&module.RepoOpts{
 			CloneURL:       repoDir,
 			Path:           repoDir,
@@ -430,6 +431,12 @@ func TestComponent_TerraformSourcePath(t *testing.T) {
 			cloneURL: "github.com/org/repo?ref=v1.0.0",
 			dir:      "modules/vpc",
 			want:     "github.com/org/repo//modules/vpc?ref=v1.0.0",
+		},
+		{
+			name:     "joins dir onto clone url subdir",
+			cloneURL: "github.com/org/repo//modules?ref=v1.0.0",
+			dir:      "aws/vpc",
+			want:     "github.com/org/repo//modules/aws/vpc?ref=v1.0.0",
 		},
 	}
 

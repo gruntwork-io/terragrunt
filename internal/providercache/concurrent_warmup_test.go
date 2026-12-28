@@ -4,12 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -63,6 +65,10 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 	// Blocks the upstream archive handler until every concurrent request has been answered.
 	releaseArchive := make(chan struct{})
 
+	var releaseOnce sync.Once
+
+	release := func() { releaseOnce.Do(func() { close(releaseArchive) }) }
+
 	providerOS := runtime.GOOS
 	providerArch := runtime.GOARCH
 
@@ -91,16 +97,14 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 		case platformJSONPath:
 			w.Header().Set("Content-Type", "application/json")
 
-			body := fmt.Sprintf(
-				`{"os":%q,"arch":%q,"filename":%q,"download_url":%q}`,
-				providerOS,
-				providerArch,
-				archiveName,
-				"http://"+r.Host+archiveURLPath,
+			_, err := io.WriteString(
+				w,
+				warmupPlatformResponse(archiveName, "http://"+r.Host, archiveURLPath, archive),
 			)
-
-			_, err := io.WriteString(w, body)
 			assert.NoError(t, err, "upstream platform response write failed")
+		case warmupShasumsPath:
+			_, err := io.WriteString(w, warmupShasums(archiveName, archive))
+			assert.NoError(t, err, "upstream checksum document write failed")
 		case archiveURLPath:
 			archiveHitsMu.Lock()
 
@@ -116,18 +120,28 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(upstream.Close)
+
+	t.Cleanup(func() {
+		release()
+		upstream.Close()
+	})
 
 	l := logger.CreateLogger()
 	providerCacheDir := helpers.TmpDirWOSymlinks(t)
 	pluginCacheDir := helpers.TmpDirWOSymlinks(t)
+
+	// A temp dir of its own keeps the provider lock file away from the sibling test.
+	tempDir := helpers.TmpDirWOSymlinks(t)
+	require.NoError(t, os.Chmod(tempDir, 0o700))
+
+	v := venvtest.NewOSWithEmptyEnv().WithTempDir(func() string { return tempDir })
 
 	providerService := services.NewProviderService(
 		providerCacheDir,
 		pluginCacheDir,
 		nil,
 		l,
-		venvtest.NewOSWithEmptyEnv(),
+		v,
 	)
 
 	// The pre-populated discovery cache points version and platform lookups at
@@ -145,10 +159,13 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 	token := fmt.Sprintf("%s:%s", providercache.APIKeyAuth, uuid.New().String())
 
 	server := cache.NewServer(
+		cache.WithHostname("127.0.0.1"),
 		cache.WithToken(token),
 		cache.WithProviderService(providerService),
 		cache.WithProviderHandlers(directHandler),
-		cache.WithProxyProviderHandler(handlers.NewProxyProviderHandler(l, vhttp.NewOSClient(), nil)),
+		cache.WithProxyProviderHandler(
+			handlers.NewProxyProviderHandler(l, vhttp.NewOSClient(), nil),
+		),
 		cache.WithCacheProviderHTTPStatusCode(providercache.CacheProviderHTTPStatusCode),
 		cache.WithLogger(l),
 	)
@@ -188,7 +205,10 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 
 	// A bounded client keeps a stuck cache server from hanging the test
 	// until the suite timeout.
-	client := &http.Client{Timeout: 30 * time.Second}
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
 
 	for i := range concurrentWarmupRequests {
 		reqGroup.Go(func() error {
@@ -223,7 +243,7 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 	}
 
 	// All requests were answered while the download was blocked; let it finish now.
-	close(releaseArchive)
+	release()
 
 	cachedProviders, err := providerService.WaitForCacheReady(requestID)
 	require.NoError(t, err,
@@ -248,8 +268,12 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 
 	archiveHitsMu.Unlock()
 
-	assert.Equal(t, 1, hits,
-		"concurrent warm-up requests for the same provider platform must share a single upstream archive download")
+	assert.Equal(
+		t,
+		1,
+		hits,
+		"concurrent warm-up requests for the same provider platform must share a single upstream archive download",
+	)
 
 	cancel()
 	require.NoError(t, srvGroup.Wait())
@@ -257,6 +281,31 @@ func TestProviderCacheConcurrentWarmupWithRacing(t *testing.T) {
 
 // buildWarmupProviderArchive returns an in-memory zip archive holding a single
 // fake provider binary, small enough to make warm-up nearly instant.
+// warmupShasumsPath is where the fake registries serve the checksum document
+// for the warm-up provider.
+const warmupShasumsPath = "/archives/SHA256SUMS"
+
+// warmupPlatformResponse builds a fake registry's download response for the
+// warm-up provider on the running platform. baseURL is the registry's own
+// address, which also serves the archive and its checksum document.
+func warmupPlatformResponse(archiveName, baseURL, archiveURLPath string, archive []byte) string {
+	return fmt.Sprintf(
+		`{"os":%q,"arch":%q,"filename":%q,"download_url":%q,"shasums_url":%q,"shasum":"%x"}`,
+		runtime.GOOS,
+		runtime.GOARCH,
+		archiveName,
+		baseURL+archiveURLPath,
+		baseURL+warmupShasumsPath,
+		sha256.Sum256(archive),
+	)
+}
+
+// warmupShasums builds the checksum document listing the warm-up provider's
+// archive.
+func warmupShasums(archiveName string, archive []byte) string {
+	return fmt.Sprintf("%x  %s\n", sha256.Sum256(archive), archiveName)
+}
+
 func buildWarmupProviderArchive(t *testing.T) []byte {
 	t.Helper()
 

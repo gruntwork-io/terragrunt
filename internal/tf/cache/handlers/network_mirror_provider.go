@@ -17,6 +17,7 @@ import (
 
 var _ ProviderHandler = new(NetworkMirrorProviderHandler)
 
+// NetworkMirrorProviderHandler fetches provider versions and platforms from a provider network mirror server.
 type NetworkMirrorProviderHandler struct {
 	*CommonProviderHandler
 
@@ -24,6 +25,10 @@ type NetworkMirrorProviderHandler struct {
 	networkMirrorURL *url.URL
 }
 
+// NewNetworkMirrorProviderHandler returns a handler for the mirror at the URL of networkMirror
+// that authenticates with credsSource.
+//
+// Returns an error when that URL does not parse.
 func NewNetworkMirrorProviderHandler(
 	l log.Logger,
 	c vhttp.Client,
@@ -117,9 +122,8 @@ func (handler *NetworkMirrorProviderHandler) GetPlatform(
 		resp = (&models.ResponseBody{
 			Filename:    models.FilenameFromURL(archive.URL),
 			DownloadURL: archive.URL,
-		}).ResolveRelativeReferences(handler.networkMirrorURL.ResolveReference(&url.URL{
-			Path: path.Join(handler.networkMirrorURL.Path, provider.Address()),
-		}))
+			Origin:      models.OriginMirror,
+		}).ResolveRelativeReferences(handler.networkMirrorURL.JoinPath(provider.Address(), "/"))
 	}
 
 	return resp, nil

@@ -6,20 +6,23 @@
 // still answers, and its result includes a "degraded" list naming what was
 // substituted.
 //
-// Exec stays bounded once granted. The handle allows the commands Terragrunt
-// runs itself, listed in [execAllowedBinaries], plus the invocations an
-// --allow-cmd pattern matches. A program a configuration names beyond those is
-// refused, and the
-// parse-only tools offer it for approval through [runWithCommandApproval]
-// rather than answering without it.
+// Each tool call runs against a venv narrowed by [venv.Restrict]. Exec stays
+// bounded once granted: it allows the commands Terragrunt runs itself, plus
+// the invocations an --allow-cmd pattern matches. A program a configuration
+// names beyond those is refused, and the parse-only tools offer it for
+// approval through [runWithCommandApproval] rather than answering without it.
 //
-// A tool call works against the real filesystem. Terragrunt writes where its
-// work requires, such as a dependency's source into a .terragrunt-cache, and
-// an HCL function like file() reads anything the invoking user can.
-// [resolveWorkingDir] bounds the working_dir argument rather than what the
-// parse then reaches for.
+// A tool call reads the real filesystem, and an HCL function like file()
+// reads anything the invoking user can. [resolveWorkingDir] bounds the
+// working_dir argument rather than what the parse then reaches for.
 //
-// A tool call starts from an empty environment unless [CapabilityEnv] is
+// What Terragrunt writes during a tool call is discarded when the call
+// returns, unless [venv.CapabilityFSRW] is granted. [venv.Restrict] says why
+// the tools that run tofu then need [venv.CapabilityExec] as well. The empty
+// home and PATH directories the server creates when env or exec is denied go
+// to disk either way.
+//
+// A tool call starts from an empty environment unless [venv.CapabilityEnv] is
 // granted, in which case it sees a copy of the server's own. The command also
 // strips its own process environment the same way before serving, as
 // [IsolatedEnv] describes, because go-getter and the cloud SDKs read that
@@ -30,13 +33,14 @@ import (
 	"context"
 	"errors"
 
+	"github.com/gruntwork-io/terragrunt/internal/cli/commands/providercaching"
+
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
-	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
+	"github.com/gruntwork-io/terragrunt/pkg/venv"
 )
 
 const (
@@ -77,7 +81,9 @@ func NewFlags(opts *Options, prefix flags.Prefix) clihelper.Flags {
 			Name:        AllowApplyFlagName,
 			EnvVars:     tgPrefix.EnvVars(AllowApplyFlagName),
 			Destination: &opts.AllowApply,
-			Usage:       "Serve apply and destroy tools, which change and tear down real infrastructure. Each run is gated on a person accepting it in your MCP client. Requires --allow=exec.",
+			Usage: "Serve apply and destroy tools, which change and tear down real infrastructure. " +
+				"Each run is gated on a person accepting it in your MCP client. " +
+				"Requires --allow=exec and --allow=fs-rw.",
 		}),
 		shared.NewTFPathFlag(opts.TerragruntOptions),
 	}
@@ -89,35 +95,25 @@ func NewCommand(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) *cl
 	cmdOpts := NewOptions(opts)
 
 	return &clihelper.Command{
-		Name: CommandName,
-		Usage: flags.ExperimentUsage(
-			opts.Experiments,
-			experiment.MCPCommand,
-			"Serve Terragrunt operations to AI agents over the Model Context Protocol (stdio).",
-		),
+		Name:  CommandName,
+		Usage: "Serve Terragrunt operations to AI agents over the Model Context Protocol (stdio).",
 		Flags: NewFlags(cmdOpts, nil),
 		Before: func(_ context.Context, _ *clihelper.Context) error {
-			if !opts.Experiments.Evaluate(experiment.MCPCommand) {
-				return clihelper.NewExitError(ErrExperimentRequired, clihelper.ExitCodeGeneralError)
-			}
-
-			granted, err := ParseCapabilities(cmdOpts.Allow)
+			granted, err := venv.ParseCapabilities(cmdOpts.Allow, allCapabilities)
 			if err != nil {
 				return clihelper.NewExitError(err, clihelper.ExitCodeGeneralError)
 			}
 
-			if cmdOpts.AllowApply && !granted.Has(CapabilityExec) {
-				return clihelper.NewExitError(ErrApplyRequiresExec, clihelper.ExitCodeGeneralError)
+			if err = checkAllowApply(cmdOpts, granted); err != nil {
+				return clihelper.NewExitError(err, clihelper.ExitCodeGeneralError)
 			}
 
-			if len(cmdOpts.AllowCmds) > 0 && !granted.Has(CapabilityExec) {
-				return clihelper.NewExitError(
-					ErrAllowCmdRequiresExec,
-					clihelper.ExitCodeGeneralError,
-				)
+			allowCmds, err := venv.ParseAllowCmds(cmdOpts.AllowCmds)
+			if err != nil {
+				return clihelper.NewExitError(err, clihelper.ExitCodeGeneralError)
 			}
 
-			if _, err = parseAllowCmds(cmdOpts.AllowCmds); err != nil {
+			if err = (venv.Policy{Granted: granted, AllowCmds: allowCmds}).Validate(); err != nil {
 				return clihelper.NewExitError(err, clihelper.ExitCodeGeneralError)
 			}
 
@@ -129,8 +125,8 @@ func NewCommand(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) *cl
 
 			return nil
 		},
-		Action: func(ctx context.Context, _ *clihelper.Context) error {
-			granted, err := ParseCapabilities(cmdOpts.Allow)
+		Action: providercaching.Wrap(l, opts, v, func(ctx context.Context, _ *clihelper.Context) error {
+			granted, err := venv.ParseCapabilities(cmdOpts.Allow, allCapabilities)
 			if err != nil {
 				return clihelper.NewExitError(err, clihelper.ExitCodeGeneralError)
 			}
@@ -141,6 +137,27 @@ func NewCommand(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv) *cl
 			}
 
 			return errors.Join(Run(ctx, l, v, cmdOpts), cleanup())
-		},
+		}),
 	}
+}
+
+// checkAllowApply rejects asking for the apply and destroy tools without the
+// capabilities they run on.
+//
+// Returns [ErrApplyRequiresExec] when granted lacks exec, and
+// [ErrApplyRequiresFSRW] when it has exec and lacks fs-rw.
+func checkAllowApply(opts *Options, granted venv.Capabilities) error {
+	if !opts.AllowApply {
+		return nil
+	}
+
+	if !granted.Has(venv.CapabilityExec) {
+		return ErrApplyRequiresExec
+	}
+
+	if !granted.Has(venv.CapabilityFSRW) {
+		return ErrApplyRequiresFSRW
+	}
+
+	return nil
 }

@@ -3,6 +3,7 @@ import { Aside, Code } from '@astrojs/starlight/components';
 import { getEntry, render } from 'astro:content';
 import type { CollectionEntry } from 'astro:content';
 import Flag from './Flag.astro';
+import { activeExperiment } from '@lib/commands/published';
 import { isPublished } from '@lib/release';
 
 const { path } = Astro.props;
@@ -12,6 +13,7 @@ const command = await getEntry('commands', path) as CollectionEntry<'commands'>;
 const data = command?.data;
 
 const usage = data?.usage;
+const experiment = await activeExperiment(command);
 const { Content } = await render(command);
 
 const visibleFlagSlugs = data?.flags
@@ -28,9 +30,9 @@ const visibleFlagSlugs = data?.flags
 ---
 
 {
-  data?.experiment ? (
-    <Aside type="tip" title={data?.experiment?.name}>
-      The <code dir="auto">{data?.name}</code> command is experimental, usage requires the <a href={"/reference/experiments/active#"+data?.experiment?.control}><code dir="auto">--experiment {data?.experiment?.control}</code></a> flag.
+  experiment ? (
+    <Aside type="tip" title={experiment.name}>
+      The <code dir="auto">{data?.name}</code> command is experimental, usage requires the <a href={"/reference/experiments/active#"+experiment.control}><code dir="auto">--experiment {experiment.control}</code></a> flag.
     </Aside>
   ) : null
 }

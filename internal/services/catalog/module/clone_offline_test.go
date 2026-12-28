@@ -52,7 +52,6 @@ func TestCloneOfflineFailsOnSourceMissingFromStore(t *testing.T) {
 		AllowCAS:      true,
 		CASCloneDepth: 1,
 		CASOffline:    true,
-		CASProbeCache: true,
 	})
 	require.ErrorIs(t, err, cas.ErrCASOffline)
 

@@ -2,7 +2,9 @@ package azurerm_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,9 +13,9 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend"
 	"github.com/gruntwork-io/terragrunt/internal/remotestate/backend/azurerm"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
-	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,7 +35,7 @@ func TestInvalidConfigSurfaces(t *testing.T) {
 	ctx := t.Context()
 	b := azurerm.NewBackend()
 
-	_, err := b.NeedsBootstrap(ctx, l, venvtest.New(), backend.Config{}, testBackendOptions(t))
+	_, err := b.NeedsBootstrap(ctx, l, venv.MemVenv(), backend.Config{}, testBackendOptions(t))
 	require.Error(t, err, "missing required keys must surface as a validation error")
 }
 
@@ -72,7 +74,7 @@ func TestMigrate_CrossAccountRefused(t *testing.T) {
 	dstRaw["storage_account_name"] = "differentaccount"
 	dstCfg := backend.Config(dstRaw)
 
-	err := b.Migrate(ctx, l, venvtest.New(), venvtest.New(), srcCfg, dstCfg, opts)
+	err := b.Migrate(ctx, l, venv.MemVenv(), venv.MemVenv(), srcCfg, dstCfg, opts)
 	require.Error(t, err)
 
 	var crossAccount *azurerm.CrossAccountMigrationError
@@ -100,7 +102,7 @@ func TestMigrate_CrossCloudRefused(t *testing.T) {
 	dstRaw["environment"] = "usgovernment"
 
 	err := b.Migrate(
-		t.Context(), logger.CreateLogger(), venvtest.New(), venvtest.New(),
+		t.Context(), logger.CreateLogger(), venv.MemVenv(), venv.MemVenv(),
 		backend.Config(srcRaw), backend.Config(dstRaw), opts)
 
 	require.Error(t, err)
@@ -130,7 +132,7 @@ func TestMigrate_SameCloudAliasAllowed(t *testing.T) {
 	dstRaw["storage_account_name"] = "otheraccount"
 
 	err := b.Migrate(
-		t.Context(), logger.CreateLogger(), venvtest.New(), venvtest.New(),
+		t.Context(), logger.CreateLogger(), venv.MemVenv(), venv.MemVenv(),
 		backend.Config(srcRaw), backend.Config(dstRaw), opts)
 
 	var crossCloud *azurerm.CrossCloudMigrationError
@@ -148,7 +150,7 @@ func TestNeedsBootstrap_SkipsArmPlaneWhenNoArmWork(t *testing.T) {
 
 	needs, err := azurerm.NewBackend().NeedsBootstrap(
 		t.Context(),
-		logger.CreateLogger(), venvtest.New(), backend.Config(rgLessSkipAllConfig()), testBackendOptions(t))
+		logger.CreateLogger(), venv.MemVenv(), backend.Config(rgLessSkipAllConfig()), testBackendOptions(t))
 	require.NoError(t, err)
 	assert.False(t, needs)
 }
@@ -160,7 +162,7 @@ func TestBootstrap_SkipsArmPlaneWhenNoArmWork(t *testing.T) {
 
 	err := azurerm.NewBackend().Bootstrap(
 		t.Context(),
-		logger.CreateLogger(), venvtest.New(), backend.Config(rgLessSkipAllConfig()), testBackendOptions(t))
+		logger.CreateLogger(), venv.MemVenv(), backend.Config(rgLessSkipAllConfig()), testBackendOptions(t))
 	require.NoError(t, err)
 }
 
@@ -176,7 +178,7 @@ func TestBootstrap_AssignBlobDataRoleRequiresARM(t *testing.T) {
 
 	err := azurerm.NewBackend().Bootstrap(
 		t.Context(),
-		logger.CreateLogger(), venvtest.New(), backend.Config(cfg), testBackendOptions(t))
+		logger.CreateLogger(), venv.MemVenv(), backend.Config(cfg), testBackendOptions(t))
 
 	var requiresARM *azurerm.AssignBlobDataRoleRequiresARMError
 	require.ErrorAs(t, err, &requiresARM)
@@ -196,7 +198,7 @@ func TestNeedsBootstrap_AssignBlobDataRoleRequiresARM(t *testing.T) {
 
 	_, err := azurerm.NewBackend().NeedsBootstrap(
 		t.Context(),
-		logger.CreateLogger(), venvtest.New(), backend.Config(cfg), testBackendOptions(t))
+		logger.CreateLogger(), venv.MemVenv(), backend.Config(cfg), testBackendOptions(t))
 
 	var requiresARM *azurerm.AssignBlobDataRoleRequiresARMError
 	require.ErrorAs(t, err, &requiresARM)
@@ -216,7 +218,7 @@ func TestNeedsBootstrap_RoleOnlyDriftRequiresBootstrap(t *testing.T) {
 		needs, err := azurerm.NewBackend().NeedsBootstrap(
 			t.Context(),
 			logger.CreateLogger(),
-			venvtest.New().WithHTTP(roleDriftHTTP(false)),
+			venv.MemVenv().WithHTTP(roleDriftHTTP(false)),
 			backend.Config(roleOnlyDriftConfig()),
 			testBackendOptions(t),
 		)
@@ -230,13 +232,87 @@ func TestNeedsBootstrap_RoleOnlyDriftRequiresBootstrap(t *testing.T) {
 		needs, err := azurerm.NewBackend().NeedsBootstrap(
 			t.Context(),
 			logger.CreateLogger(),
-			venvtest.New().WithHTTP(roleDriftHTTP(true)),
+			venv.MemVenv().WithHTTP(roleDriftHTTP(true)),
 			backend.Config(roleOnlyDriftConfig()),
 			testBackendOptions(t),
 		)
 		require.NoError(t, err)
 		assert.False(t, needs, "assigned blob-data role must not require bootstrap")
 	})
+}
+
+// TestBootstrap_AssignBlobDataRolePrincipalType verifies the role assignment
+// sends the principal type read from the caller's token, and sends none when
+// the token omits idtyp or principal_id is configured.
+func TestBootstrap_AssignBlobDataRolePrincipalType(t *testing.T) {
+	t.Parallel()
+
+	const callerOID = "99999999-8888-7777-6666-555555555555"
+
+	testCases := []struct {
+		name            string
+		idtyp           string
+		principalID     string
+		wantPrincipalID string
+		wantType        string
+	}{
+		{
+			name:            "resolved caller keeps its token type",
+			idtyp:           "app",
+			wantPrincipalID: callerOID,
+			wantType:        azurehelper.PrincipalTypeServicePrincipal,
+		},
+		{
+			name:            "resolved caller without idtyp stays untyped",
+			wantPrincipalID: callerOID,
+		},
+		{
+			name:            "configured principal stays untyped",
+			idtyp:           "app",
+			principalID:     "11111111-2222-3333-4444-555555555555",
+			wantPrincipalID: "11111111-2222-3333-4444-555555555555",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := roleOnlyDriftConfig()
+			delete(cfg, "principal_id")
+
+			if tc.principalID != "" {
+				cfg["principal_id"] = tc.principalID
+			}
+
+			var created []byte
+
+			client := vhttp.NewMemClient(roleDriftHandler(
+				fakeAccessToken(t, callerOID, tc.idtyp), false, func(body []byte) { created = body },
+			))
+
+			err := azurerm.NewBackend().Bootstrap(
+				t.Context(),
+				logger.CreateLogger(),
+				venv.MemVenv().WithHTTP(client),
+				backend.Config(cfg),
+				testBackendOptions(t),
+			)
+			require.NoError(t, err)
+			require.NotNil(t, created, "bootstrap must create the role assignment")
+
+			var got struct {
+				Properties struct {
+					PrincipalID   string `json:"principalId"`
+					PrincipalType string `json:"principalType"`
+				} `json:"properties"`
+			}
+
+			require.NoError(t, json.Unmarshal(created, &got))
+			assert.Equal(t, tc.wantPrincipalID, got.Properties.PrincipalID)
+			assert.Equal(t, tc.wantType, got.Properties.PrincipalType)
+		})
+	}
 }
 
 // TestIsVersionControlEnabled_NoResourceGroupDegrades verifies the versioning
@@ -248,7 +324,7 @@ func TestIsVersionControlEnabled_NoResourceGroupDegrades(t *testing.T) {
 	delete(cfg, "resource_group_name")
 
 	enabled, err := azurerm.NewBackend().IsVersionControlEnabled(
-		t.Context(), logger.CreateLogger(), venvtest.New(), backend.Config(cfg), testBackendOptions(t))
+		t.Context(), logger.CreateLogger(), venv.MemVenv(), backend.Config(cfg), testBackendOptions(t))
 	require.NoError(t, err)
 	assert.False(t, enabled)
 }
@@ -305,9 +381,16 @@ func roleOnlyDriftConfig() azurerm.Config {
 // role-assignment list so NeedsBootstrap can exercise blobDataRoleMissing
 // without a live subscription.
 func roleDriftHTTP(rolePresent bool) vhttp.Client {
+	return vhttp.NewMemClient(roleDriftHandler("test-token", rolePresent, nil))
+}
+
+// roleDriftHandler serves the token and ARM requests of NeedsBootstrap and
+// Bootstrap. It issues accessToken and passes the body of a role-assignment
+// create to onCreate when one is set.
+func roleDriftHandler(accessToken string, rolePresent bool, onCreate func(body []byte)) vhttp.Handler {
 	jsonHeaders := http.Header{"Content-Type": []string{"application/json"}}
 
-	return vhttp.NewMemClient(func(_ context.Context, req *http.Request) (*http.Response, error) {
+	return func(_ context.Context, req *http.Request) (*http.Response, error) {
 		path := req.URL.Path
 
 		switch {
@@ -321,8 +404,19 @@ func roleDriftHTTP(rolePresent bool) vhttp.Client {
 			), jsonHeaders), nil
 		case strings.HasSuffix(path, "/token"):
 			return vhttp.Respond(http.StatusOK, []byte(
-				`{"token_type":"Bearer","expires_in":3600,"access_token":"test-token"}`,
+				`{"token_type":"Bearer","expires_in":3600,"access_token":"`+accessToken+`"}`,
 			), jsonHeaders), nil
+		case req.Method == http.MethodPut && strings.Contains(path, "/roleAssignments/"):
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+
+			if onCreate != nil {
+				onCreate(body)
+			}
+
+			return vhttp.Respond(http.StatusCreated, body, jsonHeaders), nil
 		case strings.Contains(path, "/roleAssignments"):
 			body := map[string]any{"value": []any{}}
 			if rolePresent {
@@ -355,7 +449,25 @@ func roleDriftHTTP(rolePresent bool) vhttp.Client {
 				`{"error":{"code":"UnmatchedTestRequest","message":"`+path+`"}}`,
 			), jsonHeaders), nil
 		}
-	})
+	}
+}
+
+// fakeAccessToken builds an unsigned JWT carrying the oid and idtyp claims
+// ResolvePrincipal reads; an empty idtyp omits the claim.
+func fakeAccessToken(t *testing.T, oid, idtyp string) string {
+	t.Helper()
+
+	claims := map[string]string{"oid": oid}
+	if idtyp != "" {
+		claims["idtyp"] = idtyp
+	}
+
+	payload, err := json.Marshal(claims)
+	require.NoError(t, err)
+
+	enc := base64.RawURLEncoding
+
+	return enc.EncodeToString([]byte(`{"alg":"none"}`)) + "." + enc.EncodeToString(payload) + ".sig"
 }
 
 // TestMigrate_CrossCloudFromDestinationEnvRefused pins the case a config-only
@@ -366,8 +478,8 @@ func roleDriftHTTP(rolePresent bool) vhttp.Client {
 func TestMigrate_CrossCloudFromDestinationEnvRefused(t *testing.T) {
 	t.Parallel()
 
-	srcV := (venvtest.New()).WithEnv(map[string]string{"ARM_ENVIRONMENT": "public"})
-	dstV := (venvtest.New()).WithEnv(map[string]string{"ARM_ENVIRONMENT": "usgovernment"})
+	srcV := (venv.MemVenv()).WithEnv(map[string]string{"ARM_ENVIRONMENT": "public"})
+	dstV := (venv.MemVenv()).WithEnv(map[string]string{"ARM_ENVIRONMENT": "usgovernment"})
 
 	cfg := backend.Config(fullConfig()) // identical config on both sides
 

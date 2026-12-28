@@ -1,0 +1,36 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Convert path separators with `to_slash` and `from_slash`
+
+On Windows, the Terragrunt functions that return a path, e.g. `path_relative_to_include()`, separate its parts with backslashes. [`to_slash(path)`](/reference/hcl/functions/to_slash) replaces each path separator of the operating system with a forward slash, so a value built from a path is the same on every operating system:
+
+```hcl
+# root.hcl
+remote_state {
+  backend = "s3"
+  config = {
+    bucket = "my-tofu-state"
+    key    = "${to_slash(path_relative_to_include())}/tofu.tfstate"
+    region = "us-east-1"
+  }
+}
+```
+
+[`from_slash(path)`](/reference/hcl/functions/from_slash) goes the other way, for Windows programs that read a forward slash as the start of an option:
+
+```hcl
+# terragrunt.hcl
+terraform {
+  before_hook "setup" {
+    commands = ["apply", "plan"]
+    execute  = ["cmd", "/c", from_slash("${get_terragrunt_dir()}/scripts/setup.bat")]
+  }
+}
+```
+
+On Linux and macOS, both functions return the path unchanged. A call to either function inside `try` or `can` now succeeds, where it failed and fell back before.
+
+Previously gated behind the `slash-fns` experiment, `to_slash` and `from_slash` no longer require `--experiment slash-fns`.

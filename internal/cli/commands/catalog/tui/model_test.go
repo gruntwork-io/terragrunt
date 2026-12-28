@@ -12,6 +12,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli/commands/catalog/tui"
 	"github.com/gruntwork-io/terragrunt/internal/services/catalog/component"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
@@ -27,6 +28,11 @@ func copyFinishedFromNames(
 	required, optional []string,
 	valuesWritten, valuesSkipped bool,
 ) tui.CopyFinishedMsg {
+	req := make([]component.RequiredValue, len(required))
+	for i, name := range required {
+		req[i] = component.RequiredValue{Name: name}
+	}
+
 	opt := make([]component.OptionalValue, len(optional))
 	for i, name := range optional {
 		opt[i] = component.OptionalValue{Name: name}
@@ -35,7 +41,7 @@ func copyFinishedFromNames(
 	return tui.CopyFinishedMsg{
 		Result: component.Result{
 			Dir:           workingDir,
-			References:    component.ValuesReferences{Required: required, Optional: opt},
+			References:    component.ValuesReferences{Required: req, Optional: opt},
 			ValuesWritten: valuesWritten,
 			ValuesSkipped: valuesSkipped,
 		},
@@ -82,6 +88,7 @@ func TestModelStreamingInsertsSortedWithRacing(t *testing.T) {
 			t.Context(),
 			l,
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			components[len(components)-1],
 			componentCh,
@@ -155,6 +162,7 @@ func TestModelTabsFilterByKindWithRacing(t *testing.T) {
 			t.Context(),
 			l,
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			components[0],
 			componentCh,
@@ -201,6 +209,7 @@ func TestModelTabShiftTabCyclesWithRacing(t *testing.T) {
 			t.Context(),
 			l,
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			components[0],
 			componentCh,
@@ -267,6 +276,7 @@ func TestModelInteractiveScaffoldTransitionsToFormStateWithRacing(t *testing.T) 
 			t.Context(),
 			logger.CreateLogger(),
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			entry,
 			componentCh,
@@ -323,6 +333,7 @@ func TestModelEnterOnPagerLaunchesInteractiveFormWithRacing(t *testing.T) {
 			t.Context(),
 			logger.CreateLogger(),
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			entry,
 			componentCh,
@@ -379,6 +390,7 @@ func TestModelCtrlDOnPagerScaffoldsImmediatelyWithRacing(t *testing.T) {
 			t.Context(),
 			logger.CreateLogger(),
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			entry,
 			componentCh,
@@ -417,6 +429,7 @@ func TestModelStreamingDeduplicatesWithRacing(t *testing.T) {
 			t.Context(),
 			l,
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			components[0],
 			componentCh,
@@ -456,7 +469,16 @@ func TestModelCopyFinishedWritesValuesExitMessage(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	// Copy-written: 2 required TODOs (exercises the plural "entries" branch)
 	// and 1 optional (exercises the singular "default" branch).
@@ -500,7 +522,16 @@ func TestModelCopyFinishedSkippedValuesExitMessage(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	msg := copyFinishedFromNames(workingDir,
 		[]string{"zeta"},
@@ -539,7 +570,16 @@ func TestModelCopyFinishedEmptyReferencesLeavesNoExitMessage(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	msg := copyFinishedFromNames(opts.WorkingDir, nil, nil, false, false)
 
@@ -567,7 +607,16 @@ func TestModelScaffoldFinishedSetsExitMessage(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	updated, _ := m.Update(tui.ScaffoldFinishedMsg{})
 	finalModel := updated.(tui.Model)
@@ -575,6 +624,93 @@ func TestModelScaffoldFinishedSetsExitMessage(t *testing.T) {
 	exit := stripANSI(finalModel.ExitMessage())
 	assert.Contains(t, exit, "terragrunt.hcl scaffolded")
 	assert.Contains(t, exit, "TODO", "scaffold message should mention the TODO markers")
+}
+
+// TestModelScaffoldFinishedWithFilesListsGeneratedFiles verifies that a
+// scaffold finishing with a file list names those files in the exit callout.
+func TestModelScaffoldFinishedWithFilesListsGeneratedFiles(t *testing.T) {
+	t.Parallel()
+
+	nested := filepath.Join("config", "common.hcl")
+	nestedHeading := "." + string(filepath.Separator) + nested + " scaffolded"
+
+	tests := []struct {
+		name        string
+		files       []string
+		wantContain []string
+		wantAbsent  []string
+	}{
+		{
+			name:        "singular names the file",
+			files:       []string{"root.hcl"},
+			wantContain: []string{"root.hcl scaffolded"},
+			wantAbsent:  []string{"files scaffolded", "terragrunt.hcl scaffolded", "... +"},
+		},
+		{
+			name:        "singular nested file is relativized from the generation root",
+			files:       []string{nested},
+			wantContain: []string{nestedHeading, nested},
+			wantAbsent:  []string{"files scaffolded", "terragrunt.hcl scaffolded", "... +"},
+		},
+		{
+			name:        "plural lists both files",
+			files:       []string{"root.hcl", nested},
+			wantContain: []string{"2 files scaffolded", "root.hcl", nested},
+			wantAbsent:  []string{"terragrunt.hcl scaffolded", "... +"},
+		},
+		{
+			name: "cap collapses overflow",
+			files: []string{
+				"a.hcl", "b.hcl", "c.hcl", "d.hcl", "e.hcl", "f.hcl", "g.hcl",
+			},
+			wantContain: []string{
+				"7 files scaffolded",
+				"a.hcl", "b.hcl", "c.hcl", "d.hcl", "e.hcl",
+				"... +2 more",
+			},
+			wantAbsent: []string{"f.hcl", "g.hcl"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts, err := options.NewTerragruntOptionsForTest("")
+			require.NoError(t, err)
+
+			opts.ScaffoldOutputFolder = t.TempDir()
+
+			l := logger.CreateLogger()
+			components := makeComponents(t)
+
+			componentCh := make(chan *tui.ComponentEntry)
+			close(componentCh)
+
+			m := tui.NewModelStreaming(
+				t.Context(),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+				components[0],
+				componentCh,
+				nil,
+			)
+
+			updated, _ := m.Update(tui.ScaffoldFinishedMsg{Files: tt.files})
+			finalModel := updated.(tui.Model)
+
+			exit := stripANSI(finalModel.ExitMessage())
+			for _, want := range tt.wantContain {
+				assert.Contains(t, exit, want)
+			}
+
+			for _, absent := range tt.wantAbsent {
+				assert.NotContains(t, exit, absent)
+			}
+		})
+	}
 }
 
 // TestModelScaffoldFinishedEmptyOutputDirHasNoExitMessage exercises the
@@ -594,7 +730,16 @@ func TestModelScaffoldFinishedEmptyOutputDirHasNoExitMessage(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	updated, _ := m.Update(tui.ScaffoldFinishedMsg{})
 	finalModel := updated.(tui.Model)
@@ -634,7 +779,16 @@ func TestModelCopyFinishedDisplayPathEscapesBaseDir(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	msg := copyFinishedFromNames(baseTmp, []string{"a"}, nil, true, false)
 
@@ -665,7 +819,16 @@ func TestModelScaffoldFailureQuitsWithError(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	scaffoldErr := errors.New("generate failed")
 
@@ -702,7 +865,16 @@ func TestModelCopyFailureQuitsWithError(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	copyErr := errors.New("destination exists")
 
@@ -735,6 +907,7 @@ func TestModelCleanQuitHasNoErrorWithRacing(t *testing.T) {
 			t.Context(),
 			l,
 			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
 			opts,
 			components[0],
 			componentCh,
@@ -764,7 +937,16 @@ func TestModelRendererErrMsgSetsViewportAndPagerState(t *testing.T) {
 	componentCh := make(chan *tui.ComponentEntry)
 	close(componentCh)
 
-	m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, components[0], componentCh, nil)
+	m := tui.NewModelStreaming(
+		t.Context(),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		components[0],
+		componentCh,
+		nil,
+	)
 
 	// Seed the viewport with a WindowSizeMsg so it has a positive size,
 	// otherwise the pager view will produce a degenerate string.
@@ -810,7 +992,16 @@ func TestModelPagerViewRendersAfterEnterWithRacing(t *testing.T) {
 		componentCh := make(chan *tui.ComponentEntry)
 		close(componentCh)
 
-		m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, entry, componentCh, nil)
+		m := tui.NewModelStreaming(
+			t.Context(),
+			l,
+			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
+			opts,
+			entry,
+			componentCh,
+			nil,
+		)
 
 		msgs := []tea.Msg{
 			tea.KeyPressMsg{Code: tea.KeyEnter},
@@ -853,7 +1044,16 @@ func TestModelPagerWToggleFlipsSoftWrapWithRacing(t *testing.T) {
 		componentCh := make(chan *tui.ComponentEntry)
 		close(componentCh)
 
-		m := tui.NewModelStreaming(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, entry, componentCh, nil)
+		m := tui.NewModelStreaming(
+			t.Context(),
+			l,
+			venvtest.NewOSWithEmptyEnv(),
+			new(config.Store),
+			opts,
+			entry,
+			componentCh,
+			nil,
+		)
 
 		// Enter pager, then toggle `w` twice. driveModel runs the
 		// messages through Update in order and returns the final model.

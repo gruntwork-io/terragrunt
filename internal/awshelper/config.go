@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +49,11 @@ type AwsSessionConfig struct {
 	CredsFilename           string
 	ExternalID              string
 	SessionName             string
+	SourceIdentity          string
+	Policy                  string
+	PolicyARNs              []string
+	TransitiveTagKeys       []string
+	Duration                time.Duration
 	S3ForcePathStyle        bool
 	DisableComputeChecksums bool
 }
@@ -197,7 +204,7 @@ func (b *AWSConfigBuilder) Build(
 	cfg.Credentials = getSTSCredentialsFromIAMRoleOptions(
 		cfg,
 		mergedIAMRoleOptions,
-		getExternalID(b.sessionConfig),
+		b.sessionConfig,
 	)
 
 	return cfg, nil
@@ -223,7 +230,7 @@ func (b *AWSConfigBuilder) BuildS3Client(
 
 	if b.sessionConfig.CustomS3Endpoint != "" {
 		customFN = append(customFN, func(o *s3.Options) {
-			o.BaseEndpoint = aws.String(b.sessionConfig.CustomS3Endpoint)
+			o.BaseEndpoint = new(b.sessionConfig.CustomS3Endpoint)
 		})
 	}
 
@@ -282,20 +289,12 @@ func getMergedIAMRoleOptions(
 			iam.RoleOptions{
 				RoleARN:               awsCfg.RoleArn,
 				AssumeRoleSessionName: awsCfg.SessionName,
+				AssumeRoleDuration:    int64(awsCfg.Duration / time.Second),
 			},
 		)
 	}
 
 	return iamRoleOpts
-}
-
-// getExternalID returns the external ID from awsCfg if available
-func getExternalID(awsCfg *AwsSessionConfig) string {
-	if awsCfg == nil {
-		return ""
-	}
-
-	return awsCfg.ExternalID
 }
 
 // ErrNoAssumedCredentials is returned when STS answers an assume-role call
@@ -352,9 +351,9 @@ func AssumeIamRole(
 		}
 
 		input := &sts.AssumeRoleWithWebIdentityInput{
-			RoleArn:          aws.String(iamRoleOpts.RoleARN),
-			RoleSessionName:  aws.String(roleSessionName),
-			WebIdentityToken: aws.String(string(tb)),
+			RoleArn:          new(iamRoleOpts.RoleARN),
+			RoleSessionName:  new(roleSessionName),
+			WebIdentityToken: new(string(tb)),
 			DurationSeconds:  aws.Int32(int32(duration.Seconds())),
 		}
 
@@ -372,13 +371,13 @@ func AssumeIamRole(
 
 	// Use regular sts AssumeRole
 	input := &sts.AssumeRoleInput{
-		RoleArn:         aws.String(iamRoleOpts.RoleARN),
-		RoleSessionName: aws.String(roleSessionName),
+		RoleArn:         new(iamRoleOpts.RoleARN),
+		RoleSessionName: new(roleSessionName),
 		DurationSeconds: aws.Int32(int32(duration.Seconds())),
 	}
 
 	if externalID != "" {
-		input.ExternalId = aws.String(externalID)
+		input.ExternalId = new(externalID)
 	}
 
 	result, err := stsClient.AssumeRole(ctx, input)
@@ -516,9 +515,9 @@ func getWebIdentityCredentialsFromIAMRoleOptions(
 		}
 
 		input := &sts.AssumeRoleWithWebIdentityInput{
-			RoleArn:          aws.String(iamRoleOptions.RoleARN),
-			RoleSessionName:  aws.String(roleSessionName),
-			WebIdentityToken: aws.String(string(token)),
+			RoleArn:          new(iamRoleOptions.RoleARN),
+			RoleSessionName:  new(roleSessionName),
+			WebIdentityToken: new(string(token)),
 			DurationSeconds:  aws.Int32(int32(duration.Seconds())),
 		}
 
@@ -541,7 +540,7 @@ func getWebIdentityCredentialsFromIAMRoleOptions(
 func getSTSCredentialsFromIAMRoleOptions(
 	cfg aws.Config,
 	iamRoleOptions iam.RoleOptions,
-	externalID string,
+	awsCfg *AwsSessionConfig,
 ) aws.CredentialsProviderFunc {
 	return func(ctx context.Context) (aws.Credentials, error) {
 		stsClient := sts.NewFromConfig(cfg)
@@ -557,14 +556,12 @@ func getSTSCredentialsFromIAMRoleOptions(
 		}
 
 		input := &sts.AssumeRoleInput{
-			RoleArn:         aws.String(iamRoleOptions.RoleARN),
-			RoleSessionName: aws.String(roleSessionName),
+			RoleArn:         new(iamRoleOptions.RoleARN),
+			RoleSessionName: new(roleSessionName),
 			DurationSeconds: aws.Int32(int32(duration.Seconds())),
 		}
 
-		if externalID != "" {
-			input.ExternalId = aws.String(externalID)
-		}
+		applyAssumeRoleSessionConfig(input, awsCfg)
 
 		result, err := stsClient.AssumeRole(ctx, input)
 		if err != nil {
@@ -597,4 +594,35 @@ func createCredentialsFromEnv(env map[string]string) aws.CredentialsProvider {
 	}
 
 	return credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, sessionToken)
+}
+
+// applyAssumeRoleSessionConfig copies the external ID, policies, source identity and session tags of awsCfg to input.
+func applyAssumeRoleSessionConfig(input *sts.AssumeRoleInput, awsCfg *AwsSessionConfig) {
+	if awsCfg == nil || awsCfg.RoleArn == "" {
+		return
+	}
+
+	if awsCfg.ExternalID != "" {
+		input.ExternalId = new(awsCfg.ExternalID)
+	}
+
+	if awsCfg.Policy != "" {
+		input.Policy = new(awsCfg.Policy)
+	}
+
+	if awsCfg.SourceIdentity != "" {
+		input.SourceIdentity = new(awsCfg.SourceIdentity)
+	}
+
+	for _, arn := range awsCfg.PolicyARNs {
+		input.PolicyArns = append(input.PolicyArns, types.PolicyDescriptorType{Arn: new(arn)})
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(awsCfg.Tags)) {
+		input.Tags = append(input.Tags, types.Tag{Key: new(key), Value: new(awsCfg.Tags[key])})
+	}
+
+	if len(awsCfg.TransitiveTagKeys) > 0 {
+		input.TransitiveTagKeys = awsCfg.TransitiveTagKeys
+	}
 }

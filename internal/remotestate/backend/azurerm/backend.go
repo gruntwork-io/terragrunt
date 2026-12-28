@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	// BackendName is the remote_state backend value this backend handles.
 	BackendName = "azurerm"
 
 	// defaultSoftDeleteRetentionDays is applied when enable_soft_delete is set
@@ -121,7 +122,10 @@ func newBlobClient(ctx context.Context, l log.Logger, cfg *azurehelper.AzureConf
 		return azurehelper.NewBlobClient(cfg)
 	}
 
-	l.Debugf("%s: using shared-key blob authorization (set use_azuread_auth to authorize with Microsoft Entra instead)", BackendName)
+	l.Debugf(
+		"%s: using shared-key blob authorization (set use_azuread_auth to authorize with Microsoft Entra instead)",
+		BackendName,
+	)
 
 	return azurehelper.NewBlobClient(keyed)
 }
@@ -278,7 +282,13 @@ func sharedKeyConfig(ctx context.Context, cfg *azurehelper.AzureConfig) (*azureh
 // NeedsBootstrap returns true if the storage account or container backing the
 // state does not yet exist, or (when reachable) blob versioning or soft-delete
 // configuration has drifted from what the config requests.
-func (b *Backend) NeedsBootstrap(ctx context.Context, l log.Logger, v *venv.Venv, backendConfig backend.Config, opts *backend.Options) (bool, error) {
+func (b *Backend) NeedsBootstrap(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	backendConfig backend.Config,
+	opts *backend.Options,
+) (bool, error) {
 	extCfg, cfg, err := resolveConfig(l, v, backendConfig)
 	if err != nil {
 		return false, err
@@ -355,7 +365,13 @@ func accountNeedsBootstrap(
 
 // Bootstrap creates (if necessary) the resource group, storage account, and
 // blob container backing the state, and ensures blob versioning / soft delete.
-func (b *Backend) Bootstrap(ctx context.Context, l log.Logger, v *venv.Venv, backendConfig backend.Config, opts *backend.Options) error {
+func (b *Backend) Bootstrap(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	backendConfig backend.Config,
+	opts *backend.Options,
+) error {
 	extCfg, cfg, err := resolveConfig(l, v, backendConfig)
 	if err != nil {
 		return err
@@ -365,7 +381,8 @@ func (b *Backend) Bootstrap(ctx context.Context, l log.Logger, v *venv.Venv, bac
 	// includes the identity that AssignRoleIfMissing will target. Without this,
 	// two callers sharing assign_blob_data_role=true and an empty principal_id
 	// would share one "already initialized" entry and the second would skip the grant.
-	if err := resolveAssignBlobDataPrincipal(ctx, extCfg, cfg); err != nil {
+	principal, err := resolveAssignBlobDataPrincipal(ctx, extCfg, cfg)
+	if err != nil {
 		return err
 	}
 
@@ -378,7 +395,11 @@ func (b *Backend) Bootstrap(ctx context.Context, l log.Logger, v *venv.Venv, bac
 	defer mu.Unlock()
 
 	if b.IsConfigInited(extCfg) {
-		l.Debugf("%s container %s has already been confirmed to be initialized, skipping initialization checks", b.Name(), rs.CacheKey())
+		l.Debugf(
+			"%s container %s has already been confirmed to be initialized, skipping initialization checks",
+			b.Name(),
+			rs.CacheKey(),
+		)
 
 		return nil
 	}
@@ -392,7 +413,7 @@ func (b *Backend) Bootstrap(ctx context.Context, l log.Logger, v *venv.Venv, bac
 	}
 
 	if armCapable(cfg) {
-		if err := b.bootstrapAccount(ctx, l, extCfg, cfg, opts); err != nil {
+		if err := b.bootstrapAccount(ctx, l, extCfg, cfg, opts, principal); err != nil {
 			return err
 		}
 	}
@@ -408,7 +429,13 @@ func (b *Backend) Bootstrap(ctx context.Context, l log.Logger, v *venv.Venv, bac
 
 // ensureContainer creates the state container when it is missing and creation
 // is neither skipped nor forbidden.
-func ensureContainer(ctx context.Context, l log.Logger, cfg *azurehelper.AzureConfig, extCfg *ExtendedRemoteStateConfigAzurerm, opts *backend.Options) error {
+func ensureContainer(
+	ctx context.Context,
+	l log.Logger,
+	cfg *azurehelper.AzureConfig,
+	extCfg *ExtendedRemoteStateConfigAzurerm,
+	opts *backend.Options,
+) error {
 	if extCfg.SkipContainerCreation {
 		return nil
 	}
@@ -447,6 +474,7 @@ func (b *Backend) bootstrapAccount(
 	extCfg *ExtendedRemoteStateConfigAzurerm,
 	cfg *azurehelper.AzureConfig,
 	opts *backend.Options,
+	principal azurehelper.Principal,
 ) error {
 	// A user-managed account with no policy work needs nothing from ARM.
 	if !armWorkRequested(extCfg) {
@@ -501,30 +529,19 @@ func (b *Backend) bootstrapAccount(
 		}
 	}
 
-	return ensureBlobDataRole(ctx, l, extCfg, cfg)
+	return ensureBlobDataRole(ctx, l, extCfg, cfg, principal)
 }
 
-// ensureBlobDataRole grants data-plane access, which creating the account does not convey.
+// ensureBlobDataRole grants principal data-plane access, which creating the account does not convey.
 func ensureBlobDataRole(
 	ctx context.Context,
 	l log.Logger,
 	extCfg *ExtendedRemoteStateConfigAzurerm,
 	cfg *azurehelper.AzureConfig,
+	principal azurehelper.Principal,
 ) error {
 	if !extCfg.AssignBlobDataRole {
 		return nil
-	}
-
-	// A configured or pre-resolved principal is left untyped so Azure infers it.
-	principal := azurehelper.Principal{ID: extCfg.PrincipalID}
-
-	if principal.ID == "" {
-		resolved, err := azurehelper.ResolvePrincipal(ctx, cfg)
-		if err != nil {
-			return err
-		}
-
-		principal = resolved
 	}
 
 	rbacClient, err := azurehelper.NewRBACClient(cfg)
@@ -542,26 +559,36 @@ func ensureBlobDataRole(
 	})
 }
 
-// resolveAssignBlobDataPrincipal fills PrincipalID from the caller's token when
-// assign_blob_data_role is set and principal_id was left empty, so CacheKey
-// distinguishes identities before the bootstrap short-circuit.
+// resolveAssignBlobDataPrincipal returns the principal that receives the blob
+// data role, or the zero value when assign_blob_data_role is unset or the auth
+// cannot reach ARM.
+//
+// When principal_id is empty it reads the caller from its token and stores the
+// id in PrincipalID.
 func resolveAssignBlobDataPrincipal(
 	ctx context.Context,
 	extCfg *ExtendedRemoteStateConfigAzurerm,
 	cfg *azurehelper.AzureConfig,
-) error {
-	if !extCfg.AssignBlobDataRole || extCfg.PrincipalID != "" || !armCapable(cfg) {
-		return nil
+) (azurehelper.Principal, error) {
+	if !extCfg.AssignBlobDataRole || !armCapable(cfg) {
+		return azurehelper.Principal{}, nil
 	}
 
+	if extCfg.PrincipalID != "" {
+		return azurehelper.Principal{ID: extCfg.PrincipalID}, nil
+	}
+
+	// The caller keeps its token type because an ABAC condition on
+	// roleAssignments/write (e.g. RBAC Administrator delegation) may require
+	// principalType.
 	resolved, err := azurehelper.ResolvePrincipal(ctx, cfg)
 	if err != nil {
-		return err
+		return azurehelper.Principal{}, err
 	}
 
 	extCfg.PrincipalID = resolved.ID
 
-	return nil
+	return resolved, nil
 }
 
 // createAccount provisions the resource group (when allowed) and the storage
@@ -694,7 +721,13 @@ func effectiveSoftDeleteDays(extCfg *ExtendedRemoteStateConfigAzurerm) int32 {
 // IsVersionControlEnabled returns true if blob versioning is enabled on the
 // storage account. Data-plane-only auth (SAS / access key) cannot query this
 // via ARM and returns false.
-func (b *Backend) IsVersionControlEnabled(ctx context.Context, l log.Logger, v *venv.Venv, backendConfig backend.Config, opts *backend.Options) (bool, error) {
+func (b *Backend) IsVersionControlEnabled(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	backendConfig backend.Config,
+	opts *backend.Options,
+) (bool, error) {
 	_, cfg, err := resolveConfig(l, v, backendConfig)
 	if err != nil {
 		return false, err
@@ -724,7 +757,13 @@ func (b *Backend) IsVersionControlEnabled(ctx context.Context, l log.Logger, v *
 
 // Migrate copies the state blob from the source backend config to the
 // destination backend config within the same storage account.
-func (b *Backend) Migrate(ctx context.Context, l log.Logger, srcV, dstV *venv.Venv, srcBackendConfig, dstBackendConfig backend.Config, opts *backend.Options) error {
+func (b *Backend) Migrate(
+	ctx context.Context,
+	l log.Logger,
+	srcV, dstV *venv.Venv,
+	srcBackendConfig, dstBackendConfig backend.Config,
+	opts *backend.Options,
+) error {
 	srcExtCfg, cfg, err := resolveConfig(l, srcV, srcBackendConfig)
 	if err != nil {
 		return err
@@ -778,7 +817,13 @@ func (b *Backend) Migrate(ctx context.Context, l log.Logger, srcV, dstV *venv.Ve
 }
 
 // Delete deletes the Terraform state blob (config "key") from its container.
-func (b *Backend) Delete(ctx context.Context, l log.Logger, v *venv.Venv, backendConfig backend.Config, opts *backend.Options) error {
+func (b *Backend) Delete(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	backendConfig backend.Config,
+	opts *backend.Options,
+) error {
 	extCfg, cfg, err := resolveConfig(l, v, backendConfig)
 	if err != nil {
 		return err
@@ -812,7 +857,13 @@ func (b *Backend) Delete(ctx context.Context, l log.Logger, v *venv.Venv, backen
 }
 
 // DeleteBucket deletes the entire blob container backing the state.
-func (b *Backend) DeleteBucket(ctx context.Context, l log.Logger, v *venv.Venv, backendConfig backend.Config, opts *backend.Options) error {
+func (b *Backend) DeleteBucket(
+	ctx context.Context,
+	l log.Logger,
+	v *venv.Venv,
+	backendConfig backend.Config,
+	opts *backend.Options,
+) error {
 	extCfg, cfg, err := resolveConfig(l, v, backendConfig)
 	if err != nil {
 		return err

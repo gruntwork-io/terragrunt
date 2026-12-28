@@ -4,19 +4,23 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
+	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
@@ -112,6 +116,132 @@ func TestProcessStackComponent_LocalSource_RewritesUnitSources(t *testing.T) {
 		"//modules/vpc",
 		"rewritten CAS ref should preserve the //subdir tail",
 	)
+}
+
+func TestProcessStackComponent_LocalSource_UpdateSourceWithCASExpressions(t *testing.T) {
+	t.Parallel()
+
+	const casRefPrefix = "cas::sha256:"
+
+	testCases := []struct {
+		expectedErr   error
+		name          string
+		stackExpr     string
+		unitExpr      string
+		stackContains string
+		unitContains  string
+	}{
+		{
+			name:          "negated false",
+			stackExpr:     `!false`,
+			unitExpr:      `!false`,
+			stackContains: casRefPrefix,
+			unitContains:  casRefPrefix,
+		},
+		{
+			name:          "negated true on terraform block",
+			stackExpr:     `true`,
+			unitExpr:      `!true`,
+			stackContains: casRefPrefix,
+			unitContains:  `"../..//modules/vpc"`,
+		},
+		{
+			name:          "negated true on unit block",
+			stackExpr:     `!true`,
+			unitExpr:      `true`,
+			stackContains: `"../..//units/my-service"`,
+			unitContains:  `"../..//modules/vpc"`,
+		},
+		{
+			name:          "literal and local",
+			stackExpr:     `true && local.use_cas`,
+			unitExpr:      `true && local.use_cas`,
+			stackContains: casRefPrefix,
+			unitContains:  casRefPrefix,
+		},
+		{
+			name:        "function call on terraform block",
+			stackExpr:   `true`,
+			unitExpr:    `tobool("true")`,
+			expectedErr: cas.ErrUpdateSourceWithCASNotConstant,
+		},
+		{
+			name:        "function call on unit block",
+			stackExpr:   `tobool("true")`,
+			unitExpr:    `true`,
+			expectedErr: cas.ErrUpdateSourceWithCASNotConstant,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := buildLocalStackFixture(t)
+
+			require.NoError(t, os.WriteFile(
+				filepath.Join(root, "stacks", "my-stack", "terragrunt.stack.hcl"),
+				[]byte(`locals {
+  use_cas = true
+}
+
+unit "service" {
+  source = "../..//units/my-service"
+
+  update_source_with_cas = `+tc.stackExpr+`
+
+  path = "service"
+}
+`),
+				0o644,
+			))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(root, "units", "my-service", "terragrunt.hcl"),
+				[]byte(`locals {
+  use_cas = true
+}
+
+terraform {
+  source = "../..//modules/vpc"
+
+  update_source_with_cas = `+tc.unitExpr+`
+}
+`),
+				0o644,
+			))
+
+			l := logger.CreateLogger()
+
+			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+			c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath))
+			require.NoError(t, err)
+
+			v := venvtest.NewOSWithEmptyEnv()
+
+			result, err := c.ProcessStackComponent(t.Context(), l, v, root+"//stacks/my-stack", "stack")
+			if tc.expectedErr != nil {
+				require.ErrorIs(t, err, tc.expectedErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+
+			defer result.Cleanup()
+
+			stackContent, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
+			require.NoError(t, err)
+
+			// contentDir = <tmp>/repo/stacks/my-stack, so repo root is two dirs up.
+			repoCopy := filepath.Dir(filepath.Dir(result.ContentDir))
+
+			unitContent, err := os.ReadFile(filepath.Join(repoCopy, "units", "my-service", "terragrunt.hcl"))
+			require.NoError(t, err)
+
+			assert.Contains(t, string(stackContent), tc.stackContains)
+			assert.Contains(t, string(unitContent), tc.unitContains)
+		})
+	}
 }
 
 func TestProcessStackComponent_LocalSource_DoesNotMutateInput(t *testing.T) {
@@ -460,6 +590,151 @@ func TestProcessStackComponent_LocalSource_CacheDirsDoNotAffectCASRefs(t *testin
 	)
 }
 
+// TestProcessStackComponent_LocalSource_StackOutputDirIgnored exercises the
+// same-repo consumer layout from issue #6663: a catalog repository that also
+// contains a live stack (examples/live) consuming it through a local "../.."
+// source, which makes the repository root the tree CAS copies and hashes.
+// Running Terragrunt in the consumer generates .terragrunt-stack output
+// inside that tree, and generated units embed the previous run's cas:: refs,
+// so hashing it would change the CAS key of an unchanged source on every
+// regeneration. Tool-managed links inside the generated tree can also point
+// anywhere on the host, so the walk must not descend into it at all.
+func TestProcessStackComponent_LocalSource_StackOutputDirIgnored(t *testing.T) {
+	t.Parallel()
+
+	clean := buildLocalStackFixture(t)
+	consumed := buildLocalStackFixture(t)
+
+	// Leftover output of a previous Terragrunt run in the same-repo consumer:
+	// a generated unit embedding that run's cas:: ref, plus a link escaping
+	// the source tree (e.g. a provider-cache or kubeconfig link).
+	generated := filepath.Join(consumed, "examples", "live", ".terragrunt-stack", "service")
+	require.NoError(t, os.MkdirAll(generated, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(generated, "terragrunt.hcl"),
+		[]byte(`terraform {
+  source = "cas::sha256:previous-generation//modules/vpc"
+}
+`),
+		0o644,
+	))
+
+	// os.Symlink requires special permissions on Windows
+	if runtime.GOOS != osWindows {
+		require.NoError(t, os.Symlink(
+			filepath.Join(t.TempDir(), "outside"),
+			filepath.Join(generated, "kubeconfig.yml"),
+		))
+	}
+
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath))
+	require.NoError(t, err)
+
+	result, err := c.ProcessStackComponent(
+		t.Context(),
+		logger.CreateLogger(),
+		venvtest.NewOSWithEmptyEnv(),
+		consumed+"//stacks/my-stack",
+		"stack",
+	)
+	require.NoError(t, err, "generated stack output must not break processing the source that contains it")
+
+	defer result.Cleanup()
+
+	// contentDir = <tmp>/repo/stacks/my-stack, so repo root is two dirs up.
+	repoCopy := filepath.Dir(filepath.Dir(result.ContentDir))
+	assert.NoDirExists(
+		t,
+		filepath.Join(repoCopy, "examples", "live", ".terragrunt-stack"),
+		"generated stack output must not be copied into the snapshot",
+	)
+
+	assert.Equal(
+		t,
+		serviceUnitCASRef(t, clean),
+		serviceUnitCASRef(t, consumed),
+		"generated stack output must not change the CAS ref of unchanged source",
+	)
+}
+
+// TestProcessStoredStackComponent_RewritesInPlaceFromTreeKey: the tree is rewritten in place, refs keyed by treeKey.
+func TestProcessStoredStackComponent_RewritesInPlaceFromTreeKey(t *testing.T) {
+	t.Parallel()
+
+	keyA := strings.Repeat("a", sha256.Size*2)
+	keyB := strings.Repeat("b", sha256.Size*2)
+
+	refA := storedServiceUnitCASRef(t, keyA)
+
+	assert.Regexp(t, `^cas::sha256:[0-9a-f]{64}`, refA)
+	assert.Equal(t, refA, storedServiceUnitCASRef(t, keyA), "one tree key must give one ref")
+	assert.NotEqual(t, refA, storedServiceUnitCASRef(t, keyB), "the ref must follow the tree key, not the content")
+}
+
+// TestProcessStoredStackComponent_WriteFailureIsRewriteIncomplete: a failed write after a rewrite is final.
+func TestProcessStoredStackComponent_WriteFailureIsRewriteIncomplete(t *testing.T) {
+	t.Parallel()
+
+	root := buildLocalStackFixture(t)
+	contentDir := filepath.Join(root, "stacks", "my-stack")
+
+	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+	require.NoError(t, err)
+
+	v := venvtest.NewOSWithEmptyEnv()
+	v.FS = &unwritableFS{FS: v.FS, path: filepath.Join(contentDir, "terragrunt.stack.hcl")}
+
+	_, err = c.ProcessStoredStackComponent(
+		t.Context(),
+		logger.CreateLogger(),
+		v,
+		root,
+		contentDir,
+		strings.Repeat("a", sha256.Size*2),
+	)
+	require.ErrorIs(t, err, cas.ErrRewriteIncomplete)
+	require.ErrorIs(t, err, errUnwritable)
+}
+
+// storedServiceUnitCASRef rewrites a fresh fixture tree in place under treeKey and returns the service unit source.
+func storedServiceUnitCASRef(t *testing.T, treeKey string) string {
+	t.Helper()
+
+	root := buildLocalStackFixture(t)
+
+	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+	require.NoError(t, err)
+
+	contentDir := filepath.Join(root, "stacks", "my-stack")
+
+	_, err = c.ProcessStoredStackComponent(
+		t.Context(),
+		logger.CreateLogger(),
+		venvtest.NewOSWithEmptyEnv(),
+		root,
+		contentDir,
+		treeKey,
+	)
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(filepath.Join(contentDir, "terragrunt.stack.hcl"))
+	require.NoError(t, err)
+
+	_, blocks, err := cas.ReadStackBlocks(content)
+	require.NoError(t, err)
+
+	for _, b := range blocks {
+		if b.Name == serviceUnitName {
+			return b.Source
+		}
+	}
+
+	require.Failf(t, "unit not found", "no %q unit in the rewritten stack file", serviceUnitName)
+
+	return ""
+}
+
 // serviceUnitCASRef processes the stack in a fixture built by
 // buildLocalStackFixture and returns the rewritten source of its "service"
 // unit, using a store of its own so nothing is read from an earlier run.
@@ -484,7 +759,7 @@ func serviceUnitCASRef(t *testing.T, root string) string {
 	content, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
 	require.NoError(t, err)
 
-	blocks, err := cas.ReadStackBlocks(content)
+	_, blocks, err := cas.ReadStackBlocks(content)
 	require.NoError(t, err)
 
 	for _, b := range blocks {
@@ -629,7 +904,7 @@ func TestProcessStackComponent_LocalSource_MaterializeSynthTree(t *testing.T) {
 	stackContent, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
 	require.NoError(t, err)
 
-	blocks, err := cas.ReadStackBlocks(stackContent)
+	_, blocks, err := cas.ReadStackBlocks(stackContent)
 	require.NoError(t, err)
 
 	var serviceSource string
@@ -873,7 +1148,7 @@ func TestProcessStackComponent_LocalSource_SharedUnitTemplate(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
 	require.NoError(t, err)
 
-	blocks, err := cas.ReadStackBlocks(content)
+	_, blocks, err := cas.ReadStackBlocks(content)
 	require.NoError(t, err)
 
 	sources := map[string]string{}
@@ -925,7 +1200,7 @@ func TestProcessStackComponent_LocalSource_SharedNestedStack(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
 	require.NoError(t, err)
 
-	blocks, err := cas.ReadStackBlocks(content)
+	_, blocks, err := cas.ReadStackBlocks(content)
 	require.NoError(t, err)
 
 	sources := map[string]string{}
@@ -951,4 +1226,404 @@ func TestProcessStackComponent_LocalSource_SharedNestedStack(t *testing.T) {
 		sources["beta"],
 		"two stack blocks sharing one nested-stack template must resolve to the same synthetic tree",
 	)
+}
+
+// TestProcessStackComponent_LocalSource_RewritesInjectedSources pins that CAS rewrites the source of
+// a flagged block in a stack-level autoinclude and leaves a same-named unflagged top-level block alone.
+func TestProcessStackComponent_LocalSource_RewritesInjectedSources(t *testing.T) {
+	t.Parallel()
+
+	root := helpers.TmpDirWOSymlinks(t)
+
+	for rel, body := range map[string]string{
+		"units/function/terragrunt.hcl":  "",
+		"units/override/terragrunt.hcl":  "",
+		"stacks/fn/terragrunt.stack.hcl": "",
+		"stacks/wrap/terragrunt.stack.hcl": `unit "function" {
+  source = "../..//units/function"
+  path   = "function"
+}
+
+stack "fn" {
+  source                 = "../..//stacks/fn"
+  update_source_with_cas = true
+  path                   = "fn"
+
+  autoinclude {
+    unit "function" {
+      source                 = "../..//units/override"
+      update_source_with_cas = true
+      path                   = "function"
+    }
+  }
+}
+`,
+	} {
+		full := filepath.Join(root, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(body), 0o644))
+	}
+
+	l := logger.CreateLogger()
+
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath))
+	require.NoError(t, err)
+
+	v := venvtest.NewOSWithEmptyEnv()
+
+	result, err := c.ProcessStackComponent(t.Context(), l, v, root+"//stacks/wrap", "stack")
+	require.NoError(t, err)
+
+	defer result.Cleanup()
+
+	content, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
+	require.NoError(t, err)
+
+	_, blocks, err := cas.ReadStackBlocks(content)
+	require.NoError(t, err)
+	require.Len(t, blocks, 3)
+
+	assert.Equal(t, "../..//units/function", blocks[0].Source, "the unflagged top-level unit must stay unchanged")
+	assert.True(t, strings.HasPrefix(blocks[1].Source, cas.CASProtocolPrefix), "the stack must be rewritten")
+	assert.True(t, strings.HasPrefix(blocks[2].Source, cas.CASProtocolPrefix), "the injected unit must be rewritten")
+	assert.NotEqual(t, blocks[1].Source, blocks[2].Source)
+}
+
+// errUnwritable is returned by unwritableFS for a write to its path.
+var errUnwritable = errors.New("unwritable")
+
+// unwritableFS refuses to open its path for writing.
+type unwritableFS struct {
+	vfs.FS
+	path string
+}
+
+func (f *unwritableFS) OpenFile(name string, flag int, perm os.FileMode) (vfs.File, error) {
+	if name == f.path && flag&(os.O_WRONLY|os.O_RDWR) != 0 {
+		return nil, errUnwritable
+	}
+
+	return f.FS.OpenFile(name, flag, perm)
+}
+
+func TestProcessStackComponent_LocalSource_DisabledUnitNotRewritten(t *testing.T) {
+	t.Parallel()
+
+	root := buildLocalStackFixture(t)
+	stackFile := filepath.Join(root, "stacks", "my-stack", "terragrunt.stack.hcl")
+
+	content, err := os.ReadFile(stackFile)
+	require.NoError(t, err)
+
+	content = append(content, []byte(`
+unit "retired" {
+  source = "../..//units/retired"
+
+  update_source_with_cas = true
+
+  enabled = false
+
+  path = "retired"
+}
+`)...)
+	require.NoError(t, os.WriteFile(stackFile, content, 0o644))
+
+	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+	require.NoError(t, err)
+
+	result, err := c.ProcessStackComponent(
+		t.Context(),
+		logger.CreateLogger(),
+		venvtest.NewOSWithEmptyEnv(),
+		root+"//stacks/my-stack",
+		"stack",
+	)
+	require.NoError(t, err)
+
+	defer result.Cleanup()
+
+	rewritten, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
+	require.NoError(t, err)
+
+	assert.Contains(t, string(rewritten), "cas::sha256:")
+	assert.Contains(t, string(rewritten), `"../..//units/retired"`)
+}
+
+func TestProcessStackComponent_LocalSource_SelfReferencingSourceFails(t *testing.T) {
+	t.Parallel()
+
+	root := helpers.TmpDirWOSymlinks(t)
+	stackDir := filepath.Join(root, "stacks", "loop")
+	require.NoError(t, os.MkdirAll(stackDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(stackDir, "terragrunt.stack.hcl"), []byte(`unit "self" {
+  source = "."
+
+  update_source_with_cas = true
+
+  path = "self"
+}
+`), 0o644))
+
+	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+	require.NoError(t, err)
+
+	_, err = c.ProcessStackComponent(
+		t.Context(),
+		logger.CreateLogger(),
+		venvtest.NewOSWithEmptyEnv(),
+		root+"//stacks/loop",
+		"stack",
+	)
+	require.ErrorIs(t, err, cas.ErrRewriteTooDeep)
+	require.ErrorIs(t, err, cas.ErrRewriteIncomplete)
+}
+
+func TestProcessStackComponent_LocalSource_ReportsSourcesInsideStack(t *testing.T) {
+	t.Parallel()
+
+	const unitConfig = "inputs = {}\n"
+
+	testCases := []struct {
+		files  map[string]string
+		name   string
+		subdir string
+		want   []cas.SourceInsideStack
+	}{
+		{
+			name: "stack at the root of its source",
+			files: map[string]string{
+				"terragrunt.stack.hcl": `unit "foo" {
+  source                 = "./units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+				"units/foo/terragrunt.hcl": unitConfig,
+			},
+			want: []cas.SourceInsideStack{{
+				StackFile: "terragrunt.stack.hcl",
+				BlockType: "unit",
+				Name:      "foo",
+				Source:    "./units/foo",
+			}},
+		},
+		{
+			name: "unit inside a stack selected with a subdirectory",
+			files: map[string]string{
+				"stacks/bar/terragrunt.stack.hcl": `unit "foo" {
+  source                 = "./units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+				"stacks/bar/units/foo/terragrunt.hcl": unitConfig,
+			},
+			subdir: "stacks/bar",
+			want: []cas.SourceInsideStack{{
+				StackFile: "stacks/bar/terragrunt.stack.hcl",
+				BlockType: "unit",
+				Name:      "foo",
+				Source:    "./units/foo",
+			}},
+		},
+		{
+			name: "unit inside a nested stack",
+			files: map[string]string{
+				"stacks/bar/terragrunt.stack.hcl": `stack "baz" {
+  source                 = "../baz"
+  update_source_with_cas = true
+  path                   = "baz"
+}
+`,
+				"stacks/baz/terragrunt.stack.hcl": `unit "foo" {
+  source                 = "./units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+				"stacks/baz/units/foo/terragrunt.hcl": unitConfig,
+			},
+			subdir: "stacks/bar",
+			want: []cas.SourceInsideStack{{
+				StackFile: "stacks/baz/terragrunt.stack.hcl",
+				BlockType: "unit",
+				Name:      "foo",
+				Source:    "./units/foo",
+			}},
+		},
+		{
+			name: "stack inside a stack",
+			files: map[string]string{
+				"stacks/bar/terragrunt.stack.hcl": `stack "baz" {
+  source                 = "./baz"
+  update_source_with_cas = true
+  path                   = "baz"
+}
+`,
+				"stacks/bar/baz/terragrunt.stack.hcl": `unit "foo" {
+  source                 = "../../../units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+				"units/foo/terragrunt.hcl": unitConfig,
+			},
+			subdir: "stacks/bar",
+			want: []cas.SourceInsideStack{{
+				StackFile: "stacks/bar/terragrunt.stack.hcl",
+				BlockType: "stack",
+				Name:      "baz",
+				Source:    "./baz",
+			}},
+		},
+		{
+			name: "unit inside the stack directory declared in an autoinclude",
+			files: map[string]string{
+				"stacks/bar/terragrunt.stack.hcl": `unit "foo" {
+  source = "../../units/foo"
+  path   = "foo"
+}
+
+stack "baz" {
+  source                 = "../baz"
+  update_source_with_cas = true
+  path                   = "baz"
+
+  autoinclude {
+    unit "foo" {
+      source                 = "./units/foo"
+      update_source_with_cas = true
+      path                   = "foo"
+    }
+  }
+}
+`,
+				"stacks/bar/units/foo/terragrunt.hcl": unitConfig,
+				"stacks/baz/terragrunt.stack.hcl":     "",
+				"units/foo/terragrunt.hcl":            unitConfig,
+			},
+			subdir: "stacks/bar",
+			want: []cas.SourceInsideStack{{
+				StackFile: "stacks/bar/terragrunt.stack.hcl",
+				BlockType: "unit",
+				Name:      "foo",
+				Source:    "./units/foo",
+			}},
+		},
+		{
+			name: "unit outside the stack directory",
+			files: map[string]string{
+				"stacks/bar/terragrunt.stack.hcl": `unit "foo" {
+  source                 = "../../units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+				"units/foo/terragrunt.hcl": unitConfig,
+			},
+			subdir: "stacks/bar",
+		},
+		{
+			name: "unit inside the stack directory without update_source_with_cas",
+			files: map[string]string{
+				"terragrunt.stack.hcl": `unit "foo" {
+  source = "./units/foo"
+  path   = "foo"
+}
+`,
+				"units/foo/terragrunt.hcl": unitConfig,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := writeLocalFixture(t, tc.files)
+
+			source := root
+			if tc.subdir != "" {
+				source = root + "//" + tc.subdir
+			}
+
+			c, v := newCAS(t)
+
+			result, err := c.ProcessStackComponent(t.Context(), logger.CreateLogger(), v, source, "stack")
+			require.NoError(t, err)
+
+			defer result.Cleanup()
+
+			assertSourcesInsideStack(t, tc.files, tc.want, result.SourcesInsideStack)
+		})
+	}
+}
+
+func TestProcessStoredStackComponent_ReportsSourcesInsideStack(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		"terragrunt.stack.hcl": `unit "foo" {
+  source                 = "./units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+		"units/foo/terragrunt.hcl": "inputs = {}\n",
+	}
+
+	root := writeLocalFixture(t, files)
+
+	c, v := newCAS(t)
+
+	inside, err := c.ProcessStoredStackComponent(
+		t.Context(),
+		logger.CreateLogger(),
+		v,
+		root,
+		root,
+		strings.Repeat("a", sha256.Size*2),
+	)
+	require.NoError(t, err)
+
+	assertSourcesInsideStack(t, files, []cas.SourceInsideStack{{
+		StackFile: "terragrunt.stack.hcl",
+		BlockType: "unit",
+		Name:      "foo",
+		Source:    "./units/foo",
+	}}, inside)
+}
+
+// assertSourcesInsideStack asserts that got matches want, apart from Content, which must be the stack
+// file in files, and Range, which must cover the quoted source in Content.
+func assertSourcesInsideStack(t *testing.T, files map[string]string, want, got []cas.SourceInsideStack) {
+	t.Helper()
+
+	if len(want) == 0 {
+		assert.Empty(t, got)
+
+		return
+	}
+
+	stripped := make([]cas.SourceInsideStack, 0, len(got))
+
+	for i := range got {
+		inside := got[i]
+
+		assert.Equal(t, files[inside.StackFile], string(inside.Content))
+		assert.Equal(t, inside.StackFile, inside.Range.Filename)
+		require.LessOrEqual(t, inside.Range.End.Byte, len(inside.Content))
+		assert.Equal(
+			t,
+			strconv.Quote(inside.Source),
+			string(inside.Content[inside.Range.Start.Byte:inside.Range.End.Byte]),
+		)
+
+		inside.Content = nil
+		inside.Range = hcl.Range{}
+		stripped = append(stripped, inside)
+	}
+
+	assert.Equal(t, want, stripped)
 }

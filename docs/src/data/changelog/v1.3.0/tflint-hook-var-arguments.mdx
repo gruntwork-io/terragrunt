@@ -1,0 +1,16 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### The `tflint` hook reads `-var` and `-var-file` from `extra_arguments` in either form, and passes them unquoted
+
+The `tflint` hook failed when `extra_arguments` set a variable for the same command with `-var=NAME=VALUE` or with a `TF_VAR_` entry in `env_vars`. Terragrunt quoted the value, and tflint read the quotes as part of the variable name:
+
+```text
+A variable named "'region" was assigned, but the root module does not declare a variable of that name.
+```
+
+The hook also dropped a `-var` or `-var-file` flag whose value was the next argument, such as `"-var", "region=us-east-1"` or `"-var-file", "common.tfvars"`, so tflint linted without it.
+
+The hook now passes these variables to tflint without quotes, reads the value of a `-var` or `-var-file` flag from the next argument, and accepts the `--var` and `--var-file` spellings.

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/gruntwork-io/terragrunt/internal/errfmt"
+	"github.com/gruntwork-io/terragrunt/internal/iacargs"
 	"github.com/gruntwork-io/terragrunt/internal/panicreport"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runall"
 	"github.com/gruntwork-io/terragrunt/internal/shell"
@@ -26,7 +27,7 @@ func (app *App) RunWithExitCode(
 	ctx = tf.ContextWithDetailedExitCode(ctx, em)
 
 	err := app.RunContext(ctx, l, v, args)
-	detailed := app.opts.TerraformCliArgs.Contains(tf.FlagNameDetailedExitCode)
+	detailed := iacargs.HasBoolFlag(app.opts.TerraformCliArgs.Flags, tf.FlagNameDetailedExitCode)
 
 	return ExitCodeFor(l, args, app.Version, err, em.Final(detailed), reporter)
 }

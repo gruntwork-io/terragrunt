@@ -28,12 +28,18 @@ import (
 )
 
 const (
-	TerraformLockFile     = ".terraform.lock.hcl"
-	TerragruntCacheDir    = ".terragrunt-cache"
-	TerraformCacheDir     = ".terraform"
-	GitDir                = ".git"
+	// TerraformLockFile is the name of the OpenTofu/Terraform dependency lock file.
+	TerraformLockFile = ".terraform.lock.hcl"
+	// TerragruntCacheDir is the name of the directory where Terragrunt downloads and runs remote sources.
+	TerragruntCacheDir = ".terragrunt-cache"
+	// TerraformCacheDir is the name of the directory where OpenTofu/Terraform keeps providers, modules, and backend state.
+	TerraformCacheDir = ".terraform"
+	// GitDir is the name of a Git repository's metadata directory.
+	GitDir = ".git"
+	// DefaultBoilerplateDir is the name of the directory that holds a Boilerplate template.
 	DefaultBoilerplateDir = ".boilerplate"
-	ChecksumReadBlock     = 8192
+	// ChecksumReadBlock is a read buffer size, in bytes, for checksumming files.
+	ChecksumReadBlock = 8192
 )
 
 // FileOrData will read the contents of the data of the given arg if it is a file, and otherwise return the contents by
@@ -231,24 +237,32 @@ func IsTFFile(path string) bool {
 	})
 }
 
-func listContainsElementWithPrefix(list []string, elementPrefix string) bool {
-	for _, element := range list {
-		if strings.HasPrefix(element, elementPrefix) {
-			return true
-		}
-	}
-
-	return false
+// listContainsPathAtOrUnder reports whether any of the slash-separated paths
+// is dir or lies under it.
+func listContainsPathAtOrUnder(paths []string, dir string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool {
+		return isPathAtOrUnder(path, dir)
+	})
 }
 
-func pathContainsPrefix(path string, prefixes []string) bool {
-	for _, element := range prefixes {
-		if strings.HasPrefix(path, element) {
-			return true
-		}
+// pathIsAtOrUnderAny reports whether the slash-separated path is one of dirs
+// or lies under one of them.
+func pathIsAtOrUnderAny(path string, dirs []string) bool {
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		return isPathAtOrUnder(path, dir)
+	})
+}
+
+// isPathAtOrUnder reports whether the slash-separated path is dir or lies
+// under it. A name that only starts with dir, such as tmp.txt for tmp, does
+// not.
+func isPathAtOrUnder(path, dir string) bool {
+	rest, found := strings.CutPrefix(path, dir)
+	if !found {
+		return false
 	}
 
-	return false
+	return rest == "" || strings.HasPrefix(rest, "/")
 }
 
 // expandGlobPath expands absoluteGlobPath under source into paths relative to
@@ -535,9 +549,9 @@ func newLegacyCopyFilter(
 		}
 
 		relativePath = filepath.ToSlash(relativePath)
-		pathHasPrefix := pathContainsPrefix(relativePath, excludeExpandedGlobs)
+		pathHasPrefix := pathIsAtOrUnderAny(relativePath, excludeExpandedGlobs)
 
-		listHasElementWithPrefix := listContainsElementWithPrefix(
+		listHasElementWithPrefix := listContainsPathAtOrUnder(
 			includeExpandedGlobs,
 			relativePath,
 		)
@@ -1181,6 +1195,8 @@ func assertCopyPathsSafe(source, destination string, filter func(absolutePath st
 	}
 }
 
+// TerragruntExcludes reports whether Terragrunt skips path when copying a working directory: any path with a
+// hidden component, except a [TerraformLockFile].
 func TerragruntExcludes(path string) bool {
 	if filepath.Base(path) == TerraformLockFile {
 		return false
@@ -1688,6 +1704,8 @@ func WithMaxManifestEntries(maxEntries int) FileManifestOption {
 	}
 }
 
+// NewFileManifest returns a manifest stored as manifestFile in manifestFolder that records the paths Terragrunt
+// copies into manifestFolder, so a later run can delete them.
 func NewFileManifest(
 	fsys vfs.FS,
 	manifestFolder string,
@@ -1752,18 +1770,22 @@ func EnsureCacheDir(v *venv.Venv) (string, error) {
 	return cacheDir, nil
 }
 
-// EnsureTempDir returns the global terragrunt temp directory.
+// EnsureTempDir returns the current user's terragrunt temp directory, creating it when needed.
 func EnsureTempDir(v *venv.Venv) (string, error) {
 	v.RequireFS()
 	v.RequireTempDir()
 
-	tempDir := filepath.Join(v.Platform.TempDir(), "terragrunt")
+	return ensureTempDir(v)
+}
 
-	if err := v.FS.MkdirAll(tempDir, os.ModePerm); err != nil {
-		return "", err
-	}
+// UnsafeTempDirError reports why [EnsureTempDir] refused a temp directory.
+type UnsafeTempDirError struct {
+	Path   string
+	Reason string
+}
 
-	return tempDir, nil
+func (err UnsafeTempDirError) Error() string {
+	return fmt.Sprintf("refusing to use temp directory %s: %s", err.Path, err.Reason)
 }
 
 // ExcludeFiltersFromFile returns a list of filters from the given filename, where each filter starts on a new line.

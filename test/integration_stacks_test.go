@@ -9,14 +9,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gruntwork-io/terragrunt/internal/cas"
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/stacks/generate"
+	"github.com/gruntwork-io/terragrunt/internal/strict/controls"
 	"github.com/gruntwork-io/terragrunt/internal/tips"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
+	"github.com/gruntwork-io/terragrunt/test/helpers/ociregistry"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1031,6 +1034,111 @@ func findStackFiles(t *testing.T, dir string) []string {
 	return stackFiles
 }
 
+// TestCASInStacksSourceInsideStack pins that a unit block with update_source_with_cas whose
+// source lies inside the stack directory still generates by default, and fails once the
+// cas-source-inside-stack strict control is enabled, alone or through its group or strict mode.
+// A stack whose source separates the catalog from the stack directory with //, and whose unit sits
+// outside that directory, passes under strict mode.
+func TestCASInStacksSourceInsideStack(t *testing.T) {
+	t.Parallel()
+
+	const unitConfig = "inputs = {}\n"
+
+	insideFiles := map[string]string{
+		"catalog/terragrunt.stack.hcl": `unit "foo" {
+  source                 = "./units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+		"catalog/units/foo/terragrunt.hcl": unitConfig,
+		"live/terragrunt.stack.hcl": `stack "bar" {
+  source = "../catalog"
+  path   = "bar"
+}
+`,
+	}
+
+	outsideFiles := map[string]string{
+		"catalog/stacks/bar/terragrunt.stack.hcl": `unit "foo" {
+  source                 = "../../units/foo"
+  update_source_with_cas = true
+  path                   = "foo"
+}
+`,
+		"catalog/units/foo/terragrunt.hcl": unitConfig,
+		"live/terragrunt.stack.hcl": `stack "bar" {
+  source = "../catalog//stacks/bar"
+  path   = "bar"
+}
+`,
+	}
+
+	testCases := []struct {
+		files   map[string]string
+		name    string
+		flags   string
+		wantErr bool
+	}{
+		{name: "no strict mode or control", files: insideFiles},
+		{
+			name:    "cas-source-inside-stack strict control",
+			files:   insideFiles,
+			flags:   "--strict-control " + controls.CASSourceInsideStack,
+			wantErr: true,
+		},
+		{
+			name:    "deprecated-configs strict control",
+			files:   insideFiles,
+			flags:   "--strict-control " + controls.DeprecatedConfigs,
+			wantErr: true,
+		},
+		{name: "strict mode", files: insideFiles, flags: "--strict-mode", wantErr: true},
+		{name: "catalog separated from the stack under strict mode", files: outsideFiles, flags: "--strict-mode"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tmp := helpers.TmpDirWOSymlinks(t)
+
+			for rel, body := range tc.files {
+				full := filepath.Join(tmp, rel)
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+				require.NoError(t, os.WriteFile(full, []byte(body), 0o644))
+			}
+
+			liveDir := filepath.Join(tmp, "live")
+
+			_, _, err := helpers.RunTerragruntCommandWithOutput(
+				t,
+				"terragrunt stack generate "+tc.flags+" --non-interactive --working-dir "+liveDir,
+			)
+
+			if !tc.wantErr {
+				require.NoError(t, err)
+				assert.FileExists(
+					t,
+					filepath.Join(liveDir, ".terragrunt-stack", "bar", ".terragrunt-stack", "foo", "terragrunt.hcl"),
+				)
+
+				return
+			}
+
+			var typed config.CASSourceInsideStackError
+			require.ErrorAs(t, err, &typed)
+			assert.Equal(t, "stack bar", typed.Component)
+			require.NotNil(t, typed.Block)
+			assert.Equal(t, "terragrunt.stack.hcl", typed.Block.StackFile)
+			assert.Equal(t, "unit", typed.Block.BlockType)
+			assert.Equal(t, "foo", typed.Block.Name)
+			assert.Equal(t, "./units/foo", typed.Block.Source)
+			assert.Equal(t, 2, typed.Block.Range.Start.Line)
+		})
+	}
+}
+
 // TestCASInStacksRejectsUpdateSourceWithCASWithNoCAS verifies that stack generation
 // errors when a unit or stack block declares update_source_with_cas = true while
 // --no-cas is set. CAS is enabled by default, so --no-cas is the way to disable it
@@ -1105,44 +1213,128 @@ func TestCASInStacksRejectsUpdateSourceWithCASWithNoCAS(t *testing.T) {
 func TestCASInStacksRejectsTerraformUpdateSourceWithCASWithNoCAS(t *testing.T) {
 	t.Parallel()
 
-	catalog := helpers.TmpDirWOSymlinks(t)
-	liveDir := helpers.TmpDirWOSymlinks(t)
-
-	writeFile := func(rel, body string) {
-		full := filepath.Join(catalog, rel)
-		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0755))
-		require.NoError(t, os.WriteFile(full, []byte(body), 0644))
+	testCases := []struct {
+		expectedErr error
+		name        string
+		expr        string
+		rejected    bool
+	}{
+		{name: "true", expr: `true`, rejected: true},
+		{name: "negated false", expr: `!false`, rejected: true},
+		{name: "local", expr: `local.use_cas`, rejected: true},
+		{name: "literal and local", expr: `true && local.use_cas`, rejected: true},
+		{name: "negated true", expr: `!true`},
+		{name: "function call", expr: `tobool("true")`, expectedErr: cas.ErrUpdateSourceWithCASNotConstant},
 	}
 
-	writeFile("modules/baz/main.tf", ``)
-	writeFile("units/bar/terragrunt.hcl", `terraform {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			catalog := helpers.TmpDirWOSymlinks(t)
+			liveDir := helpers.TmpDirWOSymlinks(t)
+
+			writeFile := func(rel, body string) {
+				full := filepath.Join(catalog, rel)
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0755))
+				require.NoError(t, os.WriteFile(full, []byte(body), 0644))
+			}
+
+			writeFile("modules/baz/main.tf", ``)
+			writeFile("units/bar/terragrunt.hcl", `locals {
+  use_cas = true
+}
+
+terraform {
   source = "../..//modules/baz"
 
-  update_source_with_cas = true
+  update_source_with_cas = `+tc.expr+`
 }
 `)
 
-	// The unit block itself does NOT set update_source_with_cas, so the only opt-in is the
-	// terraform block inside the materialized unit.
-	liveStack := fmt.Sprintf(`unit "bar" {
+			// The unit block itself does NOT set update_source_with_cas, so the only opt-in is
+			// the terraform block inside the materialized unit.
+			liveStack := fmt.Sprintf(`unit "bar" {
   source = %s
   path   = "bar"
 }
 `, strconv.Quote(filepath.ToSlash(catalog)+"//units/bar"))
-	require.NoError(
-		t,
-		os.WriteFile(filepath.Join(liveDir, "terragrunt.stack.hcl"), []byte(liveStack), 0644),
-	)
+			require.NoError(
+				t,
+				os.WriteFile(filepath.Join(liveDir, "terragrunt.stack.hcl"), []byte(liveStack), 0644),
+			)
 
-	_, stderr, err := helpers.RunTerragruntCommandWithOutput(
-		t,
-		"terragrunt stack generate --no-cas --non-interactive --working-dir "+liveDir,
-	)
-	require.Error(t, err)
+			_, _, err := helpers.RunTerragruntCommandWithOutput(
+				t,
+				"terragrunt stack generate --no-cas --non-interactive --working-dir "+liveDir,
+			)
 
-	combined := stderr + err.Error()
-	assert.Contains(t, combined, "update_source_with_cas")
-	assert.Contains(t, combined, "terraform")
+			if tc.expectedErr != nil {
+				require.ErrorIs(t, err, tc.expectedErr)
+
+				return
+			}
+
+			if !tc.rejected {
+				require.NoError(t, err)
+
+				return
+			}
+
+			var requiresCASErr *cas.UpdateSourceWithCASRequiresCASError
+
+			require.ErrorAs(t, err, &requiresCASErr)
+			assert.Equal(t, "terraform", requiresCASErr.BlockType)
+		})
+	}
+}
+
+// TestStacksGenerateOCICatalogRewritesSourcesWithCAS generates an OCI catalog end to end through both waves.
+func TestStacksGenerateOCICatalogRewritesSourcesWithCAS(t *testing.T) {
+	t.Parallel()
+
+	registry := ociregistry.Start(t)
+	registry.PushModule(t, "catalog", "v1", map[string]string{
+		"stacks/svc/terragrunt.stack.hcl": `unit "a" {
+  source                 = "../..//units/a"
+  update_source_with_cas = true
+  path                   = "a"
+}
+`,
+		"units/a/terragrunt.hcl": `terraform {
+  source = "."
+}
+`,
+	})
+
+	liveDir := filepath.Join(helpers.TmpDirWOSymlinks(t), "live")
+	require.NoError(t, os.MkdirAll(liveDir, 0o755))
+
+	stackConfig := `stack "svc" {
+  source = "oci://` + registry.Address() + `/catalog//stacks/svc?tag=v1"
+  path   = "svc"
+}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(liveDir, "terragrunt.stack.hcl"), []byte(stackConfig), 0o644))
+
+	// A hermetic home keeps the developer's registry credentials out of the pull.
+	home := t.TempDir()
+	v := helpers.RunVenv(t).WithEnvCloned().WithUserHomeDir(func() (string, error) { return home, nil })
+	v.Env["HOME"] = home
+	v.HTTP = registry.Client()
+
+	_, _, err := helpers.RunTerragruntCommandWithOutputWithVenv(
+		t,
+		v,
+		"terragrunt stack generate --non-interactive --working-dir "+liveDir,
+	)
+	require.NoError(t, err)
+
+	nestedStack, err := os.ReadFile(filepath.Join(liveDir, ".terragrunt-stack", "svc", "terragrunt.stack.hcl"))
+	require.NoError(t, err)
+
+	assert.Regexp(t, `"cas::sha256:[a-f0-9]{64}"`, string(nestedStack))
+	assert.FileExists(t, filepath.Join(liveDir, ".terragrunt-stack", "svc", ".terragrunt-stack", "a", "terragrunt.hcl"))
 }
 
 // readCachedFiles returns the contents of every file with the given name

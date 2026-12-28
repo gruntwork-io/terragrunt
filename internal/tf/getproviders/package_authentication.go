@@ -22,9 +22,15 @@ import (
 )
 
 const (
+	// VerifiedChecksum means the package matched its published checksum, with no signature check.
 	VerifiedChecksum PackageAuthenticationResult = iota
+	// OfficialProvider means the package checksums are signed by the HashiCorp key.
 	OfficialProvider
+	// PartnerProvider means the package checksums are signed by a key that the HashiCorp partners
+	// key has trust-signed.
 	PartnerProvider
+	// CommunityProvider means the package checksums are signed by a registry-supplied key with no
+	// HashiCorp trust signature.
 	CommunityProvider
 )
 
@@ -115,6 +121,17 @@ func (checks packageAuthenticationAll) AcceptableHashes() []Hash {
 	return nil
 }
 
+// ArchiveChecksumMismatchError is returned when a provider archive does not
+// hash to the checksum published for it.
+type ArchiveChecksumMismatchError struct {
+	Got  Hash
+	Want Hash
+}
+
+func (e *ArchiveChecksumMismatchError) Error() string {
+	return fmt.Sprintf("archive has incorrect checksum %s (expected %s)", e.Got, e.Want)
+}
+
 type archiveHashAuthentication struct {
 	WantSHA256Sum [sha256.Size]byte
 }
@@ -141,7 +158,7 @@ func (auth archiveHashAuthentication) Authenticate(
 
 	wantHash := HashLegacyZipSHAFromSHA(auth.WantSHA256Sum)
 	if gotHash != wantHash {
-		return nil, fmt.Errorf("archive has incorrect checksum %s (expected %s)", gotHash, wantHash)
+		return nil, &ArchiveChecksumMismatchError{Got: gotHash, Want: wantHash}
 	}
 
 	return new(VerifiedChecksum), nil
@@ -149,6 +166,31 @@ func (auth archiveHashAuthentication) Authenticate(
 
 func (auth archiveHashAuthentication) AcceptableHashes() []Hash {
 	return []Hash{HashLegacyZipSHAFromSHA(auth.WantSHA256Sum)}
+}
+
+// ChecksumListMissingEntryError is returned when a checksum document lists no
+// SHA-256 hash for a provider archive's filename.
+type ChecksumListMissingEntryError struct {
+	Filename string
+}
+
+func (e *ChecksumListMissingEntryError) Error() string {
+	return fmt.Sprintf("checksum list has no SHA-256 hash for %q", e.Filename)
+}
+
+// ChecksumListMismatchError is returned when the hash a checksum document
+// lists for a provider archive differs from the checksum published for it.
+type ChecksumListMismatchError struct {
+	Got  [sha256.Size]byte
+	Want [sha256.Size]byte
+}
+
+func (e *ChecksumListMismatchError) Error() string {
+	return fmt.Sprintf(
+		"checksum list has unexpected SHA-256 hash %x (expected %x)",
+		e.Got,
+		e.Want,
+	)
 }
 
 type matchingChecksumAuthentication struct {
@@ -180,7 +222,7 @@ func (auth matchingChecksumAuthentication) Authenticate(
 
 	checksum := util.MatchSha256Checksum(auth.Document, filename)
 	if checksum == nil {
-		return nil, fmt.Errorf("checksum list has no SHA-256 hash for %q", auth.Filename)
+		return nil, &ChecksumListMissingEntryError{Filename: auth.Filename}
 	}
 
 	// Decode the ASCII checksum into a byte array for comparison.
@@ -195,11 +237,7 @@ func (auth matchingChecksumAuthentication) Authenticate(
 
 	// If the checksums don't match, authentication fails.
 	if !bytes.Equal(gotSHA256Sum[:], auth.WantSHA256Sum[:]) {
-		return nil, fmt.Errorf(
-			"checksum list has unexpected SHA-256 hash %x (expected %x)",
-			gotSHA256Sum,
-			auth.WantSHA256Sum[:],
-		)
+		return nil, &ChecksumListMismatchError{Got: gotSHA256Sum, Want: auth.WantSHA256Sum}
 	}
 
 	return nil, nil
@@ -319,7 +357,7 @@ func (auth signatureAuthentication) findSigningKey() (string, string, error) {
 			bytes.NewReader(auth.Signature),
 			nil,
 		); err != nil {
-			// If the signature issuer does not match the the key, keep trying the rest of the provided keys.
+			// If the signature issuer does not match the key, keep trying the rest of the provided keys.
 			if errors.Is(err, openpgpErrors.ErrUnknownIssuer) {
 				continue
 			}

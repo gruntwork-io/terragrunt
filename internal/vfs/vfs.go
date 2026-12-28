@@ -1,14 +1,13 @@
-// Package vfs provides a virtual filesystem abstraction for testing and production use.
-// It wraps afero to provide a consistent interface for filesystem operations.
+// Package vfs wraps afero filesystems: the OS disk, an in-memory tree, and an
+// overlay of one over the other.
 package vfs
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"iter"
@@ -25,10 +24,10 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 	"github.com/spf13/afero"
+	"golang.org/x/text/unicode/norm"
 )
 
 // FS is the filesystem interface used throughout the codebase.
-// It provides an abstraction over real and in-memory filesystems.
 type FS = afero.Fs
 
 // File represents a file in the filesystem.
@@ -72,11 +71,10 @@ type symlinkEvaluator interface {
 }
 
 // ContextLocker is an optional interface for filesystems whose locks can be
-// acquired with a context. Implementations should poll/retry until the lock
-// is acquired or ctx is canceled. On ctx cancellation, the returned error
-// wraps ctx.Err(). Implementations also impose a hard upper bound on the
-// total wait (see [maxLockWait]), so a never-canceled ctx will still return
-// after that bound elapses.
+// acquired with a context. Implementations retry until the lock is acquired
+// or ctx is canceled, and on cancellation return an error wrapping ctx.Err().
+// They also cap the total wait, so a never-canceled ctx still returns once
+// that cap elapses.
 type ContextLocker interface {
 	LockContext(ctx context.Context, name string) (Unlocker, error)
 }
@@ -211,8 +209,9 @@ func IsOSFS(fsys FS) bool {
 	return ok
 }
 
-// NewMemMapFS returns an in-memory filesystem for testing purposes.
-// The returned filesystem supports symlink operations via an in-memory link table.
+// NewMemMapFS returns an in-memory filesystem with symlinks and locks, for
+// tests. Hard links are copies: a write through one name leaves the other
+// unchanged.
 func NewMemMapFS() FS {
 	return &memMapFS{
 		Fs:       afero.NewMemMapFs(),
@@ -252,8 +251,17 @@ func IsDir(fsys FS, path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// checksumReadBlock is the block size FileSHA256 hashes with.
-const checksumReadBlock = 8192
+// hashReadBlock is the size of the blocks [HashFile] reads.
+const hashReadBlock = 8192
+
+// hashBuffers holds the buffers of finished [HashFile] calls for later ones to read into.
+var hashBuffers = sync.Pool{
+	New: func() any {
+		buf := make([]byte, hashReadBlock)
+
+		return &buf
+	},
+}
 
 // IsFile reports whether path points to a regular file. A path that cannot be
 // stat'd is not a file.
@@ -301,12 +309,11 @@ func IsDirectoryEmpty(fsys FS, path string) (retEmpty bool, retErr error) {
 	return true, nil
 }
 
-// FileSHA256 returns the SHA256 of the file at path, read in fixed-size blocks
-// so hashing a large archive does not pull it entirely into memory.
-func FileSHA256(fsys FS, path string) (_ []byte, retErr error) {
+// HashFile writes the contents of the file at path to h in fixed-size blocks.
+func HashFile(fsys FS, h hash.Hash, path string) (retErr error) {
 	file, err := fsys.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	defer func() {
@@ -315,13 +322,14 @@ func FileSHA256(fsys FS, path string) (_ []byte, retErr error) {
 		}
 	}()
 
-	hash := sha256.New()
+	buf := hashBuffers.Get().(*[]byte)
+	defer hashBuffers.Put(buf)
 
-	if _, err := io.CopyBuffer(hash, file, make([]byte, checksumReadBlock)); err != nil {
-		return nil, err
-	}
+	reader := struct{ io.Reader }{file}
 
-	return hash.Sum(nil), nil
+	_, err = io.CopyBuffer(h, reader, *buf)
+
+	return err
 }
 
 // CopyFile copies a file from source to destination on the given filesystem,
@@ -361,7 +369,7 @@ func WriteFileWithSamePermissions(fsys FS, source, destination string, contents 
 }
 
 // Lstat returns the FileInfo for the named path without following symlinks.
-// Filesystems that do not implement afero.Lstater fall back to Stat.
+// Filesystems that do not implement [afero.Lstater] fall back to Stat.
 func Lstat(fsys FS, path string) (os.FileInfo, error) {
 	if lstater, ok := fsys.(afero.Lstater); ok {
 		info, _, err := lstater.LstatIfPossible(path)
@@ -533,6 +541,74 @@ func ParentPathHasSymlink(fsys FS, rootDir, rel string) (bool, error) {
 	return false, nil
 }
 
+// NameFolding records which spellings of one file name a directory treats as the same file.
+type NameFolding struct {
+	// Case is set when names differing only in letter case alias each other, as on APFS and NTFS by default.
+	Case bool
+	// Unicode is set when composed and decomposed spellings alias each other, as on APFS and HFS+.
+	Unicode bool
+}
+
+// DetectNameFolding creates and removes one probe file in dir to learn which spellings of a name it treats as one.
+func DetectNameFolding(fsys FS, dir string) (NameFolding, error) {
+	probe, err := CreateTemp(fsys, dir, ".terragrunt-folding-\u00e9-*")
+	if err != nil {
+		return NameFolding{}, err
+	}
+
+	name := probe.Name()
+
+	if err := probe.Close(); err != nil {
+		return NameFolding{}, errors.Join(err, fsys.Remove(name))
+	}
+
+	base := filepath.Base(name)
+	parent := filepath.Dir(name)
+
+	var folding NameFolding
+
+	folding.Case, err = nameExists(fsys, filepath.Join(parent, upperASCII(base)))
+	if err != nil {
+		return NameFolding{}, errors.Join(err, fsys.Remove(name))
+	}
+
+	folding.Unicode, err = nameExists(fsys, filepath.Join(parent, norm.NFD.String(base)))
+	if err != nil {
+		return NameFolding{}, errors.Join(err, fsys.Remove(name))
+	}
+
+	if err := fsys.Remove(name); err != nil {
+		return NameFolding{}, err
+	}
+
+	return folding, nil
+}
+
+// upperASCII upper-cases only ASCII letters, so the case probe does not hinge on how a filesystem folds accented ones.
+func upperASCII(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' {
+			return r - 'a' + 'A'
+		}
+
+		return r
+	}, s)
+}
+
+// nameExists reports whether path exists without following a final symlink; only a missing path is not an error.
+func nameExists(fsys FS, path string) (bool, error) {
+	_, err := Lstat(fsys, path)
+	if err == nil {
+		return true, nil
+	}
+
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	return false, err
+}
+
 // MkdirTemp creates a temporary directory on the given filesystem. Unlike
 // [os.MkdirTemp], prefix is always literal: the random component is appended and
 // a "*" in prefix is not treated as a placeholder.
@@ -548,8 +624,10 @@ func CreateTemp(fsys FS, dir, pattern string) (File, error) {
 	return afero.TempFile(fsys, dir, pattern)
 }
 
-// Link creates a hard link. It delegates to LinkIfPossible for filesystems
-// that implement the HardLinker interface.
+// Link creates newname as a hard link to oldname.
+//
+// Returns an error wrapping [ErrNoHardLink] when fsys does not implement
+// [HardLinker].
 func Link(fsys FS, oldname, newname string) error {
 	linker, ok := fsys.(HardLinker)
 	if !ok {
@@ -584,8 +662,10 @@ func RenameOver(fsys FS, oldPath, newPath string) error {
 	return replacer.RenameReplacingIfPossible(oldPath, newPath)
 }
 
-// Symlink creates a symbolic link. It uses afero's SymlinkIfPossible
-// which is supported by OsFs and any FS implementing afero.Linker.
+// Symlink creates newname as a symbolic link to oldname.
+//
+// Returns an error wrapping [afero.ErrNoSymlink] when fsys does not implement
+// [afero.Linker].
 func Symlink(fsys FS, oldname, newname string) error {
 	linker, ok := fsys.(afero.Linker)
 	if !ok {
@@ -595,11 +675,12 @@ func Symlink(fsys FS, oldname, newname string) error {
 	return linker.SymlinkIfPossible(oldname, newname)
 }
 
-// Readlink reads the target of a symbolic link. It uses afero's
-// ReadlinkIfPossible which is supported by OsFs and any FS implementing
-// afero.Symlinker.
+// Readlink returns the target of the symbolic link at name.
+//
+// Returns an error wrapping [afero.ErrNoSymlink] when fsys does not implement
+// [afero.LinkReader].
 func Readlink(fsys FS, name string) (string, error) {
-	reader, ok := fsys.(afero.Symlinker)
+	reader, ok := fsys.(afero.LinkReader)
 	if !ok {
 		return "", &os.PathError{Op: "readlink", Path: name, Err: afero.ErrNoSymlink}
 	}
@@ -608,6 +689,8 @@ func Readlink(fsys FS, name string) (string, error) {
 }
 
 // Lock acquires a blocking lock for the given name on the filesystem.
+//
+// Returns [ErrNoLock] when fsys does not implement [Locker].
 func Lock(fsys FS, name string) (Unlocker, error) {
 	locker, ok := fsys.(Locker)
 	if !ok {
@@ -618,6 +701,8 @@ func Lock(fsys FS, name string) (Unlocker, error) {
 }
 
 // TryLock attempts a non-blocking lock for the given name on the filesystem.
+//
+// Returns [ErrNoLock] when fsys does not implement [Locker].
 func TryLock(fsys FS, name string) (Unlocker, bool, error) {
 	locker, ok := fsys.(Locker)
 	if !ok {
@@ -628,14 +713,14 @@ func TryLock(fsys FS, name string) (Unlocker, bool, error) {
 }
 
 // LockContext acquires a lock for the given name, blocking until it is
-// available or ctx is canceled. Filesystems that implement ContextLocker
+// available or ctx is canceled. Filesystems that implement [ContextLocker]
 // use their native context-aware path; otherwise the call falls back to a
-// blocking Lock without context support.
+// blocking [Lock] without context support.
 //
-// ContextLocker implementations cap the total wait at [maxLockWait], so the
-// call returns after that bound elapses even when ctx is never canceled.
-// Callers that want a shorter deadline should pass a ctx with their own
-// timeout.
+// ContextLocker implementations cap the total wait, so the call returns once
+// that cap elapses even when ctx is never canceled.
+//
+// Returns [ErrNoLock] when fsys implements neither interface.
 func LockContext(ctx context.Context, fsys FS, name string) (Unlocker, error) {
 	if cl, ok := fsys.(ContextLocker); ok {
 		return cl.LockContext(ctx, name)
@@ -667,9 +752,8 @@ func WithFollowSymlinks() WalkDirParallelOption {
 }
 
 // WithWorkers sets how many directories [WalkDirParallel] reads at once,
-// for a caller whose walk was measured to want a different count than
-// [walkWorkers] picks for the filesystem. A value of zero or less keeps
-// that measured count.
+// for a caller whose walk was measured to want a different count than the
+// filesystem's own. A value of zero or less keeps the filesystem's count.
 func WithWorkers(n int) WalkDirParallelOption {
 	return func(c *walkDirParallelConfig) {
 		c.workers = n
@@ -682,8 +766,8 @@ func WithWorkers(n int) WalkDirParallelOption {
 // back to the sequential [WalkDir].
 //
 // The walk fans out over as many goroutines as the filesystem under
-// root was measured to absorb (see [walkWorkersByKind]), and gives no
-// ordering guarantee across directories. Callers that depend on
+// root was measured to absorb, and gives no ordering guarantee across
+// directories. Callers that depend on
 // deterministic order, or that write to shared state from fn, must use
 // [WalkDir] or serialize access themselves.
 func WalkDirParallel(fsys FS, root string, fn fs.WalkDirFunc, opts ...WalkDirParallelOption) error {
@@ -851,7 +935,7 @@ func (w *symlinkWalker) follow(current, logicalPath string, d fs.DirEntry) error
 	return w.walk(realPath, logicalPath)
 }
 
-// osFS wraps afero.OsFs with hard link support.
+// osFS adds this package's optional interfaces to afero.OsFs.
 type osFS struct {
 	afero.Fs
 }
@@ -949,7 +1033,9 @@ func (fsys *osFS) LockContext(ctx context.Context, name string) (Unlocker, error
 	return l, nil
 }
 
-// memMapFS wraps afero.MemMapFs with in-memory symlink support.
+// memMapFS adds this package's optional interfaces to afero.MemMapFs.
+// Symlinks live in a side table the embedded filesystem does not see, so
+// every operation resolves or strips them before delegating to it.
 type memMapFS struct {
 	afero.Fs
 	symlinks   map[string]string
@@ -960,6 +1046,10 @@ type memMapFS struct {
 
 func (fsys *memMapFS) SymlinkIfPossible(oldname, newname string) error {
 	link := fsys.resolveParent(newname)
+
+	if _, err := fsys.Fs.Stat(link); err == nil {
+		return &os.LinkError{Op: "symlink", Old: oldname, New: newname, Err: os.ErrExist}
+	}
 
 	fsys.symlinksMu.Lock()
 	defer fsys.symlinksMu.Unlock()
@@ -1097,12 +1187,10 @@ func (fsys *memMapFS) LstatIfPossible(name string) (os.FileInfo, bool, error) {
 
 	info, err := fsys.Fs.Stat(resolved)
 
-	return info, false, err
+	return info, true, err
 }
 
-// Remove deletes the file or symlink at name. Symlinks live in a side table
-// that the embedded afero.MemMapFs does not see, so they are handled here
-// before delegating to the underlying filesystem.
+// Remove deletes the file or symlink at name.
 func (fsys *memMapFS) Remove(name string) error {
 	resolved := fsys.resolveParent(name)
 
@@ -1113,9 +1201,7 @@ func (fsys *memMapFS) Remove(name string) error {
 	return fsys.Fs.Remove(resolved)
 }
 
-// RemoveAll deletes path and any children it contains. Symlinks live in a
-// side table that the embedded afero.MemMapFs does not see, so they are
-// handled here before delegating to the underlying filesystem.
+// RemoveAll deletes path and any children it contains.
 func (fsys *memMapFS) RemoveAll(path string) error {
 	resolved := fsys.resolveParent(path)
 
@@ -1163,8 +1249,7 @@ func (fsys *memMapFS) pathTaken(name string) bool {
 }
 
 // Rename moves the file or symlink at oldname to newname, replacing anything
-// at newname. Symlinks live in a side table that the embedded afero.MemMapFs
-// does not see. A renamed file drops any link recorded at newname, and a
+// at newname. A renamed file drops any link recorded at newname, and a
 // renamed link removes the file at newname and takes over its name in the
 // side table.
 func (fsys *memMapFS) Rename(oldname, newname string) error {
@@ -1273,6 +1358,10 @@ const defaultZipDirMode os.FileMode = 0755
 // maxSymlinkTargetSize bounds a symlink target read, far above any real path.
 const maxSymlinkTargetSize = 4096
 
+// maxZipPathDepth bounds the components of an entry's path and of a symlink's target. Extraction calls lstat on
+// each one, and the kernel walks the whole prefix every time.
+const maxZipPathDepth = 128
+
 // Default bounds [NewZipDecompressor] applies.
 const (
 	DefaultZipFileSizeLimit int64 = 1 << 30 // 1 GiB
@@ -1325,6 +1414,13 @@ func NewZipDecompressor(opts ...ZipDecompressorOption) *ZipDecompressor {
 
 // Unzip extracts a zip archive from src to dst directory on the given filesystem.
 // The umask parameter is applied to file permissions (use 0 to preserve original permissions).
+//
+// Returns [ErrZipCrossesSymlink] when an entry's path, or a symlink entry's target, passes through a symlink, and
+// when an entry's path is already a symlink.
+//
+// Returns [ErrSymlinkEscapes] when a symlink entry's target is absolute or climbs above dst.
+//
+// Returns [ErrZipPathTooDeep] when an entry's path, or a symlink entry's target, has more than 128 components.
 func (z *ZipDecompressor) Unzip(l log.Logger, fsys FS, dst, src string, umask os.FileMode) error {
 	file, err := fsys.Open(src)
 	if err != nil {
@@ -1342,22 +1438,7 @@ func (z *ZipDecompressor) Unzip(l log.Logger, fsys FS, dst, src string, umask os
 		return fmt.Errorf("failed to stat zip archive %q: %w", src, err)
 	}
 
-	size := fileInfo.Size()
-
-	var readerAt io.ReaderAt
-	if ra, ok := file.(io.ReaderAt); ok {
-		readerAt = ra
-	} else {
-		data, err := io.ReadAll(file)
-		if err != nil {
-			return fmt.Errorf("failed to read zip archive %q: %w", src, err)
-		}
-
-		readerAt = bytes.NewReader(data)
-		size = int64(len(data))
-	}
-
-	zipReader, err := zip.NewReader(readerAt, size)
+	zipReader, err := zip.NewReader(file, fileInfo.Size())
 	if err != nil {
 		return fmt.Errorf("failed to read zip archive %q: %w", src, err)
 	}
@@ -1382,7 +1463,7 @@ func (z *ZipDecompressor) Unzip(l log.Logger, fsys FS, dst, src string, umask os
 		}
 	}
 
-	return nil
+	return checkZipSymlinkTargets(fsys, dst, zipReader.File)
 }
 
 // extractZipFile extracts a single file from a zip archive.
@@ -1391,6 +1472,10 @@ func (z *ZipDecompressor) extractZipFile(
 ) error {
 	destPath, err := sanitizeZipPath(dst, zipFile.Name)
 	if err != nil {
+		return err
+	}
+
+	if err := checkZipEntryPath(fsys, dst, destPath); err != nil {
 		return err
 	}
 
@@ -1488,9 +1573,16 @@ type FileInfoDirEntry struct {
 	FileInfo os.FileInfo
 }
 
-func (d FileInfoDirEntry) Name() string               { return d.FileInfo.Name() }
-func (d FileInfoDirEntry) IsDir() bool                { return d.FileInfo.IsDir() }
-func (d FileInfoDirEntry) Type() fs.FileMode          { return d.FileInfo.Mode().Type() }
+// Name returns the base name of the file.
+func (d FileInfoDirEntry) Name() string { return d.FileInfo.Name() }
+
+// IsDir reports whether the file is a directory.
+func (d FileInfoDirEntry) IsDir() bool { return d.FileInfo.IsDir() }
+
+// Type returns the type bits of the file's mode.
+func (d FileInfoDirEntry) Type() fs.FileMode { return d.FileInfo.Mode().Type() }
+
+// Info returns the wrapped [os.FileInfo]. It never returns an error.
 func (d FileInfoDirEntry) Info() (fs.FileInfo, error) { return d.FileInfo, nil }
 
 // limitedReader wraps a reader and enforces a size limit.
@@ -1528,14 +1620,31 @@ func (r *limitedReader) Read(p []byte) (int, error) {
 	return 0, err
 }
 
-// lstatIfPossible calls Lstat if the filesystem supports it, otherwise Stat.
-func lstatIfPossible(fsys FS, path string) (os.FileInfo, error) {
+// statKind tells how a filesystem described a path.
+type statKind int
+
+const (
+	// statOfTarget means Stat answered, so a symlink reports what it points at.
+	statOfTarget statKind = iota
+	// statOfLink means Lstat answered, so a symlink reports itself.
+	statOfLink
+)
+
+// lstatOrStat calls Lstat if the filesystem supports it, otherwise Stat, and
+// says which one answered.
+func lstatOrStat(fsys FS, path string) (os.FileInfo, statKind, error) {
 	if lstater, ok := fsys.(afero.Lstater); ok {
-		info, _, err := lstater.LstatIfPossible(path)
-		return info, err
+		info, lstatted, err := lstater.LstatIfPossible(path)
+		if lstatted {
+			return info, statOfLink, err
+		}
+
+		return info, statOfTarget, err
 	}
 
-	return fsys.Stat(path)
+	info, err := fsys.Stat(path)
+
+	return info, statOfTarget, err
 }
 
 // symlinkWalkState tracks progress while resolving symlinks without using the OS filesystem.
@@ -1743,7 +1852,7 @@ func walkSymlinksLinkParent(dest string, vol string, volLen int) string {
 // walkDirRoot describes root and walks the tree under it, handing fn the error
 // when root cannot be described.
 func walkDirRoot(fsys FS, root string, fn fs.WalkDirFunc) error {
-	info, err := lstatIfPossible(fsys, root)
+	info, _, err := lstatOrStat(fsys, root)
 	if err != nil {
 		return fn(root, nil, err)
 	}
@@ -1868,9 +1977,7 @@ func ListFilesWithSuffixes(fsys FS, dir string, suffixes ...string) ([]string, e
 	return files, nil
 }
 
-// containsDotDot checks if a path contains ".." as a path component.
-// This is more precise than strings.Contains(name, "..") which would
-// reject legitimate files like "file..txt".
+// containsDotDot reports whether v has ".." as a whole path component.
 func containsDotDot(v string) bool {
 	if !strings.Contains(v, "..") {
 		return false
@@ -1896,8 +2003,148 @@ func sanitizeZipPath(dst, name string) (string, error) {
 	return destPath, nil
 }
 
-// ValidateSymlinkTarget reports whether a symbolic link whose path is linkPath
-// and whose stored target is target names a path inside dst. Absolute targets
+// checkZipEntryPath returns [ErrZipCrossesSymlink] when destPath, an entry's path under dst, has a symlink among its
+// parent directories or is itself one.
+func checkZipEntryPath(fsys FS, dst, destPath string) error {
+	rel, err := filepath.Rel(dst, destPath)
+	if err != nil {
+		return err
+	}
+
+	if strings.Count(rel, string(filepath.Separator)) >= maxZipPathDepth {
+		return fmt.Errorf("%w: %s", ErrZipPathTooDeep, rel)
+	}
+
+	viaLink, err := ParentPathHasSymlink(fsys, dst, rel)
+	if err != nil {
+		return err
+	}
+
+	if viaLink {
+		return fmt.Errorf("%w: %s", ErrZipCrossesSymlink, rel)
+	}
+
+	info, err := Lstat(fsys, destPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrZipCrossesSymlink, rel)
+	}
+
+	return nil
+}
+
+// checkZipSymlinkTargets checks every symlink extracted from files with checkZipSymlink, and removes the first one
+// that fails before returning its error.
+//
+// It runs after every entry is extracted, because a target can pass through a symlink a later entry creates.
+func checkZipSymlinkTargets(fsys FS, dst string, files []*zip.File) error {
+	for _, zipFile := range files {
+		mode := zipFile.Mode()
+		if mode.IsDir() || mode&os.ModeSymlink == 0 {
+			continue
+		}
+
+		destPath, err := sanitizeZipPath(dst, zipFile.Name)
+		if err != nil {
+			return err
+		}
+
+		if err := checkZipSymlink(fsys, dst, destPath); err != nil {
+			return errors.Join(
+				fmt.Errorf("failed to extract file %q: %w", zipFile.Name, err),
+				fsys.Remove(destPath),
+			)
+		}
+	}
+
+	return nil
+}
+
+// checkZipSymlink returns an error unless the symlink at linkPath passes checkZipSymlinkTarget and its whole chain
+// lands inside dst. A chain that cannot be followed, because it dangles or loops, passes.
+func checkZipSymlink(fsys FS, dst, linkPath string) error {
+	if err := checkZipSymlinkTarget(fsys, dst, linkPath); err != nil {
+		return err
+	}
+
+	// A link dst held before extraction can end the chain, and no entry's check covers its target.
+	if err := ValidateResolvedSymlinkTarget(fsys, dst, linkPath); errors.Is(err, ErrSymlinkEscapes) {
+		return err
+	}
+
+	return nil
+}
+
+// checkZipSymlinkTarget walks the target of the symlink at linkPath one component at a time. It returns
+// [ErrSymlinkEscapes] when the target is absolute or climbs above dst, and [ErrZipCrossesSymlink] when any component
+// but the last is a symlink.
+func checkZipSymlinkTarget(fsys FS, dst, linkPath string) error {
+	target, err := Readlink(fsys, linkPath)
+	if err != nil {
+		return err
+	}
+
+	separator := string(filepath.Separator)
+	local := filepath.FromSlash(target)
+
+	if filepath.IsAbs(local) || filepath.VolumeName(local) != "" || strings.HasPrefix(local, separator) {
+		return fmt.Errorf("%w: %s -> %s", ErrSymlinkEscapes, linkPath, target)
+	}
+
+	root := filepath.Clean(dst)
+	current := filepath.Dir(linkPath)
+	parts := strings.Split(local, separator)
+
+	if len(parts) > maxZipPathDepth {
+		return fmt.Errorf("%w: %s -> %s", ErrZipPathTooDeep, linkPath, target)
+	}
+
+	for i, part := range parts {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if current == root {
+				return fmt.Errorf("%w: %s -> %s", ErrSymlinkEscapes, linkPath, target)
+			}
+
+			current = filepath.Dir(current)
+
+			continue
+		}
+
+		current = filepath.Join(current, part)
+
+		if i == len(parts)-1 {
+			return nil
+		}
+
+		info, err := Lstat(fsys, current)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s -> %s", ErrZipCrossesSymlink, linkPath, target)
+		}
+	}
+
+	return nil
+}
+
+// ValidateSymlinkTarget returns an error unless a symbolic link whose path is
+// linkPath and whose stored target is target names a path inside dst. Absolute targets
 // and dot-dot targets that climb above dst are rejected, so a symlink from an
 // untrusted source (zip archives, fetched tarballs, git trees) cannot name a
 // path outside the destination directory.
@@ -1926,8 +2173,8 @@ func ValidateSymlinkTarget(dst, linkPath, target string) error {
 	return nil
 }
 
-// ValidateResolvedSymlinkTarget reports whether the link at linkPath still
-// lands inside root once its whole chain is followed. Use it before
+// ValidateResolvedSymlinkTarget returns an error unless the link at linkPath
+// still lands inside root once its whole chain is followed. Use it before
 // dereferencing a link from an untrusted source: [ValidateSymlinkTarget]
 // examines only the target a link stores, so a chain that leaves root through
 // a link stored somewhere else passes it.

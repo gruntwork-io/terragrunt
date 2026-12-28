@@ -323,7 +323,7 @@ func TestHCLFormatFilterIntegration(t *testing.T) {
 
 	stdout, stderr, err := helpers.RunTerragruntCommandWithOutput(
 		t,
-		"terragrunt find --json --filter './needs-formatting/**' --working-dir "+rootPath,
+		"terragrunt find --json --log-level warn --filter './needs-formatting/**' --working-dir "+rootPath,
 	)
 	require.NoError(t, err)
 	assert.Empty(t, stderr)

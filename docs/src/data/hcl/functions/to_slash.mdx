@@ -1,0 +1,53 @@
+---
+name: to_slash
+description: Replaces each path separator of the operating system with a forward slash.
+configs: [unit, stack]
+since: v1.2.4
+experiment: slash-fns
+params:
+  - name: path
+    type: string
+    description: The path to convert.
+returns: string
+examples:
+  - code: |
+      # terragrunt.hcl
+
+      inputs = {
+        unit_dir = to_slash(get_terragrunt_dir()) # "C:/work/live/app" on Windows
+      }
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Before from '@components/Before.astro';
+
+<Before version="v1.3.0">
+
+<Aside type="tip" title="Experimental">
+`to_slash` needs the [`slash-fns`](/reference/experiments/active#slash-fns) experiment. Enable it with `--experiment=slash-fns` or `TG_EXPERIMENT=slash-fns`. Calling it without the experiment is an error. Its behavior may change while the experiment runs.
+</Aside>
+
+</Before>
+
+On Windows, the Terragrunt functions that return a path separate its parts with backslashes. Wrap a path in `to_slash` where a value built from it must be the same on every operating system, e.g. a state key:
+
+```hcl
+# root.hcl
+
+remote_state {
+  backend = "s3"
+  generate = {
+    path      = "backend.tf"
+    if_exists = "overwrite_terragrunt"
+  }
+  config = {
+    bucket = "my-tofu-state"
+    key    = "${to_slash(path_relative_to_include())}/tofu.tfstate"
+    region = "us-east-1"
+  }
+}
+```
+
+For `prod/mysql/terragrunt.hcl` on Windows, `path_relative_to_include()` returns `prod\mysql`, and the `key` is `prod/mysql/tofu.tfstate`.
+
+On Linux and macOS, `to_slash` returns `path` unchanged, backslashes included. To go the other way, use [`from_slash`](/reference/hcl/functions/from_slash).

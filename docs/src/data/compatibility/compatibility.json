@@ -1,5 +1,13 @@
 [
   {
+    "id": "opentofu-1.13.x",
+    "tool": "opentofu",
+    "version": "1.13.x",
+    "terragrunt_min": "1.2.0",
+    "terragrunt_max": null,
+    "order": 28
+  },
+  {
     "id": "opentofu-1.12.x",
     "tool": "opentofu",
     "version": "1.12.x",
@@ -52,6 +60,14 @@
     "tool": "opentofu",
     "version": "1.6.x",
     "terragrunt_min": "0.52.0",
+    "terragrunt_max": null,
+    "order": 21
+  },
+  {
+    "id": "terraform-1.17.x",
+    "tool": "terraform",
+    "version": "1.17.x",
+    "terragrunt_min": "1.2.2",
     "terragrunt_max": null,
     "order": 21
   },

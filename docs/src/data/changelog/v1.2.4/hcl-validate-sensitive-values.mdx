@@ -1,0 +1,21 @@
+---
+version: "v1.2.4"
+category: "bug-fixes"
+---
+
+#### `hcl validate` no longer crashes on errors that read a sensitive value
+
+`terragrunt hcl validate` crashed when it reported an error in an expression that reads a value from `sensitive()`:
+
+```hcl
+locals {
+  password = sensitive(get_env("DB_PASSWORD"))
+}
+
+exclude {
+  if      = local.password == ""
+  actions = ["plan"]
+}
+```
+
+It now reports the error, and leaves the sensitive value out of it.

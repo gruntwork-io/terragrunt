@@ -1,0 +1,22 @@
+---
+version: "v1.3.0"
+category: "new-features"
+---
+
+#### Read the lists of commands by name with the `commands` variable
+
+The [`commands` variable](/reference/hcl/variables/commands/) holds the lists of OpenTofu/Terraform commands that accept one set of flags: `commands.accept_vars`, `commands.accept_locking`, `commands.accept_input`, and `commands.accept_parallelism`. Each field has the same value as one of the functions, e.g. `commands.accept_vars` and `get_terraform_commands_that_need_vars()`, and the functions keep their behavior.
+
+```hcl
+# root.hcl
+terraform {
+  extra_arguments "retry_lock" {
+    commands  = commands.accept_locking
+    arguments = ["-lock-timeout=20m"]
+  }
+}
+```
+
+An expression that guards a reference to `commands` with `try` or `can` now gets the value, where it got the fallback before.
+
+Previously gated behind the `commands-variable` experiment, the `commands` variable no longer requires `--experiment commands-variable`.

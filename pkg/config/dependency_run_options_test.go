@@ -25,7 +25,7 @@ func TestRunOptionsFromParsingContextCopiesEveryOption(t *testing.T) {
 
 	pctx := parsingContextWithDistinctValues(t)
 
-	runOpts := config.RunOptionsFromParsingContext(pctx)
+	runOpts := config.RunOptionsFromParsingContext(pctx, tfimpl.OpenTofu)
 	require.NotNil(t, runOpts)
 
 	assert.True(t, runOpts.LogShowAbsPaths)
@@ -39,7 +39,7 @@ func TestRunOptionsFromParsingContextCopiesEveryOption(t *testing.T) {
 	assert.Equal(t, pctx.Source, runOpts.Source)
 	assert.Equal(t, pctx.SourceMap, runOpts.SourceMap)
 	assert.Equal(t, pctx.TerraformCommand, runOpts.TerraformCommand)
-	assert.Equal(t, pctx.OriginalTerraformCommand, runOpts.OriginalTerraformCommand)
+	assert.Equal(t, pctx.OriginalTofuCommand, runOpts.OriginalTofuCommand)
 	assert.Same(t, pctx.TerraformCliArgs, runOpts.TerraformCliArgs)
 	assert.Equal(t, pctx.IAMRoleOptions, runOpts.IAMRoleOptions)
 	assert.Equal(t, pctx.OriginalIAMRoleOptions, runOpts.OriginalIAMRoleOptions)
@@ -49,13 +49,14 @@ func TestRunOptionsFromParsingContextCopiesEveryOption(t *testing.T) {
 	assert.Same(t, pctx.EngineConfig, runOpts.EngineConfig)
 	assert.Same(t, pctx.EngineOptions, runOpts.EngineOptions)
 	assert.Equal(t, pctx.TFPath, runOpts.TFPath)
-	assert.Equal(t, pctx.TofuImplementation, runOpts.TofuImplementation)
+	assert.Equal(t, tfimpl.OpenTofu, runOpts.TofuImplementation)
 	assert.True(t, runOpts.Headless)
 	assert.True(t, runOpts.Debug)
 	assert.True(t, runOpts.AutoInit)
 	assert.True(t, runOpts.BackendBootstrap)
 	assert.Same(t, pctx.Telemetry, runOpts.Telemetry)
 	assert.Equal(t, pctx.AuthProviderCmd, runOpts.AuthProviderCmd)
+	assert.True(t, runOpts.NoHooks, "--no-hooks must skip the hooks of a unit read through a dependency block")
 	assert.True(t, runOpts.NoCAS, "--no-cas must keep the CAS disabled for a dependency's source")
 	assert.Equal(t, pctx.CASCloneDepth, runOpts.CASCloneDepth)
 	assert.True(t, runOpts.CASOffline, "--cas-offline must still forbid fetching a dependency's source")
@@ -79,7 +80,7 @@ func parsingContextWithDistinctValues(t *testing.T) *config.ParsingContext {
 	pctx.Source = "github.com/acme/modules//vpc"
 	pctx.SourceMap = map[string]string{"github.com/acme/modules": "/local/modules"}
 	pctx.TerraformCommand = "output"
-	pctx.OriginalTerraformCommand = "plan"
+	pctx.OriginalTofuCommand = "plan"
 	pctx.TerraformCliArgs = iacargs.New("output", "-json")
 	pctx.IAMRoleOptions = iam.RoleOptions{RoleARN: "arn:aws:iam::111111111111:role/dep"}
 	pctx.OriginalIAMRoleOptions = iam.RoleOptions{RoleARN: "arn:aws:iam::111111111111:role/original"}
@@ -90,13 +91,13 @@ func parsingContextWithDistinctValues(t *testing.T) *config.ParsingContext {
 	pctx.EngineConfig = &engine.EngineConfig{Source: "engine-source"}
 	pctx.EngineOptions = &engine.EngineOptions{}
 	pctx.TFPath = "/usr/local/bin/tofu"
-	pctx.TofuImplementation = tfimpl.OpenTofu
 	pctx.Headless = true
 	pctx.Debug = true
 	pctx.AutoInit = true
 	pctx.BackendBootstrap = true
 	pctx.Telemetry = &telemetry.Options{}
 	pctx.AuthProviderCmd = "/usr/local/bin/auth"
+	pctx.NoHooks = true
 	pctx.NoCAS = true
 	pctx.CASCloneDepth = 7
 	pctx.CASOffline = true

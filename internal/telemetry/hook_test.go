@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/gruntwork-io/terragrunt/internal/telemetry"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
@@ -75,7 +76,7 @@ func TestOtelLogHookSeverities(t *testing.T) {
 			l.SetOptions(
 				log.WithLevel(log.TraceLevel),
 				log.WithOutput(io.Discard),
-				log.WithHooks(telemetry.NewOtelLogHook("terragrunt", provider)),
+				log.WithHooks(telemetry.NewOtelLogHook("terragrunt", "v0.0.0-test", provider)),
 			)
 
 			l.Logf(tt.level, "message at %s", tt.level)
@@ -86,4 +87,91 @@ func TestOtelLogHookSeverities(t *testing.T) {
 			assert.Equal(t, "message at "+tt.level.String(), records[0].Body().AsString())
 		})
 	}
+}
+
+// TestOtelLogHookHonorsLogLevel checks that records below the log level are not exported.
+func TestOtelLogHookHonorsLogLevel(t *testing.T) {
+	t.Parallel()
+
+	exporter := &recordingExporter{}
+	provider := sdklog.NewLoggerProvider(
+		sdklog.WithProcessor(sdklog.NewSimpleProcessor(exporter)),
+	)
+
+	t.Cleanup(func() {
+		require.NoError(t, provider.Shutdown(context.Background()))
+	})
+
+	l := logger.CreateLogger()
+	l.SetOptions(
+		log.WithLevel(log.InfoLevel),
+		log.WithOutput(io.Discard),
+		log.WithHooks(telemetry.NewOtelLogHook("terragrunt", "v0.0.0-test", provider)),
+	)
+
+	l.Tracef("trace record")
+	l.Debugf("debug record")
+	l.Infof("info record")
+
+	records := exporter.Records()
+	require.Len(t, records, 1)
+	assert.Equal(t, "info record", records[0].Body().AsString())
+}
+
+// TestOtelLogHookStripsColorCodes checks that exported bodies have no ANSI color codes.
+func TestOtelLogHookStripsColorCodes(t *testing.T) {
+	t.Parallel()
+
+	exporter := &recordingExporter{}
+	provider := sdklog.NewLoggerProvider(
+		sdklog.WithProcessor(sdklog.NewSimpleProcessor(exporter)),
+	)
+
+	t.Cleanup(func() {
+		require.NoError(t, provider.Shutdown(context.Background()))
+	})
+
+	l := logger.CreateLogger()
+	l.SetOptions(
+		log.WithLevel(log.InfoLevel),
+		log.WithOutput(io.Discard),
+		log.WithHooks(telemetry.NewOtelLogHook("terragrunt", "v0.0.0-test", provider)),
+	)
+
+	l.Logf(log.StderrLevel, "\x1b[31m\x1b[1mError: \x1b[0m\x1b[0mReference to undeclared input variable")
+
+	records := exporter.Records()
+	require.Len(t, records, 1)
+	assert.Equal(t, "Error: Reference to undeclared input variable", records[0].Body().AsString())
+}
+
+func TestOtelLogHookReplacesInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	exporter := &recordingExporter{}
+	provider := sdklog.NewLoggerProvider(
+		sdklog.WithProcessor(sdklog.NewSimpleProcessor(exporter)),
+	)
+
+	t.Cleanup(func() {
+		require.NoError(t, provider.Shutdown(context.WithoutCancel(t.Context())))
+	})
+
+	l := logger.CreateLogger()
+	l.SetOptions(
+		log.WithLevel(log.InfoLevel),
+		log.WithOutput(io.Discard),
+		log.WithHooks(telemetry.NewOtelLogHook("terragrunt", "v0.0.0-test", provider)),
+	)
+
+	const half = "\xe2\x94"
+
+	l.Logf(log.StdoutLevel, "plan line cut in a character "+half)
+
+	records := exporter.Records()
+	require.Len(t, records, 1)
+
+	body := records[0].Body().AsString()
+	assert.True(t, utf8.ValidString(body), "body %q", body)
+	assert.Equal(t, "plan line cut in a character \uFFFD", body)
 }

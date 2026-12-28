@@ -1,0 +1,42 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### GCS backend reports why it could not check the state bucket
+
+Terragrunt treated every failed check of a GCS state bucket as a missing bucket, including rejected credentials and denied access. A run with `--backend-bootstrap` then kept retrying to create the bucket and exited with:
+
+```text
+ERROR  'Create GCS bucket my-state-bucket' unsuccessful after 3 retries
+```
+
+With `skip_bucket_creation = true`, the run reported only that the bucket does not exist. [`backend delete --force`](/reference/cli/commands/backend/delete) exited 0 without deleting anything.
+
+Terragrunt now treats the bucket as missing only when GCS reports that it does not exist. If Terragrunt cannot tell whether the bucket exists, [bootstrapping](/reference/hcl/blocks/remote_state#backend-bootstrapping) and `backend delete` stop and report the cause:
+
+```text
+ERROR  error checking if GCS bucket my-state-bucket exists: googleapi: Error 401: Invalid Credentials, authError
+```
+
+#### A missing GCS state bucket is reported as a GCS bucket
+
+The S3 and GCS backends share one error for a missing bucket, and its text named S3. A GCS bucket that did not exist was reported as:
+
+```text
+ERROR  S3 bucket my-state-bucket does not exist
+```
+
+The error now names the backend: `GCS bucket my-state-bucket does not exist`. The text for a missing S3 bucket is unchanged.
+
+#### `backend delete` skips a missing bucket without `--force`
+
+On a missing bucket, [`backend delete --force`](/reference/cli/commands/backend/delete) exited 0, but `backend delete` failed with the error that the bucket does not exist.
+
+Without `--force`, `backend delete` now logs a warning and exits 0, as there is no state to delete. This applies to S3 and GCS buckets.
+
+#### `backend migrate` accepts `--tf-path`
+
+[`backend migrate`](/reference/cli/commands/backend/migrate) rejected `--tf-path` and ignored `TG_TF_PATH`. Before a migration, it checks the OpenTofu version of each unit with `tofu` from `PATH`. If `tofu` was not on `PATH`, the command failed.
+
+`backend migrate` now accepts [`--tf-path`](/reference/cli/commands/backend/migrate#tf-path) and reads `TG_TF_PATH`. The version checks and the state migration use that binary.

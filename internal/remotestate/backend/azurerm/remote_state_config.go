@@ -38,14 +38,13 @@ var terragruntOnlyConfigs = []string{
 // the Terragrunt-only bootstrap options (location, SKU, skip_* toggles) that
 // are stripped before the config is handed to `tofu init -backend-config`.
 type ExtendedRemoteStateConfigAzurerm struct {
-	Tags                   map[string]string `mapstructure:"tags"`
-	Location               string            `mapstructure:"location"`
-	AccountTier            string            `mapstructure:"account_tier"`
-	AccountReplicationType string            `mapstructure:"account_replication_type"`
-	AccountKind            string            `mapstructure:"account_kind"`
-	AccessTier             string            `mapstructure:"access_tier"`
-	MinimumTLSVersion      string            `mapstructure:"minimum_tls_version"`
-	// PrincipalID defaults to the identity Terragrunt authenticated as.
+	Tags                     map[string]string        `mapstructure:"tags"`
+	Location                 string                   `mapstructure:"location"`
+	AccountTier              string                   `mapstructure:"account_tier"`
+	AccountReplicationType   string                   `mapstructure:"account_replication_type"`
+	AccountKind              string                   `mapstructure:"account_kind"`
+	AccessTier               string                   `mapstructure:"access_tier"`
+	MinimumTLSVersion        string                   `mapstructure:"minimum_tls_version"`
 	PrincipalID              string                   `mapstructure:"principal_id"`
 	RemoteStateConfigAzurerm RemoteStateConfigAzurerm `mapstructure:",squash"`
 	SoftDeleteRetentionDays  int                      `mapstructure:"soft_delete_retention_days"`
@@ -56,8 +55,7 @@ type ExtendedRemoteStateConfigAzurerm struct {
 	SkipVersioning             bool `mapstructure:"skip_versioning"`
 	EnableSoftDelete           bool `mapstructure:"enable_soft_delete"`
 	AllowBlobPublicAccess      bool `mapstructure:"allow_blob_public_access"`
-	// AssignBlobDataRole grants Storage Blob Data Contributor during bootstrap; opt-in because it needs roleAssignments/write.
-	AssignBlobDataRole bool `mapstructure:"assign_blob_data_role"`
+	AssignBlobDataRole         bool `mapstructure:"assign_blob_data_role"`
 }
 
 // RemoteStateConfigAzurerm mirrors the configuration keys accepted by the
@@ -67,22 +65,26 @@ type RemoteStateConfigAzurerm struct {
 	// The auth toggles are pointers so an explicitly configured false is
 	// distinguishable from an absent key. Only an absent key may be turned on
 	// by an ARM_USE_* environment variable.
-	UseAzureADAuth     *bool  `mapstructure:"use_azuread_auth"`
-	UseMSI             *bool  `mapstructure:"use_msi"`
-	UseOIDC            *bool  `mapstructure:"use_oidc"`
-	StorageAccountName string `mapstructure:"storage_account_name"`
-	ContainerName      string `mapstructure:"container_name"`
-	Key                string `mapstructure:"key"`
-	ResourceGroupName  string `mapstructure:"resource_group_name"`
-	SubscriptionID     string `mapstructure:"subscription_id"`
-	TenantID           string `mapstructure:"tenant_id"`
-	ClientID           string `mapstructure:"client_id"`
-	ClientSecret       string `mapstructure:"client_secret"`
-	SasToken           string `mapstructure:"sas_token"`
-	AccessKey          string `mapstructure:"access_key"`
-	Environment        string `mapstructure:"environment"`
-	MSIResourceID      string `mapstructure:"msi_resource_id"`
-	OIDCTokenFilePath  string `mapstructure:"oidc_token_file_path"`
+	UseAzureADAuth         *bool  `mapstructure:"use_azuread_auth"`
+	UseMSI                 *bool  `mapstructure:"use_msi"`
+	UseOIDC                *bool  `mapstructure:"use_oidc"`
+	UseAKSWorkloadIdentity *bool  `mapstructure:"use_aks_workload_identity"`
+	StorageAccountName     string `mapstructure:"storage_account_name"`
+	ContainerName          string `mapstructure:"container_name"`
+	Key                    string `mapstructure:"key"`
+	ResourceGroupName      string `mapstructure:"resource_group_name"`
+	SubscriptionID         string `mapstructure:"subscription_id"`
+	TenantID               string `mapstructure:"tenant_id"`
+	ClientID               string `mapstructure:"client_id"`
+	ClientSecret           string `mapstructure:"client_secret"`
+	SasToken               string `mapstructure:"sas_token"`
+	AccessKey              string `mapstructure:"access_key"`
+	Environment            string `mapstructure:"environment"`
+	MSIResourceID          string `mapstructure:"msi_resource_id"`
+	OIDCTokenFilePath      string `mapstructure:"oidc_token_file_path"`
+	OIDCToken              string `mapstructure:"oidc_token"`
+	// ADOServiceConnectionID is the Azure DevOps service connection that issues the OIDC token.
+	ADOServiceConnectionID string `mapstructure:"ado_service_connection_id"`
 	// Snapshot is a valid azurerm backend boolean argument. It is declared here
 	// (even though Terragrunt does not act on it) so NormalizeBoolValues coerces
 	// a string "true"/"false" into a real bool before forwarding to `tofu init`.
@@ -114,20 +116,23 @@ func (cfg *ExtendedRemoteStateConfigAzurerm) GetAzureSessionConfig() *azurehelpe
 	rs := cfg.RemoteStateConfigAzurerm
 
 	return &azurehelper.AzureSessionConfig{
-		SubscriptionID:     rs.SubscriptionID,
-		TenantID:           rs.TenantID,
-		ClientID:           rs.ClientID,
-		ClientSecret:       rs.ClientSecret,
-		StorageAccountName: rs.StorageAccountName,
-		ResourceGroupName:  rs.ResourceGroupName,
-		MSIResourceID:      rs.MSIResourceID,
-		SasToken:           rs.SasToken,
-		AccessKey:          rs.AccessKey,
-		OIDCTokenFilePath:  rs.OIDCTokenFilePath,
-		CloudEnvironment:   rs.Environment,
-		UseAzureADAuth:     rs.UseAzureADAuth,
-		UseMSI:             rs.UseMSI,
-		UseOIDC:            rs.UseOIDC,
+		SubscriptionID:         rs.SubscriptionID,
+		TenantID:               rs.TenantID,
+		ClientID:               rs.ClientID,
+		ClientSecret:           rs.ClientSecret,
+		StorageAccountName:     rs.StorageAccountName,
+		ResourceGroupName:      rs.ResourceGroupName,
+		MSIResourceID:          rs.MSIResourceID,
+		SasToken:               rs.SasToken,
+		AccessKey:              rs.AccessKey,
+		OIDCTokenFilePath:      rs.OIDCTokenFilePath,
+		OIDCToken:              rs.OIDCToken,
+		ADOServiceConnectionID: rs.ADOServiceConnectionID,
+		CloudEnvironment:       rs.Environment,
+		UseAzureADAuth:         rs.UseAzureADAuth,
+		UseMSI:                 rs.UseMSI,
+		UseOIDC:                rs.UseOIDC,
+		UseAKSWorkloadIdentity: rs.UseAKSWorkloadIdentity,
 	}
 }
 
@@ -181,7 +186,7 @@ func (cfg *ExtendedRemoteStateConfigAzurerm) normalize() {
 		&rs.StorageAccountName, &rs.ContainerName, &rs.Key, &rs.ResourceGroupName,
 		&rs.SubscriptionID, &rs.TenantID, &rs.ClientID, &rs.ClientSecret,
 		&rs.SasToken, &rs.AccessKey, &rs.Environment, &rs.MSIResourceID,
-		&rs.OIDCTokenFilePath,
+		&rs.OIDCTokenFilePath, &rs.OIDCToken, &rs.ADOServiceConnectionID,
 		&cfg.Location, &cfg.AccountTier, &cfg.AccountReplicationType,
 		&cfg.AccountKind, &cfg.AccessTier, &cfg.MinimumTLSVersion, &cfg.PrincipalID,
 	} {

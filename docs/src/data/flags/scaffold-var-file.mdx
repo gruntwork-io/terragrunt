@@ -6,15 +6,15 @@ env:
   - TG_VAR_FILE
 ---
 
-Specifies a file containing variables to be used in the boilerplate template during scaffolding. The file should contain variable definitions in HCL format.
+Specifies a file containing variables to be used in the boilerplate template during scaffolding. The file is YAML, with one top-level key per variable.
 
 Example:
 
-```bash
-# vars.hcl
-environment = "prod"
-region = "us-east-1"
+```yaml title="vars.yml"
+environment: prod
+region: us-east-1
+```
 
-# Command
-terragrunt scaffold github.com/org/repo//modules/mysql --var-file=vars.hcl
+```bash
+terragrunt scaffold github.com/org/repo//modules/mysql --var-file=vars.yml
 ```

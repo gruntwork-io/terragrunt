@@ -11,9 +11,9 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/discovery"
 	"github.com/gruntwork-io/terragrunt/internal/queue"
 	"github.com/gruntwork-io/terragrunt/internal/tf"
-	"github.com/gruntwork-io/terragrunt/internal/venv"
 	dagview "github.com/gruntwork-io/terragrunt/internal/view/dag"
 	"github.com/gruntwork-io/terragrunt/pkg/log"
+	"github.com/gruntwork-io/terragrunt/pkg/venv"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -97,7 +97,7 @@ func registerRunOrder(srv *mcp.Server, l log.Logger, d *serverDeps, rootVenv *ve
 			"Ask about the command you actually intend to run, because plan and apply are " +
 			"ordered alike but exclude blocks can drop different units from each. Pass format=tree or " +
 			"format=dot for a rendering to show a person. Use before proposing a " +
-			"multi-unit change to know blast-radius ordering, or set order=destroy to get teardown order. " +
+			"multi-unit change to know blast-radius ordering, or set command=destroy to get teardown order. " +
 			"Ordering comes from parsed dependency edges; when the server runs without --allow=exec, configs " +
 			"using run_cmd() may parse degraded and lose edges, so check the degraded list.",
 		Annotations: &mcp.ToolAnnotations{
@@ -136,12 +136,12 @@ func runRunOrder(
 	}
 
 	// The command is stamped here and again as QueueConstructAs below.
-	// Exclude-block evaluation matches actions against TerraformCommand,
+	// Exclude-block evaluation matches actions against TofuCommand,
 	// where an empty command never matches, and the queue reads its up/down
 	// semantics from the DiscoveryContext that QueueConstructAs stamps.
 	// Stamping plan for an apply would answer with the wrong set of units,
 	// since an exclude block naming one action does not match the other.
-	opts.TerraformCommand = command
+	opts.TofuCommand = command
 
 	cv := d.callVenv(rootVenv, env, io.Discard)
 

@@ -211,3 +211,14 @@ func newTestLogger() (log.Logger, *bytes.Buffer) {
 
 	return logger, output
 }
+
+func TestTipsDisableTipDisablesReplacement(t *testing.T) {
+	t.Parallel()
+
+	allTips := tips.NewTips()
+
+	require.NoError(t, allTips.DisableTip(tips.InputsReadNotTracked))
+
+	assert.True(t, allTips.Find(tips.ReadNotTracked).Disabled())
+	assert.False(t, allTips.Find(tips.DebuggingDocs).Disabled())
+}

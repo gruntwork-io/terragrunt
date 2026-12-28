@@ -3,7 +3,6 @@
 package run_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/gruntwork-io/terragrunt/internal/configbridge"
 	"github.com/gruntwork-io/terragrunt/internal/runner/run"
+	"github.com/gruntwork-io/terragrunt/internal/tfimpl"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
@@ -18,107 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestTofuBackendDetectionWithRegex(t *testing.T) {
-	t.Parallel()
-
-	testCases := []struct {
-		description   string
-		files         map[string]string
-		backendType   string
-		expectBackend bool
-	}{
-		{
-			description: "Backend in .tofu file",
-			files: map[string]string{
-				"main.tofu": `
-terraform {
-  backend "s3" {
-    bucket = "my-terraform-state"
-    key    = "opentofu/terraform.tfstate"
-    region = "us-west-2"
-  }
-}
-
-resource "aws_instance" "example" {
-  ami           = "ami-0c55b159cbfafe1d0"
-  instance_type = "t2.micro"
-}`,
-			},
-			backendType:   "s3",
-			expectBackend: true,
-		},
-		{
-			description: "Backend in mixed .tf/.tofu files - backend in .tf",
-			files: map[string]string{
-				"backend.tf": `
-terraform {
-  required_version = ">= 1.0"
-
-  backend "s3" {
-    bucket = "terraform-state-bucket"
-    key    = "mixed/terraform.tfstate"
-    region = "us-east-1"
-  }
-}`,
-				"resources.tofu": `
-resource "aws_vpc" "main" {
-  cidr_block = "10.0.0.0/16"
-}`,
-			},
-			backendType:   "s3",
-			expectBackend: true,
-		},
-		{
-			description: "No backend in .tofu files",
-			files: map[string]string{
-				"main.tofu": `
-resource "aws_instance" "example" {
-  ami           = "ami-0c55b159cbfafe1d0"
-  instance_type = "t2.micro"
-}`,
-			},
-			backendType:   "s3",
-			expectBackend: false,
-		},
-		{
-			description: "Wrong backend type in .tofu files",
-			files: map[string]string{
-				"main.tofu": `
-terraform {
-  backend "s3" {
-    bucket = "my-terraform-state"
-    key    = "opentofu/terraform.tfstate"
-    region = "us-west-2"
-  }
-}`,
-			},
-			backendType:   "gcs",
-			expectBackend: false,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.description, func(t *testing.T) {
-			t.Parallel()
-
-			tmpDir := helpers.TmpDirWOSymlinks(t)
-			for filename, content := range tc.files {
-				filePath := filepath.Join(tmpDir, filename)
-				require.NoError(t, os.WriteFile(filePath, []byte(content), 0644))
-			}
-
-			terraformBackendRegexp := regexp.MustCompile(
-				fmt.Sprintf(`backend[[:blank:]]+"%s"`, tc.backendType),
-			)
-
-			hasBackend, err := util.RegexFoundInTFFiles(vfs.NewOSFS(), tmpDir, terraformBackendRegexp)
-			require.NoError(t, err)
-
-			assert.Equal(t, tc.expectBackend, hasBackend, "For test case: %s", tc.description)
-		})
-	}
-}
 
 func TestTofuModuleDetectionWithRegex(t *testing.T) {
 	t.Parallel()
@@ -331,7 +230,7 @@ resource "aws_vpc" "main" {
 
 			opts.WorkingDir = tmpDir
 
-			err = run.CheckFolderContainsTerraformCode(fsys, configbridge.NewRunOptions(opts))
+			err = run.CheckFolderContainsTerraformCode(fsys, configbridge.NewRunOptions(opts, tfimpl.Unknown))
 
 			if tc.expectValid {
 				assert.NoError(t, err, "Expected no error for valid directory: %s", tc.description)

@@ -14,8 +14,8 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/stacks/generate"
-	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/worktrees"
+	"github.com/gruntwork-io/terragrunt/pkg/config"
 	"github.com/gruntwork-io/terragrunt/pkg/options"
 	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
@@ -188,6 +188,65 @@ func TestWorktreePhase_Integration_DeletedReadingUnitRediscovered(t *testing.T) 
 	}
 
 	assert.True(t, found, "Expected the rediscovered unit in the worktree discovery results")
+}
+
+func TestWorktreePhase_Integration_RemovedUnitDependencyIsNotDestroyed(t *testing.T) {
+	t.Parallel()
+
+	tmpDir, runner := setupGitRepo(t)
+
+	createUnit(t, tmpDir, "vpc", "")
+	createUnit(t, tmpDir, "app", `dependency "vpc" {
+  config_path = "../vpc"
+}`)
+	commitChanges(t, runner, "Initial commit")
+
+	require.NoError(t, os.RemoveAll(filepath.Join(tmpDir, "app")))
+	commitChanges(t, runner, "Remove app")
+
+	l := logger.CreateLogger()
+
+	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
+
+	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+		WorkingDir:     tmpDir,
+		GitExpressions: gitExpressions,
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
+	})
+
+	filters, err := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]..."})
+	require.NoError(t, err)
+
+	opts := options.NewTerragruntOptions()
+	opts.WorkingDir = tmpDir
+	opts.RootWorkingDir = tmpDir
+
+	components, err := discovery.NewDiscovery(tmpDir).
+		WithDiscoveryContext(&component.DiscoveryContext{WorkingDir: tmpDir, Cmd: "apply"}).
+		WithWorktrees(w).
+		WithFilters(filters).
+		Discover(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts)
+	require.NoError(t, err)
+
+	fromWorktree := w.WorktreePairs["[HEAD~1...HEAD]"].FromWorktree.Path
+
+	contexts := make(map[string]*component.DiscoveryContext, len(components))
+	for _, c := range components {
+		contexts[c.Path()] = c.DiscoveryContext()
+	}
+
+	appCtx := contexts[filepath.Join(fromWorktree, "app")]
+	require.NotNil(t, appCtx, "removed unit should be discovered in %v", components.Paths())
+	assert.Contains(t, appCtx.Args, "-destroy")
+
+	vpcCtx := contexts[filepath.Join(fromWorktree, "vpc")]
+	require.NotNil(t, vpcCtx, "dependency should be discovered in %v", components.Paths())
+	assert.Empty(t, vpcCtx.Ref)
+	assert.NotContains(t, vpcCtx.Args, "-destroy")
 }
 
 // TestWorktreePhase_Integration_RemovedReadingUnitStaysDestroyed verifies that a unit which both
@@ -476,15 +535,15 @@ func TestWorktreePhase_Integration_CommandArgs(t *testing.T) {
 				WorkingDir:     tmpDir,
 				GitExpressions: gitExpressions,
 			}
-			w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+			w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 			require.NoError(t, err)
 
 			t.Cleanup(func() {
-				cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+				cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = tmpDir
 			opts.RootWorkingDir = tmpDir
 
@@ -507,7 +566,13 @@ func TestWorktreePhase_Integration_CommandArgs(t *testing.T) {
 
 			discovery = discovery.WithFilters(filters)
 
-			components, err := discovery.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+			components, err := discovery.Discover(
+				config.WithCaches(t.Context()),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+			)
 
 			if tt.expectError {
 				require.Error(t, err, "Expected error for: %s", tt.description)
@@ -578,7 +643,7 @@ func TestWorktreePhase_Integration_EmptyFilters(t *testing.T) {
 	tmpDir, runner := setupGitRepo(t)
 
 	// Create initial empty commit
-	require.NoError(t, runner.Commit(t.Context(), "Initial commit", "--allow-empty"))
+	require.NoError(t, runner.Commit(config.WithCaches(t.Context()), "Initial commit", "--allow-empty"))
 
 	// Create a second commit with only non-terragrunt files
 	readmePath := filepath.Join(tmpDir, "README.md")
@@ -603,10 +668,10 @@ func TestWorktreePhase_Integration_EmptyDiffs(t *testing.T) {
 	tmpDir, runner := setupGitRepo(t)
 
 	// Create initial empty commit
-	require.NoError(t, runner.Commit(t.Context(), "Initial commit", "--allow-empty"))
+	require.NoError(t, runner.Commit(config.WithCaches(t.Context()), "Initial commit", "--allow-empty"))
 
 	// Create a second empty commit
-	require.NoError(t, runner.Commit(t.Context(), "Empty commit", "--allow-empty"))
+	require.NoError(t, runner.Commit(config.WithCaches(t.Context()), "Empty commit", "--allow-empty"))
 
 	// Run worktree discovery
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
@@ -762,16 +827,16 @@ unit "unit_to_be_untouched" {
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	}
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
 	// Generate stacks in worktrees
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
@@ -782,7 +847,8 @@ unit "unit_to_be_untouched" {
 	err = opts.Experiments.EnableExperiment(experiment.FilterFlag)
 	require.NoError(t, err)
 
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	ctx := config.WithCaches(t.Context())
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -804,7 +870,13 @@ unit "unit_to_be_untouched" {
 
 	discovery = discovery.WithFilters(filters)
 
-	components, err := discovery.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := discovery.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	// Verify that components were discovered
@@ -917,15 +989,15 @@ func TestWorktreePhase_Integration_StackSourceOnlyInOneRef(t *testing.T) {
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	}
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
@@ -937,7 +1009,14 @@ func TestWorktreePhase_Integration_StackSourceOnlyInOneRef(t *testing.T) {
 	// The from-ref stack references catalog/units/app, which was removed from the checked-out
 	// tree; before the fix, get_repo_root() resolved to the original checkout and generation
 	// failed to fetch the source.
-	err = generate.WorktreeStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	err = generate.WorktreeStacks(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		w,
+	)
 	require.NoError(t, err)
 
 	pair := w.WorktreePairs["[HEAD~1...HEAD]"]
@@ -947,6 +1026,568 @@ func TestWorktreePhase_Integration_StackSourceOnlyInOneRef(t *testing.T) {
 		"from-ref stack should generate its unit from the from-worktree's catalog/units/app")
 	assert.DirExists(t, filepath.Join(pair.ToWorktree.Path, "live", ".terragrunt-stack", "app"),
 		"to-ref stack should generate its unit from the to-worktree's catalog/units/new-app")
+}
+
+// TestWorktreePhase_Integration_AddedNestedStackGeneratesUnits checks an added stack's nested stack yields units.
+func TestWorktreePhase_Integration_AddedNestedStackGeneratesUnits(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		childStack     string
+		nestedUnitPath []string
+	}{
+		{
+			name: "dot_terragrunt_stack",
+			childStack: `stack "child" {
+	source = "${get_repo_root()}/catalog/stacks/child"
+	path   = "child"
+}
+`,
+			nestedUnitPath: []string{"live-env", ".terragrunt-stack", "child", ".terragrunt-stack", "app"},
+		},
+		{
+			name: "no_dot_terragrunt_stack",
+			childStack: `stack "child" {
+	source                  = "${get_repo_root()}/catalog/stacks/child"
+	path                    = "child"
+	no_dot_terragrunt_stack = true
+}
+`,
+			nestedUnitPath: []string{"live-env", "child", ".terragrunt-stack", "app"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tmpDir, runner := setupGitRepo(t)
+
+			appUnitDir := filepath.Join(tmpDir, "catalog", "units", "app")
+			require.NoError(t, os.MkdirAll(appUnitDir, 0o755))
+			require.NoError(
+				t,
+				os.WriteFile(filepath.Join(appUnitDir, "terragrunt.hcl"), []byte(`# app unit`), 0o644),
+			)
+
+			childStackDir := filepath.Join(tmpDir, "catalog", "stacks", "child")
+			require.NoError(t, os.MkdirAll(childStackDir, 0o755))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(childStackDir, "terragrunt.stack.hcl"),
+				[]byte(`unit "app" {
+	source = "${get_repo_root()}/catalog/units/app"
+	path   = "app"
+}
+`),
+				0o644,
+			))
+
+			commitChanges(t, runner, "base: catalog only, no live-env stack yet")
+
+			liveEnvDir := filepath.Join(tmpDir, "live-env")
+			require.NoError(t, os.MkdirAll(liveEnvDir, 0o755))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(liveEnvDir, "terragrunt.stack.hcl"),
+				[]byte(tt.childStack),
+				0o644,
+			))
+
+			commitChanges(t, runner, "add: live-env top-level stack referencing nested child stack")
+
+			l := logger.CreateLogger()
+			gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
+
+			wtOpts := worktrees.WorktreeOpts{
+				WorkingDir:     tmpDir,
+				GitExpressions: gitExpressions,
+			}
+			w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+			require.NoError(t, err)
+
+			t.Cleanup(func() {
+				cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+				require.NoError(t, cleanupErr)
+			})
+
+			opts := options.NewTerragruntOptions()
+			opts.WorkingDir = tmpDir
+			opts.RootWorkingDir = tmpDir
+			parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD] | ./live-env/**"})
+			require.NoError(t, parseErr)
+
+			opts.Filters = parsedFilters
+			opts.Experiments = experiment.NewExperiments()
+
+			err = generate.WorktreeStacks(
+				config.WithCaches(t.Context()),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+				w,
+			)
+			require.NoError(t, err)
+
+			pair := w.WorktreePairs["[HEAD~1...HEAD]"]
+			require.NotEmpty(t, pair)
+
+			nestedUnitPath := filepath.Join(append([]string{pair.ToWorktree.Path}, tt.nestedUnitPath...)...)
+			assert.DirExists(t, nestedUnitPath,
+				"nested stack generation in the to-worktree should recurse and materialize the app unit")
+
+			discoveryContext := &component.DiscoveryContext{
+				WorkingDir: tmpDir,
+				Cmd:        "plan",
+			}
+
+			d := discovery.NewDiscovery(tmpDir).
+				WithDiscoveryContext(discoveryContext).
+				WithWorktrees(w).
+				WithFilters(parsedFilters)
+
+			components, err := d.Discover(
+				config.WithCaches(t.Context()),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+			)
+			require.NoError(t, err)
+
+			unitPaths := components.Filter(component.UnitKind).Paths()
+			assert.Contains(t, unitPaths, nestedUnitPath,
+				"the nested stack's unit must be discovered so the same filter can run against it")
+		})
+	}
+}
+
+// TestWorktreePhase_Integration_RemovedNestedStackGeneratesUnits checks a removed nested stack plans for destroy.
+func TestWorktreePhase_Integration_RemovedNestedStackGeneratesUnits(t *testing.T) {
+	t.Parallel()
+
+	tmpDir, runner := setupGitRepo(t)
+
+	appUnitDir := filepath.Join(tmpDir, "catalog", "units", "app")
+	require.NoError(t, os.MkdirAll(appUnitDir, 0o755))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(appUnitDir, "terragrunt.hcl"), []byte(`# app unit`), 0o644),
+	)
+
+	childStackDir := filepath.Join(tmpDir, "catalog", "stacks", "child")
+	require.NoError(t, os.MkdirAll(childStackDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(childStackDir, "terragrunt.stack.hcl"),
+		[]byte(`unit "app" {
+	source = "${get_repo_root()}/catalog/units/app"
+	path   = "app"
+}
+`),
+		0o644,
+	))
+
+	liveEnvDir := filepath.Join(tmpDir, "live-env")
+	require.NoError(t, os.MkdirAll(liveEnvDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(liveEnvDir, "terragrunt.stack.hcl"),
+		[]byte(`stack "child" {
+	source = "${get_repo_root()}/catalog/stacks/child"
+	path   = "child"
+}
+`),
+		0o644,
+	))
+
+	commitChanges(t, runner, "base: live-env top-level stack referencing nested child stack")
+
+	require.NoError(t, os.RemoveAll(liveEnvDir))
+	commitChanges(t, runner, "remove: live-env stack")
+
+	l := logger.CreateLogger()
+	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
+
+	wtOpts := worktrees.WorktreeOpts{
+		WorkingDir:     tmpDir,
+		GitExpressions: gitExpressions,
+	}
+	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		require.NoError(t, cleanupErr)
+	})
+
+	opts := options.NewTerragruntOptions()
+	opts.WorkingDir = tmpDir
+	opts.RootWorkingDir = tmpDir
+	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
+	require.NoError(t, parseErr)
+
+	opts.Filters = parsedFilters
+	opts.Experiments = experiment.NewExperiments()
+
+	err = generate.WorktreeStacks(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+		w,
+	)
+	require.NoError(t, err)
+
+	pair := w.WorktreePairs["[HEAD~1...HEAD]"]
+	require.NotEmpty(t, pair)
+
+	nestedUnitPath := filepath.Join(
+		pair.FromWorktree.Path,
+		"live-env", ".terragrunt-stack", "child", ".terragrunt-stack", "app",
+	)
+	assert.DirExists(t, nestedUnitPath,
+		"nested stack generation in the from-worktree should recurse and materialize the app unit")
+
+	discoveryContext := &component.DiscoveryContext{
+		WorkingDir: tmpDir,
+		Cmd:        "plan",
+	}
+
+	d := discovery.NewDiscovery(tmpDir).
+		WithDiscoveryContext(discoveryContext).
+		WithWorktrees(w).
+		WithFilters(parsedFilters)
+
+	components, err := d.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
+	require.NoError(t, err)
+
+	units := components.Filter(component.UnitKind)
+	require.Contains(t, units.Paths(), nestedUnitPath,
+		"the removed nested stack's unit must be discovered for destroy planning")
+
+	for _, c := range units {
+		if c.Path() != nestedUnitPath {
+			continue
+		}
+
+		dc := c.DiscoveryContext()
+		require.NotNil(t, dc)
+		assert.Equal(t, "HEAD~1", dc.Ref, "removed unit should carry the from-worktree ref")
+		assert.Contains(t, dc.Args, "-destroy", "removed unit should be planned with -destroy")
+	}
+}
+
+// TestWorktreePhase_Integration_NestedStackReadingDiffedFileIsReadingAffected checks a generated nested
+// stack that reads a changed file is recorded as reading-affected.
+func TestWorktreePhase_Integration_NestedStackReadingDiffedFileIsReadingAffected(t *testing.T) {
+	t.Parallel()
+
+	tmpDir, runner := setupGitRepo(t)
+
+	appUnitDir := filepath.Join(tmpDir, "catalog", "units", "app")
+	require.NoError(t, os.MkdirAll(appUnitDir, 0o755))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(appUnitDir, "terragrunt.hcl"), []byte(`# app unit`), 0o644),
+	)
+
+	// The child stack is three levels deep in the catalog and once generated, so one relative glob reaches shared/.
+	childStackDir := filepath.Join(tmpDir, "catalog", "stacks", "child")
+	require.NoError(t, os.MkdirAll(childStackDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(childStackDir, "terragrunt.stack.hcl"),
+		[]byte(`locals {
+  config_files = mark_glob_as_read("../../../shared/*.yml")
+}
+
+unit "app" {
+	source = "${get_repo_root()}/catalog/units/app"
+	path   = "app"
+}
+`),
+		0o644,
+	))
+
+	sharedDir := filepath.Join(tmpDir, "shared")
+	require.NoError(t, os.MkdirAll(sharedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "item.yml"), []byte("a: 1\n"), 0o644))
+
+	liveEnvDir := filepath.Join(tmpDir, "live-env")
+	require.NoError(t, os.MkdirAll(liveEnvDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(liveEnvDir, "terragrunt.stack.hcl"),
+		[]byte(`stack "child" {
+	source = "${get_repo_root()}/catalog/stacks/child"
+	path   = "child"
+}
+`),
+		0o644,
+	))
+
+	commitChanges(t, runner, "base: live-env stack whose nested child stack reads shared files")
+
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "item.yml"), []byte("a: 2\n"), 0o644))
+	commitChanges(t, runner, "change: shared file read only by the nested child stack")
+
+	l := logger.CreateLogger()
+	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
+
+	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+		WorkingDir:     tmpDir,
+		GitExpressions: gitExpressions,
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
+	})
+
+	opts := options.NewTerragruntOptions()
+	opts.WorkingDir = tmpDir
+	opts.RootWorkingDir = tmpDir
+
+	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
+	require.NoError(t, parseErr)
+
+	opts.Filters = parsedFilters
+	opts.Experiments = experiment.NewExperiments()
+
+	require.NoError(
+		t,
+		generate.WorktreeStacks(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
+	)
+
+	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
+
+	for _, pair := range w.ReadingAffectedStacks {
+		rel, relErr := filepath.Rel(pair.ToStack.DiscoveryContext().WorkingDir, pair.ToStack.Path())
+		require.NoError(t, relErr)
+
+		readingAffectedDirs = append(readingAffectedDirs, filepath.ToSlash(rel))
+	}
+
+	assert.ElementsMatch(t, []string{"catalog/stacks/child", "live-env/.terragrunt-stack/child"}, readingAffectedDirs,
+		"the generated nested stack reads the changed file, so its units must be walked, once")
+}
+
+// TestWorktreePhase_Integration_NestedStackReadingAffectedAcrossLevels checks a nested stack is
+// reading-affected when the two references generate it at different levels.
+func TestWorktreePhase_Integration_NestedStackReadingAffectedAcrossLevels(t *testing.T) {
+	t.Parallel()
+
+	tmpDir, runner := setupGitRepo(t)
+
+	appUnitDir := filepath.Join(tmpDir, "catalog", "units", "app")
+	require.NoError(t, os.MkdirAll(appUnitDir, 0o755))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(appUnitDir, "terragrunt.hcl"), []byte(`# app unit`), 0o644),
+	)
+
+	// The child stack is three levels deep in the catalog and once generated, so one relative glob reaches shared/.
+	childStackDir := filepath.Join(tmpDir, "catalog", "stacks", "child")
+	require.NoError(t, os.MkdirAll(childStackDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(childStackDir, "terragrunt.stack.hcl"),
+		[]byte(`locals {
+  config_files = mark_glob_as_read("../../../shared/*.yml")
+}
+
+unit "app" {
+	source = "${get_repo_root()}/catalog/units/app"
+	path   = "app"
+}
+`),
+		0o644,
+	))
+
+	sharedDir := filepath.Join(tmpDir, "shared")
+	require.NoError(t, os.MkdirAll(sharedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "item.yml"), []byte("a: 1\n"), 0o644))
+
+	liveEnvDir := filepath.Join(tmpDir, "live-env")
+	require.NoError(t, os.MkdirAll(liveEnvDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(liveEnvDir, "terragrunt.stack.hcl"),
+		[]byte(`stack "child" {
+	source = "${get_repo_root()}/catalog/stacks/child"
+	path   = "child"
+}
+`),
+		0o644,
+	))
+
+	commitChanges(t, runner, "base: live-env stack whose nested child stack reads shared files")
+
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "item.yml"), []byte("a: 2\n"), 0o644))
+
+	// A new root stack makes live-env one level deeper in the "to" reference only.
+	require.NoError(t, os.WriteFile(
+		filepath.Join(tmpDir, "terragrunt.stack.hcl"),
+		[]byte(`unit "root-app" {
+	source = "${get_repo_root()}/catalog/units/app"
+	path   = "root-app"
+}
+`),
+		0o644,
+	))
+
+	commitChanges(t, runner, "change: shared file, plus a root stack above live-env")
+
+	l := logger.CreateLogger()
+
+	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+		WorkingDir:     tmpDir,
+		GitExpressions: filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")},
+	})
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
+	})
+
+	opts := options.NewTerragruntOptions()
+	opts.WorkingDir = tmpDir
+	opts.RootWorkingDir = tmpDir
+
+	parsedFilters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]"})
+	require.NoError(t, parseErr)
+
+	opts.Filters = parsedFilters
+	opts.Experiments = experiment.NewExperiments()
+
+	require.NoError(
+		t,
+		generate.WorktreeStacks(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
+	)
+
+	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
+
+	for _, pair := range w.ReadingAffectedStacks {
+		rel, relErr := filepath.Rel(pair.ToStack.DiscoveryContext().WorkingDir, pair.ToStack.Path())
+		require.NoError(t, relErr)
+
+		readingAffectedDirs = append(readingAffectedDirs, filepath.ToSlash(rel))
+	}
+
+	assert.ElementsMatch(t, []string{"catalog/stacks/child", "live-env/.terragrunt-stack/child"}, readingAffectedDirs,
+		"the nested stack reads the changed file even though each reference generates it at a different level")
+}
+
+// TestWorktreePhase_Integration_NestedStackReadingAffectedInSharedWorktree checks a nested stack is
+// reading-affected when its worktree is shared with a Git expression that has no reading filters.
+func TestWorktreePhase_Integration_NestedStackReadingAffectedInSharedWorktree(t *testing.T) {
+	t.Parallel()
+
+	tmpDir, runner := setupGitRepo(t)
+
+	appUnitDir := filepath.Join(tmpDir, "catalog", "units", "app")
+	require.NoError(t, os.MkdirAll(appUnitDir, 0o755))
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(appUnitDir, "terragrunt.hcl"), []byte(`# app unit`), 0o644),
+	)
+
+	// The child stack is three levels deep in the catalog and once generated, so one relative glob reaches shared/.
+	childStackDir := filepath.Join(tmpDir, "catalog", "stacks", "child")
+	require.NoError(t, os.MkdirAll(childStackDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(childStackDir, "terragrunt.stack.hcl"),
+		[]byte(`locals {
+  config_files = mark_glob_as_read("../../../shared/*.yml")
+}
+
+unit "app" {
+	source = "${get_repo_root()}/catalog/units/app"
+	path   = "app"
+}
+`),
+		0o644,
+	))
+
+	sharedDir := filepath.Join(tmpDir, "shared")
+	require.NoError(t, os.MkdirAll(sharedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "item.yml"), []byte("a: 1\n"), 0o644))
+
+	liveEnvDir := filepath.Join(tmpDir, "live-env")
+	require.NoError(t, os.MkdirAll(liveEnvDir, 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(liveEnvDir, "terragrunt.stack.hcl"),
+		[]byte(`stack "child" {
+	source = "${get_repo_root()}/catalog/stacks/child"
+	path   = "child"
+}
+`),
+		0o644,
+	))
+
+	commitChanges(t, runner, "base: live-env stack whose nested child stack reads shared files")
+
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "item.yml"), []byte("a: 2\n"), 0o644))
+	commitChanges(t, runner, "change: shared file read only by the nested child stack")
+
+	createUnit(t, tmpDir, "other", `# Unrelated unit`)
+	commitChanges(t, runner, "add: unrelated unit, so the last commit alone has no reading filters")
+
+	l := logger.CreateLogger()
+	queries := []string{"[HEAD~1...HEAD]", "[HEAD~2...HEAD]"}
+
+	// Both expressions share the HEAD worktree and pairs are visited in random map order,
+	// so the run repeats until both orders are almost certainly covered.
+	for attempt := range 8 {
+		w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+			WorkingDir: tmpDir,
+			GitExpressions: filter.GitExpressions{
+				filter.NewGitExpression("HEAD~1", "HEAD"),
+				filter.NewGitExpression("HEAD~2", "HEAD"),
+			},
+		})
+		require.NoError(t, err)
+
+		t.Cleanup(func() {
+			require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
+		})
+
+		opts := options.NewTerragruntOptions()
+		opts.WorkingDir = tmpDir
+		opts.RootWorkingDir = tmpDir
+
+		parsedFilters, parseErr := filter.ParseFilterQueries(l, queries)
+		require.NoError(t, parseErr)
+
+		opts.Filters = parsedFilters
+		opts.Experiments = experiment.NewExperiments()
+
+		require.NoError(
+			t,
+			generate.WorktreeStacks(
+				config.WithCaches(t.Context()),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+				w,
+			),
+		)
+
+		readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
+
+		for _, pair := range w.ReadingAffectedStacks {
+			rel, relErr := filepath.Rel(pair.ToStack.DiscoveryContext().WorkingDir, pair.ToStack.Path())
+			require.NoError(t, relErr)
+
+			readingAffectedDirs = append(readingAffectedDirs, filepath.ToSlash(rel))
+		}
+
+		require.ElementsMatch(t, []string{"catalog/stacks/child", "live-env/.terragrunt-stack/child"}, readingAffectedDirs,
+			"attempt %d: the nested stack reads the changed file, whichever pair is visited first", attempt)
+	}
 }
 
 // TestWorktreePhase_Integration_FileRename tests that file renames are detected.
@@ -1220,15 +1861,15 @@ locals {
 				WorkingDir:     tmpDir,
 				GitExpressions: filters.UniqueGitFilters(),
 			}
-			w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+			w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 			require.NoError(t, err)
 
 			t.Cleanup(func() {
-				cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+				cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = tmpDir
 			opts.RootWorkingDir = tmpDir
 
@@ -1241,7 +1882,13 @@ locals {
 				WithWorktrees(w).
 				WithFilters(filters)
 
-			components, err := discovery.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+			components, err := discovery.Discover(
+				config.WithCaches(t.Context()),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+			)
 			require.NoError(t, err)
 
 			// Filter results by type
@@ -1318,15 +1965,15 @@ locals {
 		WorkingDir:     basicDir,
 		GitExpressions: filters.UniqueGitFilters(),
 	}
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = basicDir
 	opts.RootWorkingDir = basicDir
 
@@ -1339,7 +1986,13 @@ locals {
 		WithWorktrees(w).
 		WithFilters(filters)
 
-	components, err := discovery.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := discovery.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	// Filter results by type
@@ -1595,15 +2248,15 @@ locals {
 				WorkingDir:     tmpDir,
 				GitExpressions: filters.UniqueGitFilters(),
 			}
-			w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+			w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 			require.NoError(t, err)
 
 			t.Cleanup(func() {
-				cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+				cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = tmpDir
 			opts.RootWorkingDir = tmpDir
 
@@ -1616,7 +2269,13 @@ locals {
 				WithWorktrees(w).
 				WithFilters(filters)
 
-			components, err := discovery.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+			components, err := discovery.Discover(
+				config.WithCaches(t.Context()),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+			)
 			require.NoError(t, err)
 
 			// Filter results by type
@@ -1703,15 +2362,15 @@ func TestWorktreePhase_Integration_FromSubdirectory_MultipleCommits(t *testing.T
 				WorkingDir:     basicDir,
 				GitExpressions: filters.UniqueGitFilters(),
 			}
-			w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+			w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 			require.NoError(t, err)
 
 			t.Cleanup(func() {
-				cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+				cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 				require.NoError(t, cleanupErr)
 			})
 
-			opts := options.NewTerragruntOptions(vexec.NewOSExec())
+			opts := options.NewTerragruntOptions()
 			opts.WorkingDir = basicDir
 			opts.RootWorkingDir = basicDir
 
@@ -1724,7 +2383,13 @@ func TestWorktreePhase_Integration_FromSubdirectory_MultipleCommits(t *testing.T
 				WithWorktrees(w).
 				WithFilters(filters)
 
-			components, err := discovery.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+			components, err := discovery.Discover(
+				config.WithCaches(t.Context()),
+				l,
+				venvtest.NewOSWithEmptyEnv(),
+				new(config.Store),
+				opts,
+			)
 			require.NoError(t, err)
 
 			// Filter results by type
@@ -1763,8 +2428,8 @@ func setupGitRepo(t *testing.T) (string, *git.GitRunner) {
 func commitChanges(t *testing.T, runner *git.GitRunner, message string) {
 	t.Helper()
 
-	require.NoError(t, runner.Add(t.Context(), "."))
-	require.NoError(t, runner.Commit(t.Context(), message))
+	require.NoError(t, runner.Add(config.WithCaches(t.Context()), "."))
+	require.NoError(t, runner.Commit(config.WithCaches(t.Context()), message))
 }
 
 // createUnit creates a unit directory with terragrunt.hcl.
@@ -1892,16 +2557,16 @@ unit "app" {
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	}
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
 	// Generate stacks in worktrees
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -1913,7 +2578,8 @@ unit "app" {
 	err = opts.Experiments.EnableExperiment(experiment.FilterFlag)
 	require.NoError(t, err)
 
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	ctx := config.WithCaches(t.Context())
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -1935,7 +2601,13 @@ unit "app" {
 
 	disc = disc.WithFilters(filters)
 
-	components, err := disc.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := disc.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	// Get worktree paths
@@ -2086,15 +2758,15 @@ unit "app" {
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	}
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2106,7 +2778,8 @@ unit "app" {
 	err = opts.Experiments.EnableExperiment(experiment.FilterFlag)
 	require.NoError(t, err)
 
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	ctx := config.WithCaches(t.Context())
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -2128,7 +2801,13 @@ unit "app" {
 
 	disc = disc.WithFilters(filters)
 
-	components, err := disc.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := disc.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	// Get worktree pair path
@@ -2270,15 +2949,15 @@ unit "app" {
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	}
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2290,7 +2969,8 @@ unit "app" {
 	err = opts.Experiments.EnableExperiment(experiment.FilterFlag)
 	require.NoError(t, err)
 
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	ctx := config.WithCaches(t.Context())
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Run discovery
@@ -2312,7 +2992,13 @@ unit "app" {
 
 	disc = disc.WithFilters(filters)
 
-	components, err := disc.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := disc.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	// Get worktree paths
@@ -2435,18 +3121,19 @@ unit "myapp" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2460,7 +3147,7 @@ unit "myapp" {
 
 	// Generate stacks — using tmpDir as working directory so that only
 	// worktreeStacksToGenerate can cause generation inside worktrees.
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// Verify: no .terragrunt-stack directories should exist in the worktrees,
@@ -2576,18 +3263,19 @@ unit "myapp" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2604,7 +3292,7 @@ unit "myapp" {
 	require.NoError(t, err)
 
 	// Generate stacks
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// The marker file should NOT exist — the land-mine stack should not have been parsed.
@@ -2702,18 +3390,19 @@ unit "myapp" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2733,7 +3422,7 @@ unit "myapp" {
 	err = opts.Experiments.EnableExperiment(experiment.FilterFlag)
 	require.NoError(t, err)
 
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 
 	// The marker file should NOT exist — negation should prevent parsing
@@ -2759,15 +3448,15 @@ func runWorktreeDiscovery(
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	}
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
+	w, err := worktrees.NewWorktrees(config.WithCaches(t.Context()), l, venvtest.NewOSWithEmptyEnv(), wtOpts)
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2789,7 +3478,13 @@ func runWorktreeDiscovery(
 		WithWorktrees(w).
 		WithFilters(filters)
 
-	components, err := discovery.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := discovery.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	return components, w
@@ -2872,18 +3567,19 @@ unit "myapp" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -2900,13 +3596,14 @@ unit "myapp" {
 		fromOpts := opts.Clone()
 		fromOpts.WorkingDir = pair.FromWorktree.Path
 		fromOpts.RootWorkingDir = pair.FromWorktree.Path
-		err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), fromOpts, w)
+		ctx := config.WithCaches(t.Context())
+		err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), fromOpts, w)
 		require.NoError(t, err)
 
 		toOpts := opts.Clone()
 		toOpts.WorkingDir = pair.ToWorktree.Path
 		toOpts.RootWorkingDir = pair.ToWorktree.Path
-		err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), toOpts, w)
+		err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), toOpts, w)
 		require.NoError(t, err)
 	}
 
@@ -2928,7 +3625,13 @@ unit "myapp" {
 
 	d = d.WithFilters(filters)
 
-	components, err := d.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := d.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	// Collect component paths and kinds for debugging
@@ -3026,17 +3729,18 @@ unit "app" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
+		require.NoError(t, w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv()))
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3049,7 +3753,7 @@ unit "app" {
 
 	require.NoError(
 		t,
-		generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w),
+		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
 	)
 
 	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
@@ -3151,17 +3855,18 @@ unit "app" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		require.NoError(t, w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv()))
+		require.NoError(t, w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv()))
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3174,7 +3879,7 @@ unit "app" {
 
 	require.NoError(
 		t,
-		generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w),
+		generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w),
 	)
 
 	readingAffectedDirs := make([]string, 0, len(w.ReadingAffectedStacks))
@@ -3251,18 +3956,19 @@ locals {
 	filters, parseErr := filter.ParseFilterQueries(l, filterQueries)
 	require.NoError(t, parseErr)
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: filters.UniqueGitFilters(),
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3275,7 +3981,13 @@ locals {
 		WithRelationships().
 		WithFilters(filters)
 
-	components, err := d.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := d.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	unitPaths := components.Filter(component.UnitKind).Paths()
@@ -3334,18 +4046,19 @@ locals {
 	filters, parseErr := filter.ParseFilterQueries(l, []string{"[HEAD~1...HEAD]", "!./land-mine"})
 	require.NoError(t, parseErr)
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: filters.UniqueGitFilters(),
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3356,7 +4069,13 @@ locals {
 		WithFilters(filters)
 
 	// If the land-mine unit is parsed, run_cmd("exit 1") causes a fatal error.
-	components, err := d.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := d.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	unitPaths := components.Filter(component.UnitKind).Paths()
@@ -3440,18 +4159,19 @@ unit "myapp" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3465,7 +4185,7 @@ unit "myapp" {
 
 	// GenerateStacks internally calls discoverStacks with reading filters.
 	// If the land-mine unit is parsed, run_cmd("exit 1") causes a fatal error.
-	err = generate.NewGenerator().GenerateStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w)
+	err = generate.NewGenerator().GenerateStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w)
 	require.NoError(t, err)
 }
 
@@ -3545,18 +4265,19 @@ unit "app" {
 	l := logger.CreateLogger()
 	gitExpressions := filter.GitExpressions{filter.NewGitExpression("HEAD~1", "HEAD")}
 
-	w, err := worktrees.NewWorktrees(t.Context(), l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
+	ctx := config.WithCaches(t.Context())
+	w, err := worktrees.NewWorktrees(ctx, l, venvtest.NewOSWithEmptyEnv(), worktrees.WorktreeOpts{
 		WorkingDir:     tmpDir,
 		GitExpressions: gitExpressions,
 	})
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		cleanupErr := w.Cleanup(context.WithoutCancel(t.Context()), l, venvtest.NewOSWithEmptyEnv())
+		cleanupErr := w.Cleanup(context.WithoutCancel(config.WithCaches(t.Context())), l, venvtest.NewOSWithEmptyEnv())
 		require.NoError(t, cleanupErr)
 	})
 
-	opts := options.NewTerragruntOptions(vexec.NewOSExec())
+	opts := options.NewTerragruntOptions()
 	opts.WorkingDir = tmpDir
 	opts.RootWorkingDir = tmpDir
 
@@ -3567,7 +4288,7 @@ unit "app" {
 	opts.Experiments = experiment.NewExperiments()
 	require.NoError(t, opts.Experiments.EnableExperiment(experiment.FilterFlag))
 
-	require.NoError(t, generate.WorktreeStacks(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts, w))
+	require.NoError(t, generate.WorktreeStacks(ctx, l, venvtest.NewOSWithEmptyEnv(), new(config.Store), opts, w))
 
 	// The working tree must stay untouched: no stack was generated under it.
 	_, statErr := os.Stat(filepath.Join(stackDir, ".terragrunt-stack"))
@@ -3589,7 +4310,13 @@ unit "app" {
 		WithWorktrees(w).
 		WithFilters(filters)
 
-	components, err := disc.Discover(t.Context(), l, venvtest.NewOSWithEmptyEnv(), opts)
+	components, err := disc.Discover(
+		config.WithCaches(t.Context()),
+		l,
+		venvtest.NewOSWithEmptyEnv(),
+		new(config.Store),
+		opts,
+	)
 	require.NoError(t, err)
 
 	require.Contains(t, w.WorktreePairs, "[HEAD~1...HEAD]")

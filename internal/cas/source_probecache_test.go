@@ -84,23 +84,25 @@ func TestFetchSourceServesRecordedProbeWithinTTL(t *testing.T) {
 	var fetchCalls atomic.Int32
 
 	fetchOnce := func(c *cas.CAS) error {
-		return c.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst")},
+		_, err := c.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst")},
 			cas.SourceRequest{
 				Scheme:   "http",
 				URL:      redact.NewURL(probeCacheTestURL),
 				Resolver: resolver,
 				Fetch:    fakeFetcher(c, map[string]string{"main.tf": "# hello"}, &fetchCalls),
 			})
+
+		return err
 	}
 
 	first, err := cas.New(venvtest.NewWithOSFS(),
-		cas.WithStorePath(storePath), cas.WithProbeCache(), cas.WithProbeTTL(time.Hour))
+		cas.WithStorePath(storePath), cas.WithProbeTTL(time.Hour))
 	require.NoError(t, err)
 	require.NoError(t, fetchOnce(first))
 	require.Equal(t, int32(1), resolver.calls.Load())
 
 	second, err := cas.New(venvtest.NewWithOSFS(),
-		cas.WithStorePath(storePath), cas.WithProbeCache(), cas.WithProbeTTL(time.Hour))
+		cas.WithStorePath(storePath), cas.WithProbeTTL(time.Hour))
 	require.NoError(t, err)
 	require.NoError(t, fetchOnce(second))
 
@@ -207,50 +209,9 @@ func TestFetchSourceOfflineMissFails(t *testing.T) {
 	assert.Equal(t, int32(0), resolver.calls.Load())
 }
 
-// TestFetchSourceRecordsNothingWithoutProbeCache pins the gate that keeps
-// recording behind the offline-cas experiment: with no caller asking for
-// the cache, a second process re-probes and the store holds nothing it
-// could have read.
-func TestFetchSourceRecordsNothingWithoutProbeCache(t *testing.T) {
-	t.Parallel()
-
-	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
-	v := venvtest.NewOSWithEmptyEnv()
-	l := logger.CreateLogger()
-
-	resolver := &fakeResolver{
-		scheme: "s3",
-		key:    cas.OpaqueKey("s3", probeCacheTestURL, "checksum-abc"),
-		pinned: true,
-	}
-
-	fetch := func() error {
-		c, err := cas.New(venvtest.NewWithOSFS(),
-			cas.WithStorePath(storePath), cas.WithProbeTTL(time.Hour))
-		require.NoError(t, err)
-
-		var fetchCalls atomic.Int32
-
-		return c.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst")},
-			cas.SourceRequest{
-				Scheme:   resolver.scheme,
-				URL:      redact.NewURL(probeCacheTestURL),
-				Resolver: resolver,
-				Fetch:    fakeFetcher(c, map[string]string{"main.tf": "# hello"}, &fetchCalls),
-			})
-	}
-
-	require.NoError(t, fetch())
-	require.NoError(t, fetch())
-
-	assert.Equal(t, int32(2), resolver.calls.Load(), "neither a TTL nor a pin caches an answer")
-	assert.NoDirExists(t, filepath.Join(storePath, "probes"))
-}
-
 // fetchThroughNewCAS runs one FetchSource against a CAS built over
 // storePath, so each call stands for a separate Terragrunt process sharing
-// one store. The persisted probe cache is on, as it is for a run with the
-// offline-cas experiment enabled.
+// one store.
 func fetchThroughNewCAS(
 	t *testing.T,
 	storePath string,
@@ -261,21 +222,23 @@ func fetchThroughNewCAS(
 ) error {
 	t.Helper()
 
-	base := make([]cas.Option, 0, len(opts)+2)
-	base = append(base, cas.WithStorePath(storePath), cas.WithProbeCache())
+	base := make([]cas.Option, 0, len(opts)+1)
+	base = append(base, cas.WithStorePath(storePath))
 
 	c, err := cas.New(venvtest.NewWithOSFS(), append(base, opts...)...)
 	require.NoError(t, err)
 
 	var fetchCalls atomic.Int32
 
-	return c.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst")},
+	_, err = c.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst")},
 		cas.SourceRequest{
 			Scheme:   resolver.scheme,
 			URL:      redact.NewURL(probeCacheTestURL),
 			Resolver: resolver,
 			Fetch:    fakeFetcher(c, map[string]string{"main.tf": "# hello"}, &fetchCalls),
 		})
+
+	return err
 }
 
 // TestFetchSourceOfflineRefusesRepair pins that a store missing an object
@@ -292,25 +255,26 @@ func TestFetchSourceOfflineRefusesRepair(t *testing.T) {
 	key := cas.OpaqueKey("http", probeCacheTestURL, "etag-abc")
 	resolver := &fakeResolver{scheme: "http", key: key}
 
-	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath), cas.WithProbeCache())
+	c, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath))
 	require.NoError(t, err)
 
 	var fetchCalls atomic.Int32
 
 	files := map[string]string{"main.tf": "# hello"}
-	require.NoError(t, c.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst1")},
+	_, err = c.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst1")},
 		cas.SourceRequest{
 			Scheme:   "http",
 			URL:      redact.NewURL(probeCacheTestURL),
 			Resolver: resolver,
 			Fetch:    fakeFetcher(c, files, &fetchCalls),
-		}))
+		})
+	require.NoError(t, err)
 	require.NoError(t, v.FS.Remove(storedBlobPath(t, c, v, key, "main.tf")))
 
 	offline, err := cas.New(venvtest.NewWithOSFS(), cas.WithStorePath(storePath), cas.WithOffline())
 	require.NoError(t, err)
 
-	err = offline.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst2")},
+	_, err = offline.FetchSource(t.Context(), l, v, &cas.CloneOptions{Dir: filepath.Join(t.TempDir(), "dst2")},
 		cas.SourceRequest{
 			Scheme:   "http",
 			URL:      redact.NewURL(probeCacheTestURL),

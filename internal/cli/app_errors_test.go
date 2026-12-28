@@ -6,10 +6,8 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/cli"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags"
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags/shared"
-	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/runner/runall"
-	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
-
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,7 +62,7 @@ func TestCLIFlagHints(t *testing.T) {
 func TestUsingAllAndGraphFlagsSimultaneously(t *testing.T) {
 	t.Parallel()
 
-	_, err := runCLI(t, venvtest.New(), "run", "--graph", "--all")
+	_, err := runCLI(t, venv.MemVenv(), "run", "--graph", "--all")
 
 	expectedErr := new(shared.AllGraphFlagsError)
 	require.ErrorAs(t, err, &expectedErr)
@@ -77,31 +75,13 @@ func TestUsingCASOfflineAndRefreshFlagsSimultaneously(t *testing.T) {
 	t.Parallel()
 
 	for _, args := range [][]string{
-		{"run", "--experiment", experiment.OfflineCAS, "--cas-offline", "--cas-refresh"},
-		{"run", "--experiment", experiment.OfflineCAS, "--cas-refresh", "--cas-offline"},
+		{"run", "--cas-offline", "--cas-refresh"},
+		{"run", "--cas-refresh", "--cas-offline"},
 	} {
-		_, err := runCLI(t, venvtest.New(), args...)
+		_, err := runCLI(t, venv.MemVenv(), args...)
 
 		expectedErr := new(shared.CASOfflineRefreshFlagsError)
 		require.ErrorAs(t, err, &expectedErr)
-	}
-}
-
-// TestCASProbeCacheFlagsRequireExperiment pins that each flag controlling the
-// persisted probe cache is refused until the experiment that gates it is on.
-func TestCASProbeCacheFlagsRequireExperiment(t *testing.T) {
-	t.Parallel()
-
-	for flagName, args := range map[string][]string{
-		shared.CASOfflineFlagName:  {"run", "--cas-offline"},
-		shared.CASRefreshFlagName:  {"run", "--cas-refresh"},
-		shared.CASProbeTTLFlagName: {"run", "--cas-probe-ttl", "10m"},
-	} {
-		_, err := runCLI(t, venvtest.New(), args...)
-
-		gateErr := new(shared.CASExperimentRequiredError)
-		require.ErrorAs(t, err, &gateErr)
-		assert.Equal(t, flagName, gateErr.FlagName)
 	}
 }
 
@@ -138,7 +118,7 @@ func TestNoDefaultForwardingUnknownCommand(t *testing.T) {
 func TestTerragruntRenderJSONHelp(t *testing.T) {
 	t.Parallel()
 
-	out, err := runCLI(t, venvtest.New(), "render", "--help", "--non-interactive")
+	out, err := runCLI(t, venv.MemVenv(), "render", "--help", "--non-interactive")
 	require.NoError(t, err)
 
 	assert.Contains(t, out, "terragrunt render")

@@ -101,7 +101,7 @@ func StorageAccountScope(subscriptionID, resourceGroup, account string) string {
 type Principal struct {
 	// ID is the Microsoft Entra object id.
 	ID string
-	// Type is "User" or "ServicePrincipal", derived because Azure rejects a mismatch.
+	// Type is "User" or "ServicePrincipal", or empty when the token does not state it.
 	Type string
 }
 
@@ -182,7 +182,9 @@ func (c *RBACClient) AssignRole(ctx context.Context, l log.Logger, in AssignRole
 
 // HasRoleAssignment reports whether principalID already holds roleDefinitionID at scope.
 func (c *RBACClient) HasRoleAssignment(ctx context.Context, scope, principalID, roleDefinitionID string) (bool, error) {
-	if err := validateAssignRoleInput(AssignRoleInput{Scope: scope, PrincipalID: principalID, RoleDefinitionID: roleDefinitionID}); err != nil {
+	if err := validateAssignRoleInput(
+		AssignRoleInput{Scope: scope, PrincipalID: principalID, RoleDefinitionID: roleDefinitionID},
+	); err != nil {
 		return false, err
 	}
 
@@ -247,7 +249,9 @@ func (c *RBACClient) AssignRoleIfMissing(ctx context.Context, l log.Logger, in A
 
 // RemoveRole removes every matching assignment; removing an absent one is a no-op.
 func (c *RBACClient) RemoveRole(ctx context.Context, l log.Logger, scope, principalID, roleDefinitionID string) error {
-	if err := validateAssignRoleInput(AssignRoleInput{Scope: scope, PrincipalID: principalID, RoleDefinitionID: roleDefinitionID}); err != nil {
+	if err := validateAssignRoleInput(
+		AssignRoleInput{Scope: scope, PrincipalID: principalID, RoleDefinitionID: roleDefinitionID},
+	); err != nil {
 		return err
 	}
 
@@ -371,10 +375,16 @@ func principalFromToken(token string) (Principal, error) {
 		return Principal{}, ErrPrincipalIDUnresolved
 	}
 
-	// Entra sets idtyp to "app" on an app-only token.
-	principalType := PrincipalTypeUser
-	if strings.EqualFold(claims.IDTyp, "app") {
+	// Entra sets idtyp to "app" on an app-only token and "user" on a delegated
+	// one. Without it the type stays empty, because Azure infers a missing type
+	// and rejects a wrong one.
+	var principalType string
+
+	switch {
+	case strings.EqualFold(claims.IDTyp, "app"):
 		principalType = PrincipalTypeServicePrincipal
+	case strings.EqualFold(claims.IDTyp, "user"):
+		principalType = PrincipalTypeUser
 	}
 
 	return Principal{ID: claims.OID, Type: principalType}, nil

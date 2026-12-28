@@ -30,20 +30,20 @@ The simplest way to enable strict mode is to set the [strict-mode](/reference/st
 This will enable strict mode for all Terragrunt commands, for all strict mode controls.
 
 ```bash
-$ terragrunt run-all plan
-15:26:08.585 WARN   The `run-all plan` command is deprecated and will be removed in a future version. Use `terragrunt run --all plan` instead.
+$ terragrunt aws-provider-patch --override-attr region=eu-west-1
+15:26:08.585 WARN   The `aws-provider-patch` command is deprecated and will be removed in a future version of Terragrunt.
 ```
 
 ```bash
-$ terragrunt --strict-mode run-all plan
-15:26:23.685 ERROR  The `run-all plan` command is no longer supported. Use `terragrunt run --all plan` instead.
+$ terragrunt --strict-mode aws-provider-patch --override-attr region=eu-west-1
+15:26:23.685 ERROR  the `aws-provider-patch` command is no longer supported
 ```
 
 You can also use the environment variable, which can be more useful in CI/CD pipelines:
 
 ```bash
-$ TG_STRICT_MODE='true' terragrunt run-all plan
-15:26:23.685 ERROR  The `run-all plan` command is no longer supported. Use `terragrunt run --all plan` instead.
+$ TG_STRICT_MODE='true' terragrunt aws-provider-patch --override-attr region=eu-west-1
+15:26:23.685 ERROR  the `aws-provider-patch` command is no longer supported
 ```
 
 Instead of enabling strict mode like this, you can also enable specific strict controls by setting the [strict-control](/reference/strict-controls)
@@ -51,51 +51,36 @@ flag to a value that's specific to a particular strict control.
 This can allow you to gradually increase your confidence in the future compatibility of your Terragrunt usage.
 
 ```bash
-$ terragrunt run-all plan --strict-control cli-redesign
-15:26:08.585 WARN   The `run-all plan` command is deprecated and will be removed in a future version. Use `terragrunt run --all plan` instead.
-```
-
-```bash
-$ terragrunt run-all plan --strict-control cli-redesign
-15:26:23.685 ERROR  The `run-all plan` command is no longer supported. Use `terragrunt run --all plan` instead.
+$ terragrunt aws-provider-patch --override-attr region=eu-west-1 --strict-control cli-redesign
+15:26:23.685 ERROR  the `aws-provider-patch` command is no longer supported
 ```
 
 Again, you can also use the environment variable, which might be more useful in CI/CD pipelines:
 
 ```bash
-$ TG_STRICT_CONTROL='cli-redesign' terragrunt run-all plan
-15:26:23.685 ERROR  The `run-all plan` command is no longer supported. Use `terragrunt run --all plan` instead.
+$ TG_STRICT_CONTROL='cli-redesign' terragrunt aws-provider-patch --override-attr region=eu-west-1
+15:26:23.685 ERROR  the `aws-provider-patch` command is no longer supported
 ```
 
 You can enable multiple strict controls at once:
 
 ```bash
-$ terragrunt run-all plan --strict-control cli-redesign --strict-control default-command
-15:26:23.685 ERROR  The `run-all plan` command is no longer supported. Use `terragrunt run --all plan` instead.
-15:26:46.521 ERROR  Unable to determine underlying exit code, so Terragrunt will exit with error code 1
-```
-
-```bash
-$ terragrunt run-all apply --strict-control cli-redesign --strict-control default-command
-15:26:46.564 ERROR  The `run-all apply` command is no longer supported. Use `terragrunt run --all apply` instead.
-15:26:46.564 ERROR  Unable to determine underlying exit code, so Terragrunt will exit with error code 1
+$ terragrunt aws-provider-patch --override-attr region=eu-west-1 --strict-control cli-redesign --strict-control default-commands
+15:26:23.685 ERROR  the `aws-provider-patch` command is no longer supported
 ```
 
 You can also enable multiple strict controls at once when using the environment variable by using a comma-delimited list.
 
 ```bash
-$ TG_STRICT_CONTROL='cli-redesign,default-command' bash -c 'terragrunt run-all plan; terragrunt run-all apply'
-15:26:46.521 ERROR  The `run-all plan` command is no longer supported. Use `terragrunt run --all plan` instead.
-15:26:46.521 ERROR  Unable to determine underlying exit code, so Terragrunt will exit with error code 1
-15:26:46.564 ERROR  The `run-all apply` command is no longer supported. Use `terragrunt run --all apply` instead.
-15:26:46.564 ERROR  Unable to determine underlying exit code, so Terragrunt will exit with error code 1
+$ TG_STRICT_CONTROL='cli-redesign,default-commands' terragrunt aws-provider-patch --override-attr region=eu-west-1
+15:26:23.685 ERROR  the `aws-provider-patch` command is no longer supported
 ```
 
 You can also use [control categories](#control-categories) to enable certain categories of strict controls.
 
 ```bash
-$ terragrunt run-all plan --strict-control deprecated-commands
-15:26:23.685 ERROR  The `run-all plan` command is no longer supported. Use `terragrunt run --all plan` instead.
+$ terragrunt aws-provider-patch --override-attr region=eu-west-1 --strict-control deprecated-commands
+15:26:23.685 ERROR  the `aws-provider-patch` command is no longer supported
 ```
 
 ## Control Categories
@@ -110,7 +95,7 @@ Throw an error when using the deprecated commands.
 
 **Controls**:
 
-- [default-command](/reference/strict-controls/active#default-command)
+- [default-commands](/reference/strict-controls/active#default-commands)
 - [cli-redesign](/reference/strict-controls/active#cli-redesign)
 
 **Note**: The individual `*-all` commands (`plan-all`, `apply-all`, `destroy-all`, `output-all`, `validate-all`, `spin-up`, `tear-down`) have been removed from Terragrunt and are no longer available as strict controls. Use `terragrunt run --all` for the modern equivalent.

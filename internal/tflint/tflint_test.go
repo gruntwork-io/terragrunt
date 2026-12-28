@@ -2,6 +2,8 @@ package tflint_test
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -9,11 +11,10 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/runner/runcfg"
 	"github.com/gruntwork-io/terragrunt/internal/shell"
 	"github.com/gruntwork-io/terragrunt/internal/tflint"
+	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
-	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -112,7 +113,7 @@ func TestTFArgumentsToVar(t *testing.T) {
 					},
 				},
 			}},
-			expected: []string{"--var='region=us-east-1'"},
+			expected: []string{"--var=region=us-east-1"},
 		},
 		{
 			name: "TF_VAR_ env vars are emitted in sorted order",
@@ -129,10 +130,10 @@ func TestTFArgumentsToVar(t *testing.T) {
 				},
 			}},
 			expected: []string{
-				"--var='alpha=2'",
-				"--var='beta=4'",
-				"--var='mu=3'",
-				"--var='zeta=1'",
+				"--var=alpha=2",
+				"--var=beta=4",
+				"--var=mu=3",
+				"--var=zeta=1",
 			},
 		},
 		{
@@ -148,7 +149,81 @@ func TestTFArgumentsToVar(t *testing.T) {
 					},
 				},
 			}},
-			expected: []string{"--var='foo=bar'", "--var-file=common.tfvars"},
+			expected: []string{"--var=foo=bar", "--var-file=common.tfvars"},
+		},
+		{
+			name: "-var and -var-file take their value from the next argument",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"-var", "foo=bar", "-var-file", "common.tfvars"},
+				},
+			}},
+			expected: []string{"--var=foo=bar", "--var-file=common.tfvars"},
+		},
+		{
+			name: "values with spaces stay whole in every form",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands: []string{"plan"},
+					EnvVars:  map[string]string{"TF_VAR_greeting": "hello there"},
+					Arguments: []string{
+						"-var=name=Jane Doe",
+						"-var", "city=New York",
+						"-var-file", "my vars.tfvars",
+					},
+				},
+			}},
+			expected: []string{
+				"--var=greeting=hello there",
+				"--var=name=Jane Doe",
+				"--var=city=New York",
+				"--var-file=my vars.tfvars",
+			},
+		},
+		{
+			name: "--var and --var-file spellings are read in both forms",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands: []string{"plan"},
+					Arguments: []string{
+						"--var=foo=bar",
+						"--var", "baz=1",
+						"--var-file=a.tfvars",
+						"--var-file", "b.tfvars",
+					},
+				},
+			}},
+			expected: []string{"--var=foo=bar", "--var=baz=1", "--var-file=a.tfvars", "--var-file=b.tfvars"},
+		},
+		{
+			name: "flags that only share the var prefix are ignored",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"-variable", "foo=bar", "-var-files=a.tfvars", "---var=baz=1"},
+				},
+			}},
+			expected: nil,
+		},
+		{
+			name: "a flag that ends the arguments without a value is ignored",
+			hook: runcfg.Hook{Commands: []string{"plan"}},
+			cfg: runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"-var=foo=bar", "-var"},
+				},
+				{
+					Commands:  []string{"plan"},
+					Arguments: []string{"baz=1", "--var-file"},
+				},
+			}},
+			expected: []string{"--var=foo=bar"},
 		},
 		{
 			name: "required var files pass through verbatim",
@@ -428,7 +503,7 @@ func TestRunTflintWithOpts_HappyPath(t *testing.T) {
 			ExtraArgs: []runcfg.TerraformExtraArguments{
 				{
 					Commands:  []string{"plan"},
-					Arguments: []string{"-var=foo=bar"},
+					Arguments: []string{"-var=foo=bar", "-var", "baz=1", "-var-file", "common.tfvars"},
 					EnvVars:   map[string]string{"TF_VAR_zone": "a", "TF_VAR_ami": "b"},
 				},
 			},
@@ -460,9 +535,11 @@ func TestRunTflintWithOpts_HappyPath(t *testing.T) {
 		"--chdir", filepath.FromSlash("./unit"),
 		"--var=instance_count=3",
 		"--var=region=us-east-1",
-		"--var='ami=b'",
-		"--var='zone=a'",
-		"--var='foo=bar'",
+		"--var=ami=b",
+		"--var=zone=a",
+		"--var=foo=bar",
+		"--var=baz=1",
+		"--var-file=common.tfvars",
 	}, calls[1].Args)
 }
 
@@ -608,6 +685,129 @@ func TestRunTflintWithOpts_MissingConfigSurfacesNotFound(t *testing.T) {
 	assert.ErrorAs(t, err, &notFound, "expected ConfigNotFound, got %T", err)
 }
 
+func TestRunTflintWithOpts_TooDeeplyNestedInputsFailBeforeRunning(t *testing.T) {
+	t.Parallel()
+
+	fsys := vfs.NewMemMapFS()
+	require.NoError(t, vfs.WriteFile(fsys, "/work/unit/.tflint.hcl", []byte("config {}"), 0o644))
+
+	exec := vexec.NewMemExec(func(_ context.Context, _ vexec.Invocation) vexec.Result {
+		require.FailNow(t, "subprocess invoked despite unencodable inputs")
+		return vexec.Result{}
+	})
+
+	err := runWithOpts(t, fsys, exec, &runcfg.Hook{
+		Name:     "tflint",
+		Commands: []string{"plan"},
+		Execute:  []string{"tflint"},
+	}, &runcfg.RunConfig{Inputs: map[string]any{"deep": nestedInput(tooDeepInput)}})
+
+	require.Error(t, err, "inputs nested past the encoding limit should fail the run")
+}
+
+func TestInputsToTflintVar_RejectsTooDeeplyNestedInputs(t *testing.T) {
+	t.Parallel()
+
+	_, err := tflint.InputsToTflintVar(map[string]any{"deep": nestedInput(tooDeepInput)})
+	require.Error(t, err, "inputs nested past the encoding limit should not be encoded")
+
+	vars, err := tflint.InputsToTflintVar(map[string]any{"deep": nestedInput(tooDeepInput - 1)})
+	require.NoError(t, err)
+	assert.Len(t, vars, 1, "the deepest accepted nesting should still be encoded")
+}
+
+func TestTFArgumentsToVar_SkipsOptionalVarFileThatCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	const unreadable = "/work/unreadable.tfvars"
+
+	fsys := statFailingFS{FS: vfs.NewMemMapFS(), path: unreadable}
+
+	vars, err := tflint.TFArgumentsToVar(
+		logger.CreateLogger(),
+		fsys,
+		&runcfg.Hook{Commands: []string{"plan"}},
+		&runcfg.TerraformConfig{ExtraArgs: []runcfg.TerraformExtraArguments{
+			{
+				Commands:         []string{"plan"},
+				RequiredVarFiles: []string{"/work/required.tfvars"},
+				OptionalVarFiles: []string{unreadable},
+			},
+		}},
+	)
+
+	require.NoError(t, err, "an unreadable optional var file should not fail the conversion")
+	assert.Equal(t, []string{"--var-file=/work/required.tfvars"}, vars,
+		"an unreadable optional var file should be left out")
+}
+
+func TestFindConfigInProject_SurfacesStatErrors(t *testing.T) {
+	t.Parallel()
+
+	fsys := statFailingFS{FS: vfs.NewMemMapFS(), path: filepath.FromSlash("/work/unit/.tflint.hcl")}
+
+	_, err := tflint.FindConfigInProject(logger.CreateLogger(), fsys, &tflint.TFLintOptions{
+		WorkingDir:        "/work/unit",
+		RootWorkingDir:    "/work",
+		MaxFoldersToCheck: 3,
+	})
+
+	require.ErrorIs(t, err, errStat, "a failing stat should not read as a missing config")
+}
+
+func TestErrorTypes_Error(t *testing.T) {
+	t.Parallel()
+
+	errCause := errors.New("exit status 2")
+	args := []string{"tflint", "--chdir", "./unit"}
+
+	testCases := []struct {
+		err       error
+		cause     error
+		name      string
+		mentioned []string
+	}{
+		{
+			name:      "run error with a cause",
+			err:       tflint.ErrorRunningTflint{Args: args, Err: errCause},
+			cause:     errCause,
+			mentioned: []string{"--chdir", "./unit", errCause.Error()},
+		},
+		{
+			name:      "run error without a cause",
+			err:       tflint.ErrorRunningTflint{Args: args},
+			mentioned: []string{"--chdir", "./unit"},
+		},
+		{
+			name: "issues found",
+			err:  tflint.IssuesFound{},
+		},
+		{
+			name: "unknown status code",
+			err:  tflint.UnknownError{},
+		},
+		{
+			name: "config not found",
+			err:  tflint.ConfigNotFound{},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			msg := tc.err.Error()
+			require.NotEmpty(t, msg, "every error should describe itself")
+
+			for _, want := range tc.mentioned {
+				assert.Contains(t, msg, want, "the message should name the failing invocation and its cause")
+			}
+
+			assert.Equal(t, tc.cause, errors.Unwrap(tc.err), "only a run error with a cause should unwrap")
+		})
+	}
+}
+
 // runWithOpts wires the standard test fixture so each test does not have to
 // rebuild the same TFLintOptions and Venv.
 func runWithOpts(
@@ -626,7 +826,7 @@ func runWithOpts(
 		MaxFoldersToCheck: 5,
 	}
 
-	v := venvtest.New().WithExec(exec).WithFS(fsys)
+	v := venv.MemVenv().WithExec(exec).WithFS(fsys)
 
 	l := logger.CreateLogger()
 
@@ -640,4 +840,35 @@ func cloneInvocation(inv *vexec.Invocation) vexec.Invocation {
 		Args: slices.Clone(inv.Args),
 		Env:  slices.Clone(inv.Env),
 	}
+}
+
+// tooDeepInput is one level past the deepest nesting the input encoder accepts.
+const tooDeepInput = 101
+
+// errStat is the error statFailingFS reports.
+var errStat = errors.New("stat failed")
+
+// statFailingFS fails Stat for one path and serves everything else from FS.
+type statFailingFS struct {
+	vfs.FS
+	path string
+}
+
+func (fsys statFailingFS) Stat(name string) (os.FileInfo, error) {
+	if name == fsys.path {
+		return nil, errStat
+	}
+
+	return fsys.FS.Stat(name)
+}
+
+// nestedInput returns a map nested depth levels deep.
+func nestedInput(depth int) any {
+	var value any = "leaf"
+
+	for range depth {
+		value = map[string]any{"next": value}
+	}
+
+	return value
 }

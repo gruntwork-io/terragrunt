@@ -88,10 +88,10 @@ type Result struct {
 }
 
 // Scaffold materializes the component of the given kind into the destination,
-// alongside a terragrunt.values.hcl carrying the `values.*` references its
-// configuration makes. A unit or a stack is already a Terragrunt
-// configuration, so nothing is generated from it: its own files land in the
-// destination for the user to edit in place.
+// alongside a terragrunt.values.hcl listing the values its configuration
+// takes. A unit or a stack is already a Terragrunt configuration, so nothing
+// is generated from it: its own files land in the destination for the user to
+// edit in place.
 //
 // The copy is all-or-nothing. A file that would land on an existing path, a
 // directory whose path is held by a non-directory, or a symbolic link leading
@@ -102,9 +102,9 @@ type Result struct {
 // outside [Paths.Root] is refused rather than followed.
 //
 // values supplies HCL fragments for the generated terragrunt.values.hcl,
-// keyed by the bare reference name (`name`, not `values.name`). References
-// with no entry fall back to `"TODO"` or to the reference's own try()
-// fallback, as they do when nothing is supplied.
+// keyed by the bare value name (`name`, not `values.name`). Values with no
+// entry fall back to `"TODO"` or to their default, as they do when nothing is
+// supplied.
 func Scaffold(
 	fsys vfs.FS,
 	kind Kind,
@@ -155,16 +155,20 @@ func Scaffold(
 	return result, nil
 }
 
-// Values reports the `values.*` references the component of the given kind at
-// dir makes, which is what [Scaffold] writes its terragrunt.values.hcl from.
-// A kind with no configuration file of its own makes none.
+// Values reports the values the component of the given kind at dir takes,
+// which is what [Scaffold] writes its terragrunt.values.hcl from. When the
+// configuration declares a values block, the values are its declarations. Otherwise they are the `values.<name>` reads the
+// configuration makes. A kind with no configuration file of its own takes
+// none.
+//
+// Returns the diagnostics of the values block when it fails to decode.
 func Values(fsys vfs.FS, kind Kind, dir string) (ValuesReferences, error) {
 	configFile := kind.ConfigFile()
 	if configFile == "" {
 		return ValuesReferences{}, nil
 	}
 
-	return CollectValuesReferences(fsys, filepath.Join(dir, configFile))
+	return collectValues(fsys, filepath.Join(dir, configFile))
 }
 
 // skipDuringCopy reports whether a directory name should be excluded from the

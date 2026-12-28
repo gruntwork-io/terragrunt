@@ -38,7 +38,7 @@ type RemoteState struct {
 }
 
 // New creates a new `RemoteState` instance. config may be nil when the
-// caller (config.convertToTerragruntConfig) doesn't parse a remote_state
+// caller (config.ConvertToTerragruntConfig) doesn't parse a remote_state
 // block, e.g. a root.hcl that only declares locals — callers used to hit
 // a nil pointer dereference at config.BackendName here and crash.
 func New(config *Config) *RemoteState {
@@ -66,6 +66,8 @@ func (remote *RemoteState) String() string {
 	return remote.Config.String()
 }
 
+// IsVersionControlEnabled reports whether versioning is enabled on the bucket that stores the state. Backends
+// without the check log a warning and report false.
 func (remote *RemoteState) IsVersionControlEnabled(
 	ctx context.Context,
 	l log.Logger,

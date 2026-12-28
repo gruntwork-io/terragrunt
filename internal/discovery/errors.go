@@ -89,27 +89,6 @@ func NewMissingWorkingDirectoryError(componentPath string) error {
 	}
 }
 
-// ClassificationError represents an error during component classification.
-type ClassificationError struct {
-	ComponentPath string
-	Reason        string
-}
-
-func (e ClassificationError) Error() string {
-	return fmt.Sprintf(
-		"Failed to classify component at '%s': %s",
-		e.ComponentPath, e.Reason,
-	)
-}
-
-// NewClassificationError creates a new ClassificationError.
-func NewClassificationError(componentPath, reason string) error {
-	return ClassificationError{
-		ComponentPath: componentPath,
-		Reason:        reason,
-	}
-}
-
 // CoexistenceError represents an error when a directory contains both
 // a unit configuration file and a stack configuration file.
 type CoexistenceError struct {
@@ -219,4 +198,29 @@ func (e EmptyQueueConstructAsError) Error() string {
 // NewEmptyQueueConstructAsError creates a new [EmptyQueueConstructAsError] for the given flag value.
 func NewEmptyQueueConstructAsError(value string) error {
 	return EmptyQueueConstructAsError{Value: value}
+}
+
+// DeletedDependencyError reports a missing dependency configuration for a component
+// that the diff of a Git-based filter deleted or moved while a `dependency` block
+// still points at it.
+type DeletedDependencyError struct {
+	// Err is the original missing configuration error.
+	Err error
+	// Path is the component's path relative to the repository root.
+	Path string
+	// Ref is the Git reference the component still exists at.
+	Ref string
+}
+
+func (e DeletedDependencyError) Error() string {
+	return fmt.Sprintf(
+		"a dependency points at %s, which exists at %s but was deleted or moved in the Git diff: %s",
+		e.Path,
+		e.Ref,
+		e.Err,
+	)
+}
+
+func (e DeletedDependencyError) Unwrap() error {
+	return e.Err
 }

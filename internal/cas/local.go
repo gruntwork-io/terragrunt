@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/gruntwork-io/terragrunt/internal/git"
+	"github.com/gruntwork-io/terragrunt/internal/hclparse"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
@@ -27,13 +27,16 @@ const gitSymlinkMode = "120000"
 const DefaultLocalHashAlgorithm = HashSHA256
 
 // ignoredSourceDirs names directories left out of every tree CAS builds by
-// walking a source directory. Both hold working state rather than source:
+// walking a source directory. All hold working state rather than source:
 // OpenTofu/Terraform puts provider plugins in .terraform, which a provider
-// cache fills with links into a shared cache outside the source tree, and
-// .terragrunt-cache holds Terragrunt's own working copies. Taking either in
+// cache fills with links into a shared cache outside the source tree,
+// .terragrunt-cache holds Terragrunt's own working copies, and
+// .terragrunt-stack holds generated stack output. Taking any of them in
 // would tie the content hash to state that changes on every init and store
-// links resolving outside the tree they are materialized into.
-var ignoredSourceDirs = []string{util.TerraformCacheDir, util.TerragruntCacheDir}
+// links resolving outside the tree they are materialized into. Generated
+// stack output also embeds the previous generation's cas:: refs, so hashing
+// it makes the hash of an unchanged source change on every regeneration.
+var ignoredSourceDirs = []string{util.TerraformCacheDir, util.TerragruntCacheDir, hclparse.StackDir}
 
 // ignoredSourceEntry reports whether the entry at path, reached by a walk rooted
 // at root, is one of [ignoredSourceDirs]. The root is exempt, because a
@@ -217,25 +220,11 @@ func hashLocalEntry(
 	}
 }
 
-// hashFileAlg hashes a file's contents using the given algorithm and returns
-// the hex-encoded digest. It exists alongside hashFile (which is hard-coded
-// to SHA-1 for the git remote flow) so the local flow can use SHA-256.
+// hashFileAlg returns the hex-encoded alg digest of the contents of the file at path.
 func hashFileAlg(fsys vfs.FS, path string, alg HashAlgorithm) (string, error) {
-	file, err := fsys.Open(path)
-	if err != nil {
-		return "", err
-	}
-
 	h := alg.NewHash()
-
-	if _, err := io.Copy(h, file); err != nil {
-		_ = file.Close()
-
+	if err := vfs.HashFile(fsys, h, path); err != nil {
 		return "", err
-	}
-
-	if err := file.Close(); err != nil {
-		return "", fmt.Errorf("closing %s after hashing failed: %w", path, err)
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil

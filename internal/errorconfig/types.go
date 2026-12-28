@@ -14,13 +14,16 @@ import (
 	"github.com/gruntwork-io/terragrunt/pkg/log"
 )
 
-// ErrorCleanPattern is used to clean error messages when looking for retry and ignore patterns.
-var ErrorCleanPattern = regexp.MustCompile(`[^a-zA-Z0-9./'"():=\- ]+`)
+// ErrorCleanPattern matches the runs of characters that [ExtractErrorMessage] replaces with a space: anything other
+// than printable ASCII characters, letters, and digits in any script. It removes control characters and the box-drawing
+// characters OpenTofu draws beside each line of a diagnostic, so a pattern can match a message that OpenTofu wrapped
+// across lines.
+var ErrorCleanPattern = regexp.MustCompile(`[^\x20-\x7E\p{L}\p{N}]+`)
 
 // Config is the extracted errors handling configuration.
 type Config struct {
-	Retry  map[string]*RetryConfig
-	Ignore map[string]*IgnoreConfig
+	Retry  []*RetryConfig
+	Ignore []*IgnoreConfig
 }
 
 // RetryConfig represents the configuration for retrying specific errors.
@@ -67,7 +70,8 @@ func (e *MaxAttemptsReachedError) Error() string {
 	return fmt.Sprintf("max retry attempts (%d) reached for error: %s", e.MaxRetries, errfmt.Format(e.Err))
 }
 
-// AttemptErrorRecovery attempts to recover from an error by checking the ignore and retry rules.
+// AttemptErrorRecovery attempts to recover from an error by checking the ignore blocks, then the retry blocks. The
+// first block that matches decides the action.
 func (c *Config) AttemptErrorRecovery(
 	l log.Logger,
 	err error,
