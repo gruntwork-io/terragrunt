@@ -26,16 +26,22 @@ func walkRootUnder(fsys vfs.FS, workingDir, walkRoot string) (string, error) {
 	return filepath.Join(workingDir, rel), nil
 }
 
-// skipDirIfIgnorable determines if a directory should be skipped during traversal.
-func (d *Discovery) skipDirIfIgnorable(dir string) error {
-	if err := util.SkipDirIfIgnorable(dir); err != nil {
+// skipDirIfIgnorable determines if the directory at path should be skipped during traversal.
+func (d *Discovery) skipDirIfIgnorable(path string) error {
+	name := filepath.Base(path)
+
+	if err := util.SkipDirIfIgnorable(name); err != nil {
 		return err
 	}
 
 	if d.noHidden {
-		if strings.HasPrefix(dir, ".") && dir != "." && dir != ".." {
+		if strings.HasPrefix(name, ".") && name != "." && name != ".." {
 			return filepath.SkipDir
 		}
+	}
+
+	if d.gitIgnored.skip(path) {
+		return filepath.SkipDir
 	}
 
 	return nil
@@ -46,6 +52,10 @@ func (d *Discovery) skipDirIfIgnorable(dir string) error {
 func (d *Discovery) classifyFile(path string, filenames []string) *DiscoveryResult {
 	c := createComponentFromPath(path, filenames, d.discoveryContext)
 	if c == nil {
+		return nil
+	}
+
+	if d.gitIgnored.skip(path) {
 		return nil
 	}
 

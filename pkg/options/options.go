@@ -200,6 +200,9 @@ type TerragruntOptions struct {
 	FailIfBucketCreationRequired bool
 	// FilterAllowDestroy allows destroy runs when using Git-based filters
 	FilterAllowDestroy bool
+	// NoGitIgnored leaves the paths Git ignores out of discovery, so the
+	// configurations in them are neither read nor parsed.
+	NoGitIgnored bool
 	// Controls if s3 bucket should be updated or skipped
 	DisableBucketUpdate bool
 	// Disables validation terraform command

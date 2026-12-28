@@ -1,0 +1,16 @@
+---
+name: no-git-ignored
+description: Leave the configurations in paths Git ignores out of discovery
+type: bool
+env:
+  - TG_NO_GIT_IGNORED
+since: "v1.3.0"
+---
+
+Leave the configurations in paths Git ignores out of discovery, so `info print --all` does not print them.
+
+```bash
+terragrunt info print --all --experiment git-ignored-discovery --no-git-ignored
+```
+
+See [`--no-git-ignored`](/reference/cli/commands/run#no-git-ignored) for what is still discovered.

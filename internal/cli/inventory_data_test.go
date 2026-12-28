@@ -808,6 +808,7 @@ var filterFlags = []cliFlag{
 	{names: []string{"filter-affected"}, envVars: []string{"TG_FILTER_AFFECTED"}},
 	{names: []string{"filter-allow-destroy"}, envVars: []string{"TG_FILTER_ALLOW_DESTROY"}},
 	{names: []string{"filters-file"}, envVars: []string{"TG_FILTERS_FILE"}},
+	{names: []string{"no-git-ignored"}, envVars: []string{"TG_NO_GIT_IGNORED"}},
 	{names: []string{"no-filters-file"}, envVars: []string{"TG_NO_FILTERS_FILE"}},
 }
 

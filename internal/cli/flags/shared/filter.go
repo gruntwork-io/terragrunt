@@ -2,9 +2,11 @@ package shared
 
 import (
 	"context"
+	"errors"
 
 	"github.com/gruntwork-io/terragrunt/internal/cli/flags"
 	"github.com/gruntwork-io/terragrunt/internal/clihelper"
+	"github.com/gruntwork-io/terragrunt/internal/experiment"
 	"github.com/gruntwork-io/terragrunt/internal/filter"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
@@ -24,10 +26,19 @@ const (
 	// DiscoveryBoundaryFlagName is the flag name for `--discovery-boundary`, the directory that bounds
 	// `--filter` discovery in place of the Git root.
 	DiscoveryBoundaryFlagName = "discovery-boundary"
+	// NoGitIgnoredFlagName is the flag name for `--no-git-ignored`, which leaves Git-ignored paths out of discovery.
+	NoGitIgnoredFlagName = "no-git-ignored"
 	// FilterFileFlagName is the flag name for `--filters-file`, a file of filter queries, one per line.
 	FilterFileFlagName = "filters-file"
 	// NoFilterFileFlagName is the flag name for `--no-filters-file`, which skips reading the filters file.
 	NoFilterFileFlagName = "no-filters-file"
+)
+
+// ErrNoGitIgnoredRequiresExperiment is returned when --no-git-ignored is set
+// without the git-ignored-discovery experiment enabled.
+var ErrNoGitIgnoredRequiresExperiment = errors.New(
+	"the '" + NoGitIgnoredFlagName + "' flag requires the '" + experiment.GitIgnoredDiscovery + "' experiment to be enabled" +
+		" (set --experiment " + experiment.GitIgnoredDiscovery + " or TG_EXPERIMENT=" + experiment.GitIgnoredDiscovery + ")",
 )
 
 // NewFilterFlags creates flags for specifying filter queries.
@@ -115,6 +126,22 @@ func NewFilterFlags(l log.Logger, opts *options.TerragruntOptions, v *venv.Venv)
 				EnvVars:     tgPrefix.EnvVars(DiscoveryBoundaryFlagName),
 				Destination: &opts.DiscoveryBoundary,
 				Usage:       "Bound --filter discovery to a directory, not git root.",
+			},
+		),
+		flags.NewFlag(
+			&clihelper.BoolFlag{
+				Name:        NoGitIgnoredFlagName,
+				EnvVars:     tgPrefix.EnvVars(NoGitIgnoredFlagName),
+				Destination: &opts.NoGitIgnored,
+				Usage: "Leave the configurations in paths Git ignores out of discovery. " +
+					"Requires the '" + experiment.GitIgnoredDiscovery + "' experiment.",
+				Action: func(_ context.Context, _ *clihelper.Context, val bool) error {
+					if !val || opts.Experiments.Evaluate(experiment.GitIgnoredDiscovery) {
+						return nil
+					}
+
+					return ErrNoGitIgnoredRequiresExperiment
+				},
 			},
 		),
 		flags.NewFlag(

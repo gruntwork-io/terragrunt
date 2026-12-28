@@ -227,6 +227,13 @@ func TestStackDiscoveryBoundaryGitFilterBoundsTargets(t *testing.T) {
 			expected: []string{boundaryStackGeneratedDir, boundaryStackRolesUnitDir},
 		},
 		{
+			name:    "Git-ignored paths left out keep the units generated in worktrees",
+			changed: boundaryStackRolesFile,
+			args: boundaryStackBoundedFilter +
+				" --experiment git-ignored-discovery --no-git-ignored",
+			expected: []string{boundaryStackGeneratedDir, boundaryStackRolesUnitDir},
+		},
+		{
 			name:     "deleted read file inside the boundary",
 			removed:  boundaryStackStandaloneRead,
 			args:     boundaryStackBoundedFilter,

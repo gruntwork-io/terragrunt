@@ -172,6 +172,9 @@ const (
 	// SlashFns names the now-stable to_slash and from_slash HCL functions. They are available without enabling the
 	// experiment.
 	SlashFns = "slash-fns"
+	// GitIgnoredDiscovery gates the --no-git-ignored flag, which leaves the paths
+	// Git ignores out of discovery instead of parsing the configurations in them.
+	GitIgnoredDiscovery = "git-ignored-discovery"
 )
 
 const (
@@ -354,6 +357,9 @@ func NewExperiments() Experiments {
 		{
 			Name:   SlashFns,
 			Status: StatusCompleted,
+		},
+		{
+			Name: GitIgnoredDiscovery,
 		},
 	}
 }
