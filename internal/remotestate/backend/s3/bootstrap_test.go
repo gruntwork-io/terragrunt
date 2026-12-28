@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -45,6 +46,105 @@ func TestBootstrapCreatesAndConfiguresMissingBucket(t *testing.T) {
 		},
 		fake.changes(),
 	)
+}
+
+// TestBootstrapSkipsCreateBucketParameters checks that each skip option leaves its own parameter out of the requests
+// that create the state bucket and the access logging bucket, and leaves the other parameters in.
+func TestBootstrapSkipsCreateBucketParameters(t *testing.T) {
+	t.Parallel()
+
+	const (
+		region    = "auto"
+		ownership = "BucketOwnerEnforced"
+	)
+
+	stateTags := map[string]string{"team": "state"}
+	logsTags := map[string]string{"team": "logs"}
+	putTagging := []string{"PutBucketTagging " + testBucketName, "PutBucketTagging " + testLogsBucketName}
+
+	testCases := []struct {
+		name        string
+		skip        backend.Config
+		wantTagging []string
+		wantCreates []createBucketRequest
+	}{
+		{
+			name: "no skip options",
+			wantCreates: []createBucketRequest{
+				{bucket: testBucketName, ownership: ownership, location: region, tags: stateTags},
+				{bucket: testLogsBucketName, ownership: ownership, location: region, tags: logsTags},
+			},
+			wantTagging: putTagging,
+		},
+		{
+			name: "skip_object_ownership",
+			skip: backend.Config{"skip_object_ownership": true},
+			wantCreates: []createBucketRequest{
+				{bucket: testBucketName, location: region, tags: stateTags},
+				{bucket: testLogsBucketName, location: region, tags: logsTags},
+			},
+			wantTagging: putTagging,
+		},
+		{
+			name: "skip_location_constraint",
+			skip: backend.Config{"skip_location_constraint": true},
+			wantCreates: []createBucketRequest{
+				{bucket: testBucketName, ownership: ownership, tags: stateTags},
+				{bucket: testLogsBucketName, ownership: ownership, tags: logsTags},
+			},
+			wantTagging: putTagging,
+		},
+		{
+			name: "skip_bucket_tagging",
+			skip: backend.Config{"skip_bucket_tagging": true},
+			wantCreates: []createBucketRequest{
+				{bucket: testBucketName, ownership: ownership, location: region},
+				{bucket: testLogsBucketName, ownership: ownership, location: region},
+			},
+		},
+		{
+			name: "all skip options",
+			skip: backend.Config{
+				"skip_object_ownership":    true,
+				"skip_location_constraint": true,
+				"skip_bucket_tagging":      true,
+			},
+			wantCreates: []createBucketRequest{
+				{bucket: testBucketName},
+				{bucket: testLogsBucketName},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newFakeS3()
+
+			config := bootstrapConfig(backend.Config{
+				"region":                    region,
+				"s3_bucket_tags":            stateTags,
+				"accesslogging_bucket_name": testLogsBucketName,
+				"accesslogging_bucket_tags": logsTags,
+			})
+			maps.Copy(config, tc.skip)
+
+			require.NoError(t, bootstrap(t, fake, config, &backend.Options{NonInteractive: true}))
+
+			assert.Equal(t, tc.wantCreates, fake.createRequests())
+
+			var tagging []string
+
+			for _, change := range fake.changes() {
+				if strings.HasPrefix(change, "PutBucketTagging ") {
+					tagging = append(tagging, change)
+				}
+			}
+
+			assert.Equal(t, tc.wantTagging, tagging)
+		})
+	}
 }
 
 // TestBootstrapFailIfBucketCreationRequired checks that --backend-require-bootstrap stops bootstrap before it
@@ -208,10 +308,19 @@ type listPage struct {
 	next      listMarkers
 }
 
+// createBucketRequest is one CreateBucket request to [fakeS3]. A parameter the request left out is empty.
+type createBucketRequest struct {
+	tags      map[string]string
+	bucket    string
+	ownership string
+	location  string
+}
+
 // fakeS3 is an in-memory S3 that keeps buckets, their settings and object versions, and records each change request.
 type fakeS3 struct {
 	buckets       map[string]map[string][]byte
 	versions      map[string][]objectVersion
+	creates       []createBucketRequest
 	log           []string
 	pages         []listPage
 	mu            sync.Mutex
@@ -228,6 +337,14 @@ func (f *fakeS3) changes() []string {
 	defer f.mu.Unlock()
 
 	return slices.Clone(f.log)
+}
+
+// createRequests returns the CreateBucket requests, in the order they arrived.
+func (f *fakeS3) createRequests() []createBucketRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.creates)
 }
 
 func (f *fakeS3) handle(_ context.Context, req *http.Request) (*http.Response, error) {
@@ -247,7 +364,13 @@ func (f *fakeS3) handle(_ context.Context, req *http.Request) (*http.Response, e
 
 	switch {
 	case key == "" && req.Method == http.MethodPut && setting == "" && !exists:
+		create, err := parseCreateBucket(bucket, req)
+		if err != nil {
+			return nil, err
+		}
+
 		f.buckets[bucket] = map[string][]byte{}
+		f.creates = append(f.creates, create)
 		f.log = append(f.log, "CreateBucket "+bucket)
 
 		return vhttp.Respond(http.StatusOK, nil, nil), nil
@@ -372,6 +495,40 @@ func bucketSettingIn(req *http.Request) string {
 	}
 
 	return ""
+}
+
+// parseCreateBucket reads the parameters of a CreateBucket request for bucket.
+func parseCreateBucket(bucket string, req *http.Request) (createBucketRequest, error) {
+	create := createBucketRequest{bucket: bucket, ownership: req.Header.Get("X-Amz-Object-Ownership")}
+
+	// The SDK sends no body when the request has no CreateBucketConfiguration.
+	if req.Body == nil {
+		return create, nil
+	}
+
+	var config struct {
+		LocationConstraint string `xml:"LocationConstraint"`
+		Tags               []struct {
+			Key   string `xml:"Key"`
+			Value string `xml:"Value"`
+		} `xml:"Tags>Tag"`
+	}
+
+	if err := xml.NewDecoder(req.Body).Decode(&config); err != nil && !errors.Is(err, io.EOF) {
+		return createBucketRequest{}, err
+	}
+
+	create.location = config.LocationConstraint
+
+	for _, tag := range config.Tags {
+		if create.tags == nil {
+			create.tags = map[string]string{}
+		}
+
+		create.tags[tag.Key] = tag.Value
+	}
+
+	return create, nil
 }
 
 func s3Error(status int, code string) *http.Response {

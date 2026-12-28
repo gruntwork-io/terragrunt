@@ -809,11 +809,20 @@ func (client *Client) CreateLogsS3BucketIfNecessary(
 	return LogsBucketCreated, nil
 }
 
-// TagS3BucketAccessLogging applies accesslogging_bucket_tags to the access logging bucket. It logs a warning and
-// returns nil when S3 answers MethodNotAllowed.
+// TagS3BucketAccessLogging applies accesslogging_bucket_tags to the access logging bucket, unless config sets
+// skip_bucket_tagging. It logs a warning and returns nil when S3 answers MethodNotAllowed.
 func (client *Client) TagS3BucketAccessLogging(ctx context.Context, l log.Logger) error {
 	if len(client.AccessLoggingBucketTags) == 0 {
 		l.Debugf("No tags specified for bucket %s.", client.AccessLoggingBucketName)
+		return nil
+	}
+
+	if client.SkipBucketTagging {
+		l.Debugf(
+			"Tagging is disabled for the access logging S3 bucket %s using 'skip_bucket_tagging' config.",
+			client.AccessLoggingBucketName,
+		)
+
 		return nil
 	}
 
@@ -843,7 +852,7 @@ func (client *Client) TagS3BucketAccessLogging(ctx context.Context, l log.Logger
 	return nil
 }
 
-// TagS3Bucket tags the S3 bucket with the tags specified in the config.
+// TagS3Bucket tags the S3 bucket with the tags specified in the config, unless config sets skip_bucket_tagging.
 func (client *Client) TagS3Bucket(ctx context.Context, l log.Logger) error {
 	if client.ExtendedRemoteStateConfigS3 == nil {
 		return errors.New("client configuration is nil - cannot tag S3 bucket")
@@ -853,6 +862,15 @@ func (client *Client) TagS3Bucket(ctx context.Context, l log.Logger) error {
 
 	if len(client.S3BucketTags) == 0 {
 		l.Debugf("No tags to apply to S3 bucket %s", cfg.Bucket)
+		return nil
+	}
+
+	if client.SkipBucketTagging {
+		l.Debugf(
+			"Tagging is disabled for the remote state S3 bucket %s using 'skip_bucket_tagging' config.",
+			cfg.Bucket,
+		)
+
 		return nil
 	}
 
@@ -983,19 +1001,26 @@ func (client *Client) CreateS3Bucket(
 	input := &s3.CreateBucketInput{
 		Bucket:          new(bucket),
 		BucketNamespace: namespace,
-		ObjectOwnership: types.ObjectOwnershipBucketOwnerEnforced,
+	}
+
+	if client.SkipObjectOwnership {
+		l.Debugf("Object ownership is not set for S3 bucket %s using 'skip_object_ownership' config.", bucket)
+	} else {
+		input.ObjectOwnership = types.ObjectOwnershipBucketOwnerEnforced
 	}
 
 	// For regions other than us-east-1, we need to specify the location constraint
 	// to avoid IllegalLocationConstraintException
-	if region != "us-east-1" && region != "" {
+	if client.SkipLocationConstraint {
+		l.Debugf("Location constraint is not set for S3 bucket %s using 'skip_location_constraint' config.", bucket)
+	} else if region != "us-east-1" && region != "" {
 		l.Debugf("Creating S3 bucket %s in region %s", bucket, region)
 		input.CreateBucketConfiguration = &types.CreateBucketConfiguration{
 			LocationConstraint: types.BucketLocationConstraint(region),
 		}
 	}
 
-	if len(opts) > 0 && len(opts[0].Tags) > 0 {
+	if len(opts) > 0 && len(opts[0].Tags) > 0 && !client.SkipBucketTagging {
 		l.Debugf("Including %d tag(s) in CreateBucket request for %s", len(opts[0].Tags), bucket)
 
 		sdkTags := convertTags(opts[0].Tags)
