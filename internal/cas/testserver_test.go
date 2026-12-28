@@ -28,10 +28,10 @@ func TestMain(m *testing.M) {
 // the caller only needs to invoke Start. Useful for tests that need
 // access to commit hashes, tags, or want to shut the server down
 // mid-test to verify offline behavior.
-func newEmptyTestServer(t *testing.T) *git.Server {
+func newEmptyTestServer(t *testing.T, opts ...git.ServerOption) *git.Server {
 	t.Helper()
 
-	srv, err := git.NewServer()
+	srv, err := git.NewServer(opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 

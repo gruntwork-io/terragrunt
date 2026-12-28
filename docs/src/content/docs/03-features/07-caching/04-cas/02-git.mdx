@@ -48,7 +48,7 @@ The cache key for the root tree is the commit hash itself, content-addressed by 
 
 ## Cache miss
 
-On a miss, Terragrunt fetches into a central bare repository kept per remote URL under `git/` in the store (initialized on first use), holding a per-URL lock for the duration:
+On a miss, Terragrunt fetches into a central bare repository kept per remote URL under `git/` in the store (initialized on first use<Since version="v1.3.0">, in the object format of the remote</Since>), holding a per-URL lock for the duration:
 
 1. Branch and tag refs use a shallow fetch. A full commit SHA is asked for on its own, one commit deep, which transfers that commit rather than every branch and tag. Remotes that will not serve a commit by name, such as an older or locked-down server, fall back to the full-history fetch, so a pinned SHA resolves either way.
 2. The blobs and trees reachable from the commit are extracted and stored, partitioned by hash prefix.
@@ -57,6 +57,10 @@ On a miss, Terragrunt fetches into a central bare repository kept per remote URL
 <Aside type="tip" title="Partial cache misses">
 Git is unique among the getters in that a cache miss is not always all-or-nothing. Because the bare repository for each remote URL persists under `git/`, subsequent misses against the same URL reuse it and transfer only the objects that are new, rather than re-cloning. Other getters re-fetch the entire source on a miss.
 </Aside>
+
+<Since version="v1.3.0">
+Git cannot fetch between a SHA-1 and a SHA-256 repository. If a remote is deleted and recreated in the other format, Terragrunt adds a second bare repository for that URL, `repo-sha256` or `repo-sha1`, and leaves the first in place so the commits in it stay available offline. Creating a bare repository requires Git 2.29 or later.
+</Since>
 
 ## Cache hit
 

@@ -745,7 +745,7 @@ func (c *CAS) populateTreeFromSymbolicRef(
 
 	runner := gv.runner.WithWorkDir(tempDir)
 
-	if err := runner.InitBare(ctx); err != nil {
+	if err := runner.InitBare(ctx, string(DetectHashAlgorithm(ref.Hash))); err != nil {
 		return err
 	}
 

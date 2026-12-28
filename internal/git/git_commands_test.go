@@ -471,12 +471,12 @@ func TestGitRunner_InitBare(t *testing.T) {
 		t.Parallel()
 
 		runner := newMemRunner(t, func(_ context.Context, inv vexec.Invocation) vexec.Result {
-			assert.Equal(t, []string{"init", "--bare", "/repo"}, inv.Args)
+			assert.Equal(t, []string{"init", "--bare", "--object-format=sha1", "/repo"}, inv.Args)
 
 			return vexec.Result{}
 		}).WithWorkDir("/repo")
 
-		require.NoError(t, runner.InitBare(t.Context()))
+		require.NoError(t, runner.InitBare(t.Context(), "sha1"))
 	})
 
 	t.Run("command failure", func(t *testing.T) {
@@ -484,7 +484,7 @@ func TestGitRunner_InitBare(t *testing.T) {
 
 		runner := newMemRunner(t, staticResult(vexec.Result{ExitCode: 128})).WithWorkDir("/repo")
 
-		err := runner.InitBare(t.Context())
+		err := runner.InitBare(t.Context(), "sha1")
 		require.ErrorIs(t, err, git.ErrGitInitBare)
 	})
 
@@ -493,7 +493,7 @@ func TestGitRunner_InitBare(t *testing.T) {
 
 		runner := newMemRunner(t, staticResult(vexec.Result{}))
 
-		err := runner.InitBare(t.Context())
+		err := runner.InitBare(t.Context(), "sha1")
 		require.ErrorIs(t, err, git.ErrNoWorkDir)
 	})
 }

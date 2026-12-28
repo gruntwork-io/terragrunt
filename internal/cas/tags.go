@@ -3,6 +3,7 @@ package cas
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -103,22 +104,33 @@ func (p *ProbeCache) TagsPath(u redact.URL) string {
 	return filepath.Join(filepath.Dir(p.EntryPath(u, "")), probeTagsFileName)
 }
 
-// StoredTags lists the tags in the bare repository for u, and none when the
-// store holds no repository for u. Like [GitStore.ProbeCachedCommit], it
-// takes no lock.
+// StoredTags lists the tags in the bare repositories for u, and none when the
+// store holds no repository for u. When some repositories cannot be listed, it
+// returns the tags of the others along with the error. Like
+// [GitStore.ProbeCachedCommit], it takes no lock.
 func (s *GitStore) StoredTags(ctx context.Context, gv *GitStoreVenv, u redact.URL) ([]git.LsRemoteResult, error) {
-	_, repoPath, _ := s.repoPaths(u)
-
-	initialized, err := bareRepoInitialized(gv.v.FS, repoPath)
+	repoPaths, err := s.initializedRepos(gv, u)
 	if err != nil {
 		return nil, err
 	}
 
-	if !initialized {
-		return nil, nil
+	var (
+		tags []git.LsRemoteResult
+		errs []error
+	)
+
+	for _, repoPath := range repoPaths {
+		found, err := gv.runner.WithWorkDir(repoPath).LocalTags(ctx)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		tags = append(tags, found...)
 	}
 
-	return gv.runner.WithWorkDir(repoPath).LocalTags(ctx)
+	return tags, errors.Join(errs...)
 }
 
 // RecordTags records refs, a tag listing of u's remote, so [CAS.StoredTags]
@@ -130,9 +142,9 @@ func (c *CAS) RecordTags(l log.Logger, v *venv.Venv, u redact.URL, refs []git.Ls
 }
 
 // StoredTags returns the tags of u the store holds, without contacting its
-// remote: those [CAS.RecordTags] recorded, and those in the bare repository
-// the git store keeps for u. A bare repository that cannot be listed adds
-// none, and so does one v cannot reach (see [NewGitStoreVenv]).
+// remote: those [CAS.RecordTags] recorded, and those in the bare repositories
+// the git store keeps for u. Bare repositories that cannot be listed add
+// none, and so do those v cannot reach (see [NewGitStoreVenv]).
 func (c *CAS) StoredTags(ctx context.Context, l log.Logger, v *venv.Venv, u redact.URL) []git.LsRemoteResult {
 	refs := c.probeCache.LookupTags(v.FS, u)
 
@@ -146,8 +158,6 @@ func (c *CAS) StoredTags(ctx context.Context, l log.Logger, v *venv.Venv, u reda
 	stored, err := c.gitStore.StoredTags(ctx, gv, u)
 	if err != nil {
 		l.Debugf("cas: listing tags stored for %s failed: %v", u, err)
-
-		return refs
 	}
 
 	return append(refs, stored...)

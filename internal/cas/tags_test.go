@@ -2,6 +2,8 @@ package cas_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +14,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/redact"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
+	"github.com/gruntwork-io/terragrunt/test/helpers"
 	"github.com/gruntwork-io/terragrunt/test/helpers/logger"
 	"github.com/gruntwork-io/terragrunt/test/helpers/venvtest"
 )
@@ -118,6 +121,34 @@ func TestCAS_StoredTagsServesRecordedTagsWithoutOSFilesystem(t *testing.T) {
 	c.RecordTags(l, v, url, refs)
 
 	assert.Equal(t, refs, c.StoredTags(t.Context(), l, v, url))
+}
+
+// TestCAS_StoredTagsSkipsUnlistableRepository pins that a bare repository git cannot read costs only its own tags.
+func TestCAS_StoredTagsSkipsUnlistableRepository(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	_, url, commit := startFormatServer(t, cas.HashSHA256)
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+	entry := cas.EntryPathForURL(filepath.Join(storePath, "git"), url.Reveal(), cas.HashSHA256)
+
+	for name, format := range map[string]cas.HashAlgorithm{"repo": cas.HashSHA1, "repo-sha256": cas.HashSHA256} {
+		dir := filepath.Join(entry, name)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, newGitRunner(t).WithWorkDir(dir).InitBare(ctx, string(format)))
+	}
+
+	require.NoError(t, os.WriteFile(filepath.Join(entry, "repo", "config"), []byte("[malformed"), 0o644))
+	require.NoError(t, newGitRunner(t).WithWorkDir(filepath.Join(entry, "repo-sha256")).
+		Fetch(ctx, url.Reveal(), "+refs/*:refs/*", 0))
+
+	v := venvtest.NewOSWithEmptyEnv()
+
+	c, err := cas.New(v, cas.WithStorePath(storePath))
+	require.NoError(t, err)
+
+	want := []git.LsRemoteResult{{Hash: commit, Ref: "refs/tags/v1.0.0"}}
+	assert.Equal(t, want, c.StoredTags(ctx, logger.CreateLogger(), v, url))
 }
 
 // testTagHash returns a full SHA-1 object name distinct for each i.

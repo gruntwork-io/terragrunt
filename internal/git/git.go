@@ -352,15 +352,21 @@ func (g *GitRunner) Clone(
 	return nil
 }
 
-// InitBare runs `git init --bare` in the configured working directory.
+// InitBare runs `git init --bare` in the configured working directory, creating
+// a repository in objectFormat, "sha1" or "sha256". Git refuses to fetch
+// between repositories of different formats, so objectFormat must be that of
+// the remote to fetch from. Naming it overrides GIT_DEFAULT_HASH and
+// init.defaultObjectFormat, and requires Git 2.29.
+//
 // `git init --bare` is itself idempotent (it reinitializes an existing bare
-// repo as a no-op), so callers may invoke this freely.
-func (g *GitRunner) InitBare(ctx context.Context) error {
+// repo as a no-op), so callers may invoke this freely. It fails on an existing
+// repository in another format.
+func (g *GitRunner) InitBare(ctx context.Context, objectFormat string) error {
 	if err := g.RequiresWorkDir(); err != nil {
 		return err
 	}
 
-	cmd := g.prepareCommand(ctx, "init", "--bare", g.WorkDir)
+	cmd := g.prepareCommand(ctx, "init", "--bare", "--object-format="+objectFormat, g.WorkDir)
 
 	var stderr bytes.Buffer
 

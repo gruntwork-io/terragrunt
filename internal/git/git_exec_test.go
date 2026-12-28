@@ -202,13 +202,13 @@ func TestExecGitRunner_InitBare(t *testing.T) {
 
 	runner = runner.WithWorkDir(dir)
 
-	require.NoError(t, runner.InitBare(t.Context()))
+	require.NoError(t, runner.InitBare(t.Context(), "sha1"))
 
 	_, err = os.Stat(filepath.Join(dir, "HEAD"))
 	require.NoError(t, err)
 
 	// Idempotent: second call must not error.
-	require.NoError(t, runner.InitBare(t.Context()))
+	require.NoError(t, runner.InitBare(t.Context(), "sha1"))
 }
 
 func TestExecGitRunner_FetchAndHasObject(t *testing.T) {
@@ -222,7 +222,7 @@ func TestExecGitRunner_FetchAndHasObject(t *testing.T) {
 	require.NoError(t, err)
 
 	runner = runner.WithWorkDir(dir)
-	require.NoError(t, runner.InitBare(t.Context()))
+	require.NoError(t, runner.InitBare(t.Context(), "sha1"))
 
 	// HasObject returns false (without error) for a missing object.
 	missing := "0000000000000000000000000000000000000000"
@@ -256,7 +256,7 @@ func TestExecGitRunner_FetchRejectsOptionInjectionRef(t *testing.T) {
 	require.NoError(t, err)
 
 	runner = runner.WithWorkDir(bareDir)
-	require.NoError(t, runner.InitBare(ctx))
+	require.NoError(t, runner.InitBare(ctx, "sha1"))
 
 	marker := filepath.Join(helpers.TmpDirWOSymlinks(t), "injected")
 
@@ -301,7 +301,7 @@ func TestExecGitRunner_HasObjectSurfacesNonMissingFailures(t *testing.T) {
 	require.NoError(t, err)
 
 	runner = runner.WithWorkDir(dir)
-	require.NoError(t, runner.InitBare(t.Context()))
+	require.NoError(t, runner.InitBare(t.Context(), "sha1"))
 
 	// A malformed object name returns exit 128 (fatal). HasObject must
 	// return an error rather than report missing, so a corrupted store
@@ -564,7 +564,7 @@ func TestExecGitRunner_SubmoduleURLs(t *testing.T) {
 func startCommittedServer(t *testing.T) string {
 	t.Helper()
 
-	srv, err := git.NewServer()
+	srv, err := git.NewServer(git.WithObjectFormat("sha1"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 
