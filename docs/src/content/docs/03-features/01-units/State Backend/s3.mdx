@@ -182,6 +182,14 @@ The following config options are only valid for the `s3` backend and are used by
 - `accesslogging_target_prefix`
 - `enable_lock_table_ssencryption`
 
+<Since version="v1.3.0">
+
+- `skip_object_ownership`
+- `skip_location_constraint`
+- `skip_bucket_tagging`
+
+</Since>
+
 <Aside type="caution" title="DEPRECATED">
 The `skip_bucket_accesslogging` option, which previously disabled access logging on the state bucket, is now deprecated. Use `accesslogging_bucket_name` instead to explicitly configure the target logging bucket.
 </Aside>
@@ -233,6 +241,16 @@ remote_state {
 - `skip_bucket_enforced_tls` and `skip_bucket_public_access_blocking` stop Terragrunt from adding the TLS-only bucket policy and the public access block when it creates the bucket.
 
 Terragrunt sends any `region` other than `us-east-1` as the new bucket's location constraint, so set a region the store accepts.
+
+<Since version="v1.3.0">
+
+Some stores, such as Cloudflare R2, reject parameters that Terragrunt sends when it creates a bucket. These options leave them out:
+
+- `skip_object_ownership` leaves out `ObjectOwnership`, for stores that don't implement object ownership.
+- `skip_location_constraint` leaves out `LocationConstraint`, for stores that reject the configured `region` as a location constraint. R2 does so with `region = "auto"`.
+- `skip_bucket_tagging` skips tagging the state bucket and the access logging bucket, for stores that don't implement bucket tagging. `s3_bucket_tags` and `accesslogging_bucket_tags` then have no effect.
+
+</Since>
 
 Pass the store's access key in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Terragrunt and OpenTofu/Terraform read them the same way they read AWS credentials. Leave `AWS_PROFILE` unset, or set it to a profile that exists on the machine, or the AWS SDK fails to load its configuration.
 

@@ -192,6 +192,24 @@ attributes:
               default: "false"
               provisioning: true
               description: Skips blocking public access to the bucket.
+            - name: skip_object_ownership
+              type: bool
+              default: "false"
+              since: v1.3.0
+              provisioning: true
+              description: Leaves `ObjectOwnership` out of the requests that create the state bucket and the access log bucket. Use it for object stores that don't implement object ownership, such as Cloudflare R2.
+            - name: skip_location_constraint
+              type: bool
+              default: "false"
+              since: v1.3.0
+              provisioning: true
+              description: Leaves `LocationConstraint` out of the requests that create the state bucket and the access log bucket. Use it for object stores that reject `region` as a location constraint, such as Cloudflare R2 with `region = "auto"`.
+            - name: skip_bucket_tagging
+              type: bool
+              default: "false"
+              since: v1.3.0
+              provisioning: true
+              description: Skips tagging the state bucket and the access log bucket, so `s3_bucket_tags` and `accesslogging_bucket_tags` have no effect. Use it for object stores that don't implement bucket tagging, such as Cloudflare R2.
             - name: enable_bucket_root_access
               type: bool
               default: "false"
