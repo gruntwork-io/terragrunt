@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### A file moved from a unit into its local source stays in the cache
+
+With a local [`source`](/reference/hcl/blocks/terraform#source), e.g. `source = "../shared"`, moving a file unchanged from the unit directory into the source directory left it out of the cached configuration on the next run. Terragrunt copied the source and then cleaned up the files of the previous unit copy, which deleted the file at the same path. A plan then proposed to destroy the resources declared in that file, until a run with `--source-update`.
+
+Terragrunt now cleans up the previous unit copy before it downloads the source, so the moved file stays in the cache.

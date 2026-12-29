@@ -41,6 +41,7 @@ import (
 	"github.com/gruntwork-io/terragrunt/internal/spinner"
 	"github.com/gruntwork-io/terragrunt/internal/util"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
+	"github.com/gruntwork-io/terragrunt/internal/vexec"
 	"github.com/gruntwork-io/terragrunt/internal/vfs"
 	"github.com/gruntwork-io/terragrunt/internal/vhttp"
 	"github.com/gruntwork-io/terragrunt/pkg/config"
@@ -1075,6 +1076,111 @@ func TestDownloadTerraformSourceProgressRelativePath(t *testing.T) {
 
 	require.Equal(t, 4, strings.Count(logs.String(), "level=info"), logs)
 	assert.NotContains(t, logs.String(), moduleDir, logs)
+}
+
+// TestDownloadTerraformSourceKeepsFileMovedIntoSource checks that a file moved from the unit directory into its local
+// source stays in the cache, instead of being cleaned up as a leftover of the previous unit copy.
+func TestDownloadTerraformSourceKeepsFileMovedIntoSource(t *testing.T) {
+	t.Parallel()
+
+	root := venvtest.Root("/virtual/moved")
+	unitDir := filepath.Join(root, "dev")
+	sourceDir := filepath.Join(root, "shared")
+
+	v := venv.MemVenv()
+
+	require.NoError(t, v.FS.MkdirAll(unitDir, 0o755))
+	require.NoError(t, v.FS.MkdirAll(sourceDir, 0o755))
+	require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(sourceDir, "versions.tf"), []byte("# versions\n"), 0o644))
+	require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(unitDir, "resources.tf"), []byte("# resources\n"), 0o644))
+
+	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(unitDir, "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	opts.DownloadDir = filepath.Join(unitDir, ".terragrunt-cache")
+
+	download := func() string {
+		updatedOpts, err := run.DownloadTerraformSource(
+			t.Context(),
+			logger.CreateLogger(),
+			v,
+			"../shared",
+			configbridge.NewRunOptions(opts, tfimpl.Unknown),
+			&runcfg.RunConfig{Terraform: runcfg.TerraformConfig{}},
+			report.NewReport(),
+		)
+		require.NoError(t, err)
+
+		return updatedOpts.CacheDir
+	}
+
+	download()
+	require.NoError(t, v.FS.Rename(filepath.Join(unitDir, "resources.tf"), filepath.Join(sourceDir, "resources.tf")))
+
+	assert.True(t, vfs.Exists(v.FS, filepath.Join(download(), "resources.tf")))
+}
+
+// TestDownloadTerraformSourceRecopiesUnitAfterFailedDownload checks that a failed download of a `source = "."` unit,
+// which already cleaned the previous unit copy, makes the next run download and copy the unit again.
+func TestDownloadTerraformSourceRecopiesUnitAfterFailedDownload(t *testing.T) {
+	t.Parallel()
+
+	unitDir := venvtest.Root("/virtual/failed")
+	v := venv.MemVenv().WithHandler(func(_ context.Context, inv vexec.Invocation) vexec.Result {
+		return vexec.Result{Err: errors.New("hook failed: " + inv.Name)}
+	})
+
+	require.NoError(t, v.FS.MkdirAll(unitDir, 0o755))
+	require.NoError(t, vfs.WriteFile(v.FS, filepath.Join(unitDir, "main.tf"), []byte("# unit\n"), 0o644))
+
+	opts, err := options.NewTerragruntOptionsForTest(filepath.Join(unitDir, "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	opts.DownloadDir = filepath.Join(unitDir, ".terragrunt-cache")
+
+	failingHook := runcfg.TerraformConfig{BeforeHooks: []runcfg.Hook{{
+		Name:     "fail-download",
+		Commands: []string{tf.CommandNameInitFromModule},
+		Execute:  []string{"fail"},
+		If:       true,
+	}}}
+
+	download := func(terraform runcfg.TerraformConfig) (string, error) {
+		updatedOpts, err := run.DownloadTerraformSource(
+			t.Context(),
+			logger.CreateLogger(),
+			v,
+			".",
+			configbridge.NewRunOptions(opts, tfimpl.Unknown),
+			&runcfg.RunConfig{Terraform: terraform},
+			report.NewReport(),
+		)
+		if err != nil {
+			return "", err
+		}
+
+		return updatedOpts.CacheDir, nil
+	}
+
+	cacheDir, err := download(runcfg.TerraformConfig{})
+	require.NoError(t, err)
+
+	// Module files that init downloads into the cache.
+	moduleFile := filepath.Join(cacheDir, ".terraform", "modules", "vpc", "main.tf")
+	require.NoError(t, v.FS.MkdirAll(filepath.Dir(moduleFile), 0o755))
+	require.NoError(t, vfs.WriteFile(v.FS, moduleFile, []byte("# module\n"), 0o644))
+
+	extraFile := filepath.Join(unitDir, "extra.tf")
+	require.NoError(t, vfs.WriteFile(v.FS, extraFile, []byte("# extra\n"), 0o644))
+
+	_, err = download(failingHook)
+	require.Error(t, err)
+
+	require.NoError(t, v.FS.Remove(extraFile))
+
+	cacheDir, err = download(runcfg.TerraformConfig{})
+	require.NoError(t, err)
+	assert.True(t, vfs.Exists(v.FS, filepath.Join(cacheDir, "main.tf")))
 }
 
 // TestDownloadTerraformSourceCancelled checks that a cancelled run stops at the download dir lock without downloading.
