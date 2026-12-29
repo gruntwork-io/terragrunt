@@ -60,6 +60,7 @@ type Venv struct {
 	Signals  signal.NotifierFunc
 	Stdin    io.Reader
 	Env      map[string]string
+	baseEnv  map[string]string
 	Platform *Platform
 	Terminal *Terminal
 	Writers  *writer.Writers

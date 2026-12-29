@@ -59,6 +59,10 @@ func (getter *Getter) ObtainAndUpdateEnvIfNecessary(
 
 		getter.obtainedCreds[provider.Name()] = creds
 
+		if _, ok := provider.(*externalcmd.Provider); ok {
+			v.SnapshotBaseEnv()
+		}
+
 		maps.Copy(v.Env, creds.Envs)
 	}
 
