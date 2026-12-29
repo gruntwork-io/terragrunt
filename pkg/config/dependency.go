@@ -1856,7 +1856,7 @@ func resolveOutputJSON(
 		return nil, "", err
 	}
 
-	v = v.WithEnvCloned()
+	v = v.WithBaseEnv()
 
 	callerIsRenderCommand := isRenderJSONCommand(pctx) || isRenderCommand(pctx)
 

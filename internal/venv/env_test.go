@@ -70,6 +70,66 @@ func TestWithEnvRejectsNil(t *testing.T) {
 	assert.PanicsWithValue(t, venv.ErrVenvEnvUnset, func() {
 		(&venv.Venv{}).WithEnvCloned()
 	})
+
+	assert.PanicsWithValue(t, venv.ErrVenvEnvUnset, func() {
+		(&venv.Venv{}).SnapshotBaseEnv()
+	})
+
+	assert.PanicsWithValue(t, venv.ErrVenvEnvUnset, func() {
+		(&venv.Venv{}).WithBaseEnv()
+	})
+}
+
+func TestSnapshotBaseEnvAndWithBaseEnv(t *testing.T) {
+	t.Parallel()
+
+	t.Run("falls back to WithEnvCloned when no base snapshot exists", func(t *testing.T) {
+		t.Parallel()
+
+		v := &venv.Venv{Env: map[string]string{"BASE": "val"}}
+		got := v.WithBaseEnv()
+		got.Env["EXTRA"] = "mutated"
+
+		assert.Equal(t, map[string]string{"BASE": "val"}, v.Env)
+		assert.Equal(t, map[string]string{"BASE": "val", "EXTRA": "mutated"}, got.Env)
+	})
+
+	t.Run("SnapshotBaseEnv is idempotent and WithBaseEnv clones independently", func(t *testing.T) {
+		t.Parallel()
+
+		v := &venv.Venv{Env: map[string]string{"BASE": "initial", "AWS_ACCESS_KEY_ID": "base-key"}}
+		v.SnapshotBaseEnv()
+
+		// Simulate unit auth-provider mutations followed by another SnapshotBaseEnv call.
+		v.Env["AWS_ACCESS_KEY_ID"] = "unit-key"
+		v.Env["UNIT_ONLY"] = "leaked"
+		v.SnapshotBaseEnv()
+
+		first := v.WithBaseEnv()
+		assert.Equal(t, map[string]string{"BASE": "initial", "AWS_ACCESS_KEY_ID": "base-key"}, first.Env)
+
+		// Mutating the returned Env must not affect the recorded snapshot.
+		first.Env["MUTATED"] = "yes"
+		first.Env["BASE"] = "changed"
+
+		second := v.WithBaseEnv()
+		assert.Equal(t, map[string]string{"BASE": "initial", "AWS_ACCESS_KEY_ID": "base-key"}, second.Env)
+	})
+
+	t.Run("WithEnvCloned preserves baseEnv while WithEnv clears it", func(t *testing.T) {
+		t.Parallel()
+
+		v := &venv.Venv{Env: map[string]string{"BASE": "initial"}}
+		v.SnapshotBaseEnv()
+		v.Env["UNIT_ONLY"] = "unit"
+
+		cloned := v.WithEnvCloned()
+		assert.Equal(t, map[string]string{"BASE": "initial", "UNIT_ONLY": "unit"}, cloned.Env)
+		assert.Equal(t, map[string]string{"BASE": "initial"}, cloned.WithBaseEnv().Env)
+
+		replaced := v.WithEnv(map[string]string{"NEW_BASE": "fresh"})
+		assert.Equal(t, map[string]string{"NEW_BASE": "fresh"}, replaced.WithBaseEnv().Env)
+	})
 }
 
 func TestWithEnvClonedIsolatesMutations(t *testing.T) {

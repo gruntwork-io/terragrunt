@@ -1,0 +1,10 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### Dependency output reads no longer inherit the dependent unit's `--auth-provider-cmd` environment
+
+When [`--auth-provider-cmd`](/reference/cli/commands/run#auth-provider-cmd) was used, credentials returned for a dependent unit leaked into its dependencies' output reads (`tofu init`, `tofu output`, and the dependency's own `--auth-provider-cmd`).
+
+Terragrunt now snapshots the base environment before applying `--auth-provider-cmd` credentials and starts dependency output reads from that clean snapshot, preserving each dependency's own `--auth-provider-cmd`, `iam_role`, and `extra_arguments` `env_vars`.

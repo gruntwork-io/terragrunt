@@ -16,6 +16,7 @@ func (v *Venv) WithEnv(env map[string]string) *Venv {
 
 	c := *v
 	c.Env = env
+	c.baseEnv = nil
 
 	return &c
 }
@@ -28,7 +29,37 @@ func (v *Venv) WithEnv(env map[string]string) *Venv {
 func (v *Venv) WithEnvCloned() *Venv {
 	v.RequireEnv()
 
-	return v.WithEnv(maps.Clone(v.Env))
+	c := v.WithEnv(maps.Clone(v.Env))
+	c.baseEnv = v.baseEnv
+
+	return c
+}
+
+// SnapshotBaseEnv records the current Env as the base environment (before
+// per-unit auth-provider-cmd credentials are layered onto Env) if no base
+// environment has been recorded yet.
+func (v *Venv) SnapshotBaseEnv() {
+	v.RequireEnv()
+
+	if v.baseEnv == nil {
+		v.baseEnv = maps.Clone(v.Env)
+	}
+}
+
+// WithBaseEnv returns a copy of v whose Env is an independent clone of the
+// base environment recorded by [Venv.SnapshotBaseEnv], or [Venv.WithEnvCloned]
+// if no base environment was recorded.
+func (v *Venv) WithBaseEnv() *Venv {
+	v.RequireEnv()
+
+	if v.baseEnv == nil {
+		return v.WithEnvCloned()
+	}
+
+	c := v.WithEnv(maps.Clone(v.baseEnv))
+	c.baseEnv = v.baseEnv
+
+	return c
 }
 
 // RequireEnv panics with [ErrVenvEnvUnset] when Env is nil, guarding
