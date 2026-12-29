@@ -67,6 +67,9 @@ type CloneOptions struct {
 	// directory instead of hard links to the CAS store. The destination tree
 	// becomes safe to edit without corrupting the shared store.
 	Mutable bool
+
+	// probeRequired fails the clone when its probe returns an error other than [ErrNoVersionMetadata].
+	probeRequired bool
 }
 
 // CloneOption customizes a single [CAS.Clone] invocation. Each option
@@ -103,6 +106,11 @@ func WithDepth(depth int) CloneOption {
 // WithMutable sets [CloneOptions.Mutable].
 func WithMutable(mutable bool) CloneOption {
 	return func(o *CloneOptions) { o.Mutable = mutable }
+}
+
+// withRequiredProbe makes a failed probe fail the clone.
+func withRequiredProbe() CloneOption {
+	return func(o *CloneOptions) { o.probeRequired = true }
 }
 
 // WithSSHKey sets [CloneOptions.SSHKey].
@@ -531,8 +539,7 @@ func (c *CAS) Clone(
 	return err
 }
 
-// clone does the work of [CAS.Clone] and returns the full hash the ref resolved to:
-// the tag object for an annotated tag, and the commit for any other ref.
+// clone is [CAS.Clone] that also returns the resolved hash: the tag object for an annotated tag, else the commit.
 func (c *CAS) clone(
 	ctx context.Context,
 	l log.Logger,
@@ -928,9 +935,7 @@ type commitRef struct {
 	// RawRef is the user-supplied ref. Any form `git rev-parse` accepts
 	// works (full SHA, abbreviated SHA, name ls-remote did not match).
 	RawRef string
-	// Hash is the canonical SHA when the caller already knows it, as a
-	// submodule's gitlink does; empty otherwise. Lets downstream code
-	// skip a redundant rev-parse.
+	// Hash is the canonical SHA when the caller already knows it, and empty otherwise.
 	Hash string
 }
 

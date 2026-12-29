@@ -146,12 +146,6 @@ func (c *CAS) ProcessStackComponent(
 		return nil, err
 	}
 
-	// [CAS.FetchSource] fetches anyway when its probe fails, so probe here first to fail the stack.
-	_, err = c.newGitResolver(l, v, ref, params.SSHKey).Probe(ctx, cleanURL)
-	if err != nil && !errors.Is(err, ErrNoVersionMetadata) {
-		return nil, fmt.Errorf("failed to resolve reference %q: %w", ref, err)
-	}
-
 	tempDir, err := vfs.MkdirTemp(v.FS, "", "terragrunt-cas-stack-")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp dir: %w", err)
@@ -170,6 +164,7 @@ func (c *CAS) ProcessStackComponent(
 		WithBranch(ref),
 		WithDepth(c.cloneDepth),
 		WithSSHKey(params.SSHKey),
+		withRequiredProbe(),
 	}, cloneOpts...)
 
 	// Key the references by the resolved hash, since the same ref text can name different commits in two repositories.
@@ -238,11 +233,7 @@ func (c *CAS) ProcessStoredStackComponent(
 	return inside, nil
 }
 
-// DeterministicTreeHash returns a deterministic tree hash derived from the
-// given root hash and a path within the root. The root hash is the hash
-// the ref resolved to for remote Git sources, the tree-store key for other
-// remote sources, or a content-addressed hash of the local tree for local
-// sources; the algorithm is inferred from the root hash's length.
+// DeterministicTreeHash returns the tree hash for a path under the root hash refHash, in the algorithm of refHash.
 func DeterministicTreeHash(refHash, pathInRepo string) string {
 	alg := DetectHashAlgorithm(refHash)
 
@@ -511,7 +502,7 @@ func (c *CAS) processUnitFile(
 
 // buildSyntheticTree creates a synthetic CAS tree entry for a directory. It
 // hashes every file, stores the blobs, and writes a tree object into the synth
-// store under its [DeterministicTreeHash]. Blobs use the algorithm of refHash too.
+// store under its [DeterministicTreeHash], all in the algorithm of refHash.
 //
 // Symlinks are stored as 120000 entries whose blob is the link target string.
 // [vfs.ValidateSymlinkTarget] rejects targets that escape dirPath, since the

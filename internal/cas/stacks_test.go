@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -695,9 +696,7 @@ func TestProcessStackComponent_ShorthandSourceReachesClone(t *testing.T) {
 		"failure must originate from ls-remote, proving the URL was handed to git")
 }
 
-// TestProcessStackComponent_ReferencesFollowCommit pins that a full SHA, an abbreviated SHA and a
-// revision of one commit generate the same references, in the hash algorithm of the catalog's
-// repository, even when the temporary directory is inside a repository of the other algorithm.
+// TestProcessStackComponent_ReferencesFollowCommit checks the references of the SHA and revision forms of one commit.
 func TestProcessStackComponent_ReferencesFollowCommit(t *testing.T) {
 	testCases := []struct {
 		alg      cas.HashAlgorithm
@@ -711,9 +710,12 @@ func TestProcessStackComponent_ReferencesFollowCommit(t *testing.T) {
 		t.Run(string(tc.alg), func(t *testing.T) {
 			catalogURL, commit := newStackCatalog(t, tc.alg, "catalog")
 
+			// The clone goes into a repository of the other algorithm.
 			surrounding := helpers.TmpDirWOSymlinks(t)
 			require.NoError(t, newFormatRunner(t, tc.otherAlg).WithWorkDir(surrounding).Init(t.Context()))
 			t.Setenv("TMPDIR", surrounding)
+			t.Setenv("TMP", surrounding)
+			t.Setenv("TEMP", surrounding)
 
 			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
 
@@ -731,8 +733,7 @@ func TestProcessStackComponent_ReferencesFollowCommit(t *testing.T) {
 	}
 }
 
-// TestProcessStackComponent_SameRefTextInTwoCatalogs pins that two catalogs sharing a store keep their
-// own content when a ref that ls-remote cannot resolve has the same text in both.
+// TestProcessStackComponent_SameRefTextInTwoCatalogs checks two catalogs that share a store and the text of a revision.
 func TestProcessStackComponent_SameRefTextInTwoCatalogs(t *testing.T) {
 	t.Parallel()
 
@@ -745,8 +746,92 @@ func TestProcessStackComponent_SameRefTextInTwoCatalogs(t *testing.T) {
 	}
 }
 
-// catalogRefs holds what generating the nested stack of a [newStackCatalog] produced: the reference
-// at each level, and the marker of the module they lead to.
+// TestProcessStackComponent_BranchAndTagReferences checks the references of a branch and both tag kinds.
+func TestProcessStackComponent_BranchAndTagReferences(t *testing.T) {
+	t.Parallel()
+
+	catalogURL, commit := newStackCatalog(t, cas.HashSHA1, "catalog")
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+	want := generateCatalogRefs(t, storePath, catalogURL, commit)
+
+	for _, ref := range []string{"release", lightweightTag} {
+		assert.Equal(t, want, generateCatalogRefs(t, storePath, catalogURL, ref), ref)
+	}
+
+	annotated := generateCatalogRefs(t, storePath, catalogURL, annotatedTag)
+	assert.NotEqual(t, want.stack, annotated.stack)
+	assert.Equal(t, want.marker, annotated.marker)
+}
+
+// TestProcessStackComponent_AnnotatedTagIgnoresLaterProbeFailure checks that only the first probe names the references.
+func TestProcessStackComponent_AnnotatedTagIgnoresLaterProbeFailure(t *testing.T) {
+	t.Parallel()
+
+	catalogURL, _ := newStackCatalog(t, cas.HashSHA1, "catalog")
+	source := catalogURL + "//stacks/outer?ref=" + annotatedTag
+
+	generate := func(v *venv.Venv) string {
+		c, err := cas.New(v, cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+		require.NoError(t, err)
+
+		result, err := c.ProcessStackComponent(t.Context(), logger.CreateLogger(), v, source, "stack")
+		require.NoError(t, err)
+
+		defer result.Cleanup()
+
+		content, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
+		require.NoError(t, err)
+
+		return string(content)
+	}
+
+	v := venvtest.NewOSWithEmptyEnv()
+
+	assert.Equal(t, generate(v), generate(v.WithExec(&limitedLsRemoteExec{Exec: v.Exec, limit: 1})))
+}
+
+// TestProcessStackComponent_ProbeFailureFailsStack checks a probe error for a catalog that git can fetch.
+func TestProcessStackComponent_ProbeFailureFailsStack(t *testing.T) {
+	catalogURL, _ := newStackCatalog(t, cas.HashSHA1, "catalog")
+
+	tempDir := helpers.TmpDirWOSymlinks(t)
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
+	t.Setenv("TEMP", tempDir)
+
+	v := venvtest.NewOSWithEmptyEnv()
+
+	c, err := cas.New(v, cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+	require.NoError(t, err)
+
+	_, err = c.ProcessStackComponent(t.Context(), logger.CreateLogger(), v.WithExec(&limitedLsRemoteExec{Exec: v.Exec}),
+		catalogURL+"//stacks/outer?ref=release", "stack")
+
+	var wrapped *git.WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Equal(t, "git_ls_remote", wrapped.Op)
+
+	leftovers, err := os.ReadDir(tempDir)
+	require.NoError(t, err)
+	assert.Empty(t, leftovers)
+}
+
+// limitedLsRemoteExec runs the first limit ls-remotes as asked and points every later one at a missing repository.
+type limitedLsRemoteExec struct {
+	vexec.Exec
+	calls atomic.Int32
+	limit int32
+}
+
+func (e *limitedLsRemoteExec) Command(ctx context.Context, name string, args ...string) vexec.Cmd {
+	if gitSubcommand(args) == "ls-remote" && e.calls.Add(1) > e.limit {
+		return e.Exec.Command(ctx, name, "ls-remote", "--", "file:///nonexistent/repo")
+	}
+
+	return e.Exec.Command(ctx, name, args...)
+}
+
+// catalogRefs holds the generated reference at each level of a [newStackCatalog] and the marker of its module.
 type catalogRefs struct {
 	stack  string
 	unit   string
@@ -754,8 +839,7 @@ type catalogRefs struct {
 	marker string
 }
 
-// generateCatalogRefs processes stacks/outer of the catalog at ref, then follows each generated
-// reference through the store at storePath down to the module.
+// generateCatalogRefs processes stacks/outer at ref and follows each generated reference down to the module.
 func generateCatalogRefs(t *testing.T, storePath, catalogURL, ref string) catalogRefs {
 	t.Helper()
 
@@ -810,9 +894,12 @@ func generateCatalogRefs(t *testing.T, storePath, catalogURL, ref string) catalo
 	return refs
 }
 
-// newStackCatalog commits a stack nested in a stack, a unit and a module on the branch release of a
-// new repository, and returns its go-getter URL and commit. The module holds marker
-// in marker.txt.
+const (
+	lightweightTag = "lightweight"
+	annotatedTag   = "annotated"
+)
+
+// newStackCatalog commits a catalog with marker in its module to the branch release and returns its URL and commit.
 func newStackCatalog(t *testing.T, alg cas.HashAlgorithm, marker string) (catalogURL, commit string) {
 	t.Helper()
 
@@ -860,6 +947,13 @@ func newStackCatalog(t *testing.T, alg cas.HashAlgorithm, marker string) (catalo
 	require.NoError(t, runner.Checkout(ctx, "release", true))
 	require.NoError(t, runner.Add(ctx, "."))
 	require.NoError(t, runner.Commit(ctx, "catalog"))
+
+	for _, args := range [][]string{{"tag", lightweightTag}, {"tag", "-a", "-m", "catalog", annotatedTag}} {
+		cmd := vexec.NewOSExec().Command(ctx, "git", args...)
+		cmd.SetDir(dir)
+		cmd.SetEnv(venv.Environ(map[string]string{}))
+		require.NoError(t, cmd.Run())
+	}
 
 	commit, err := runner.RevParseCommit(ctx, "HEAD")
 	require.NoError(t, err)
