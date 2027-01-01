@@ -4,13 +4,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/gruntwork-io/terragrunt/internal/cas"
+	"github.com/gruntwork-io/terragrunt/internal/getter"
 	"github.com/gruntwork-io/terragrunt/internal/git"
 	"github.com/gruntwork-io/terragrunt/internal/venv"
 	"github.com/gruntwork-io/terragrunt/internal/vexec"
@@ -691,4 +694,281 @@ func TestProcessStackComponent_ShorthandSourceReachesClone(t *testing.T) {
 	require.ErrorAs(t, err, &wrapped)
 	assert.Equal(t, "git_ls_remote", wrapped.Op,
 		"failure must originate from ls-remote, proving the URL was handed to git")
+}
+
+// TestProcessStackComponent_ReferencesFollowCommit checks the references of the SHA and revision forms of one commit.
+func TestProcessStackComponent_ReferencesFollowCommit(t *testing.T) {
+	testCases := []struct {
+		alg      cas.HashAlgorithm
+		otherAlg cas.HashAlgorithm
+	}{
+		{alg: cas.HashSHA1, otherAlg: cas.HashSHA256},
+		{alg: cas.HashSHA256, otherAlg: cas.HashSHA1},
+	}
+
+	for _, tc := range testCases {
+		t.Run(string(tc.alg), func(t *testing.T) {
+			catalogURL, commit := newStackCatalog(t, tc.alg, "catalog")
+
+			// The clone goes into a repository of the other algorithm.
+			surrounding := helpers.TmpDirWOSymlinks(t)
+			require.NoError(t, newFormatRunner(t, tc.otherAlg).WithWorkDir(surrounding).Init(t.Context()))
+			t.Setenv("TMPDIR", surrounding)
+			t.Setenv("TMP", surrounding)
+			t.Setenv("TEMP", surrounding)
+
+			storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+
+			want := generateCatalogRefs(t, storePath, catalogURL, commit)
+			assert.Equal(t, "catalog", want.marker)
+
+			for _, ref := range []string{want.stack, want.unit, want.module} {
+				assert.True(t, strings.HasPrefix(ref, cas.CASProtocolPrefix+string(tc.alg)+":"), ref)
+			}
+
+			for _, ref := range []string{commit[:12], "release~0"} {
+				assert.Equal(t, want, generateCatalogRefs(t, storePath, catalogURL, ref), ref)
+			}
+		})
+	}
+}
+
+// TestProcessStackComponent_SameRefTextInTwoCatalogs checks two catalogs that share a store and the text of a revision.
+func TestProcessStackComponent_SameRefTextInTwoCatalogs(t *testing.T) {
+	t.Parallel()
+
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+
+	for _, marker := range []string{"first", "second"} {
+		catalogURL, _ := newStackCatalog(t, cas.HashSHA1, marker)
+
+		assert.Equal(t, marker, generateCatalogRefs(t, storePath, catalogURL, "release~0").marker)
+	}
+}
+
+// TestProcessStackComponent_BranchAndTagReferences checks the references of a branch and both tag kinds.
+func TestProcessStackComponent_BranchAndTagReferences(t *testing.T) {
+	t.Parallel()
+
+	catalogURL, commit := newStackCatalog(t, cas.HashSHA1, "catalog")
+	storePath := filepath.Join(helpers.TmpDirWOSymlinks(t), "store")
+	want := generateCatalogRefs(t, storePath, catalogURL, commit)
+
+	for _, ref := range []string{"release", lightweightTag} {
+		assert.Equal(t, want, generateCatalogRefs(t, storePath, catalogURL, ref), ref)
+	}
+
+	annotated := generateCatalogRefs(t, storePath, catalogURL, annotatedTag)
+	assert.NotEqual(t, want.stack, annotated.stack)
+	assert.Equal(t, want.marker, annotated.marker)
+}
+
+// TestProcessStackComponent_AnnotatedTagIgnoresLaterProbeFailure checks that only the first probe names the references.
+func TestProcessStackComponent_AnnotatedTagIgnoresLaterProbeFailure(t *testing.T) {
+	t.Parallel()
+
+	catalogURL, _ := newStackCatalog(t, cas.HashSHA1, "catalog")
+	source := catalogURL + "//stacks/outer?ref=" + annotatedTag
+
+	generate := func(v *venv.Venv) string {
+		c, err := cas.New(v, cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+		require.NoError(t, err)
+
+		result, err := c.ProcessStackComponent(t.Context(), logger.CreateLogger(), v, source, "stack")
+		require.NoError(t, err)
+
+		defer result.Cleanup()
+
+		content, err := os.ReadFile(filepath.Join(result.ContentDir, "terragrunt.stack.hcl"))
+		require.NoError(t, err)
+
+		return string(content)
+	}
+
+	v := venvtest.NewOSWithEmptyEnv()
+
+	assert.Equal(t, generate(v), generate(v.WithExec(&limitedLsRemoteExec{Exec: v.Exec, limit: 1})))
+}
+
+// TestProcessStackComponent_ProbeFailureFailsStack checks a probe error for a catalog that git can fetch.
+func TestProcessStackComponent_ProbeFailureFailsStack(t *testing.T) {
+	catalogURL, _ := newStackCatalog(t, cas.HashSHA1, "catalog")
+
+	tempDir := helpers.TmpDirWOSymlinks(t)
+	t.Setenv("TMPDIR", tempDir)
+	t.Setenv("TMP", tempDir)
+	t.Setenv("TEMP", tempDir)
+
+	v := venvtest.NewOSWithEmptyEnv()
+
+	c, err := cas.New(v, cas.WithStorePath(filepath.Join(helpers.TmpDirWOSymlinks(t), "store")))
+	require.NoError(t, err)
+
+	_, err = c.ProcessStackComponent(t.Context(), logger.CreateLogger(), v.WithExec(&limitedLsRemoteExec{Exec: v.Exec}),
+		catalogURL+"//stacks/outer?ref=release", "stack")
+
+	var wrapped *git.WrappedError
+	require.ErrorAs(t, err, &wrapped)
+	assert.Equal(t, "git_ls_remote", wrapped.Op)
+
+	leftovers, err := os.ReadDir(tempDir)
+	require.NoError(t, err)
+	assert.Empty(t, leftovers)
+}
+
+// limitedLsRemoteExec runs the first limit ls-remotes as asked and points every later one at a missing repository.
+type limitedLsRemoteExec struct {
+	vexec.Exec
+	calls atomic.Int32
+	limit int32
+}
+
+func (e *limitedLsRemoteExec) Command(ctx context.Context, name string, args ...string) vexec.Cmd {
+	if gitSubcommand(args) == "ls-remote" && e.calls.Add(1) > e.limit {
+		return e.Exec.Command(ctx, name, "ls-remote", "--", "file:///nonexistent/repo")
+	}
+
+	return e.Exec.Command(ctx, name, args...)
+}
+
+// catalogRefs holds the generated reference at each level of a [newStackCatalog] and the marker of its module.
+type catalogRefs struct {
+	stack  string
+	unit   string
+	module string
+	marker string
+}
+
+// generateCatalogRefs processes stacks/outer at ref and follows each generated reference down to the module.
+func generateCatalogRefs(t *testing.T, storePath, catalogURL, ref string) catalogRefs {
+	t.Helper()
+
+	l := logger.CreateLogger()
+	v := venvtest.NewOSWithEmptyEnv()
+
+	c, err := cas.New(v, cas.WithStorePath(storePath))
+	require.NoError(t, err)
+
+	result, err := c.ProcessStackComponent(t.Context(), l, v, catalogURL+"//stacks/outer?ref="+ref, "stack")
+	require.NoError(t, err)
+
+	defer result.Cleanup()
+
+	blockSource := func(dir string) string {
+		content, err := os.ReadFile(filepath.Join(dir, "terragrunt.stack.hcl"))
+		require.NoError(t, err)
+
+		_, blocks, err := cas.ReadStackBlocks(content)
+		require.NoError(t, err)
+		require.Len(t, blocks, 1)
+
+		return blocks[0].Source
+	}
+
+	materialize := func(source string) string {
+		tree, subdir := cas.SplitSourceDoubleSlash(strings.TrimPrefix(source, cas.CASProtocolPrefix))
+
+		hash, err := cas.ParseCASRef(tree)
+		require.NoError(t, err)
+
+		dir := filepath.Join(helpers.TmpDirWOSymlinks(t), "tree")
+		require.NoError(t, c.MaterializeTree(t.Context(), l, v, hash, dir))
+
+		return filepath.Join(dir, subdir)
+	}
+
+	refs := catalogRefs{stack: blockSource(result.ContentDir)}
+	refs.unit = blockSource(materialize(refs.stack))
+
+	unit, err := os.ReadFile(filepath.Join(materialize(refs.unit), "terragrunt.hcl"))
+	require.NoError(t, err)
+
+	refs.module, _, err = cas.ReadTerraformSourceInfo(unit)
+	require.NoError(t, err)
+
+	marker, err := os.ReadFile(filepath.Join(materialize(refs.module), "marker.txt"))
+	require.NoError(t, err)
+
+	refs.marker = string(marker)
+
+	return refs
+}
+
+const (
+	lightweightTag = "lightweight"
+	annotatedTag   = "annotated"
+)
+
+// newStackCatalog commits a catalog with marker in its module to the branch release and returns its URL and commit.
+func newStackCatalog(t *testing.T, alg cas.HashAlgorithm, marker string) (catalogURL, commit string) {
+	t.Helper()
+
+	dir := helpers.TmpDirWOSymlinks(t)
+
+	for name, content := range map[string]string{
+		"stacks/outer/terragrunt.stack.hcl": `stack "inner" {
+  source = "../..//stacks/inner"
+  path   = "inner"
+
+  update_source_with_cas = true
+}
+`,
+		"stacks/inner/terragrunt.stack.hcl": `unit "app" {
+  source = "../..//units/app"
+  path   = "app"
+
+  update_source_with_cas = true
+}
+`,
+		"units/app/terragrunt.hcl": `terraform {
+  source = "../..//modules/app"
+
+  update_source_with_cas = true
+}
+`,
+		"modules/app/marker.txt": marker,
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	}
+
+	// os.Symlink requires special permissions on Windows
+	if runtime.GOOS != osWindows {
+		require.NoError(t, os.Symlink("marker.txt", filepath.Join(dir, "modules", "app", "link.txt")))
+	}
+
+	ctx := t.Context()
+	runner := newFormatRunner(t, alg).WithWorkDir(dir)
+
+	require.NoError(t, runner.Init(ctx))
+	require.NoError(t, runner.ConfigSet(ctx, "user.email", "test@example.com"))
+	require.NoError(t, runner.ConfigSet(ctx, "user.name", "Terragrunt Test"))
+	require.NoError(t, runner.Checkout(ctx, "release", true))
+	require.NoError(t, runner.Add(ctx, "."))
+	require.NoError(t, runner.Commit(ctx, "catalog"))
+
+	for _, args := range [][]string{{"tag", lightweightTag}, {"tag", "-a", "-m", "catalog", annotatedTag}} {
+		cmd := vexec.NewOSExec().Command(ctx, "git", args...)
+		cmd.SetDir(dir)
+		cmd.SetEnv(venv.Environ(map[string]string{}))
+		require.NoError(t, cmd.Run())
+	}
+
+	commit, err := runner.RevParseCommit(ctx, "HEAD")
+	require.NoError(t, err)
+
+	return "git::" + getter.FileURL(dir).String(), commit
+}
+
+// newFormatRunner returns a runner whose Init creates repositories in the object format alg.
+func newFormatRunner(t *testing.T, alg cas.HashAlgorithm) *git.GitRunner {
+	t.Helper()
+
+	runner, err := git.NewGitRunner(venvtest.NewOSWithEmptyEnv().WithEnv(map[string]string{
+		"GIT_DEFAULT_HASH": string(alg),
+	}))
+	require.NoError(t, err)
+
+	return runner
 }

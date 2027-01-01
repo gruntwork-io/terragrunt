@@ -26,8 +26,7 @@ const probeOriginAttr = "probe_origin"
 
 // TestProbeOriginStampedOnlyByFetchSource pins which span carries
 // probe_origin. A fetch reports the origin of the probe it ran, while a
-// probe run outside a fetch, the shape stack generation uses to resolve a
-// component's ref, leaves its caller's span alone rather than labelling
+// probe run outside a fetch leaves its caller's span alone rather than labelling
 // that span with a fetch attribute.
 func TestProbeOriginStampedOnlyByFetchSource(t *testing.T) {
 	t.Parallel()

@@ -1,0 +1,14 @@
+---
+version: "v1.3.0"
+category: "bug-fixes"
+---
+
+#### `update_source_with_cas` references follow the commit of the catalog
+
+Stack generation could put the content of the wrong catalog into a stack. For a `ref` that is an abbreviated SHA or a revision such as `v1.0.0~1`, the generated `cas::` references depended on the text of the `ref`. Two catalogs used with the same text and the same path shared one reference, so the second got the units of the first.
+
+References also carried the wrong hash algorithm for every `ref` that CAS could fetch from a SHA-256 Git repository, `cas::sha1:` instead of `cas::sha256:`. A SHA-1 catalog had the opposite problem when the temporary directory was inside a SHA-256 repository.
+
+Both now come from the hash that `ref` resolves to. In a SHA-1 repository, a commit generates the same references whether `ref` is a branch, a lightweight tag, a full or abbreviated SHA, or a revision. An annotated tag has its own hash, so it still generates different references. You do not need to clear the CAS store. See [CAS integration](/features/stacks/explicit#cas-integration).
+
+If you commit `.terragrunt-stack`, the next `stack generate` changes the references of these catalogs once. References for any other SHA-1 catalog pinned to a tag, a branch or a full lowercase commit SHA do not change.

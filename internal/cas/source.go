@@ -55,7 +55,7 @@ type SourceResolver interface {
 	// Returns ErrNoVersionMetadata when the source has no cheap
 	// signal; FetchSource then falls back to downloading and
 	// content-hashing. Other errors are logged and treated the same
-	// way, so a misconfigured probe never breaks a fetch.
+	// way, so a misconfigured probe breaks only a fetch that requires it.
 	Probe(ctx context.Context, u redact.URL) (cacheKey string, err error)
 }
 
@@ -191,7 +191,7 @@ func (c *CAS) FetchSource(
 		"cas_fetch_source",
 		attrs,
 		func(childCtx context.Context, l log.Logger) error {
-			suggestedKey, err := c.probeSource(childCtx, l, v, src)
+			suggestedKey, err := c.probeSource(childCtx, l, v, opts, src)
 			if err != nil {
 				return err
 			}
@@ -363,15 +363,17 @@ func (c *CAS) IngestDirectory(
 // when no resolver is configured or the probe failed, stamping where the
 // answer came from on the cas_fetch_source span this runs under. See
 // [SourceResolver.Probe] for the fallback contract. Two probe errors are
-// returned rather than absorbed: an offline miss, because the fallback
+// always returned rather than absorbed: an offline miss, because the fallback
 // fetch would contact the network the user forbade, and a caller whose
 // context has ended, because the fallback would start work nobody is
 // waiting for. Offline, a source with no resolver fails with
 // [OfflineUnrecordableError], since only a fetch can learn its key.
+// Under opts.probeRequired, every error except [ErrNoVersionMetadata] is returned.
 func (c *CAS) probeSource(
 	ctx context.Context,
 	l log.Logger,
 	v *venv.Venv,
+	opts *CloneOptions,
 	src SourceRequest,
 ) (string, error) {
 	if src.Resolver == nil {
@@ -387,6 +389,10 @@ func (c *CAS) probeSource(
 	key, err := c.resolveProbe(probeCtx, l, v, src)
 	if err != nil {
 		if errors.Is(err, ErrCASOffline) || ctx.Err() != nil {
+			return "", err
+		}
+
+		if opts.probeRequired && !errors.Is(err, ErrNoVersionMetadata) {
 			return "", err
 		}
 
@@ -550,8 +556,7 @@ const (
 
 // probeOriginSink collects what a resolver reports about its answer.
 // [CAS.probeSource] puts one in the context it probes under, so a probe
-// run outside a fetch, such as the one that resolves a stack component's
-// ref, reports into nothing instead of stamping probe_origin on whichever
+// run outside a fetch reports into nothing instead of stamping probe_origin on whichever
 // span its caller happens to be inside.
 type probeOriginSink struct {
 	origin probeOrigin
